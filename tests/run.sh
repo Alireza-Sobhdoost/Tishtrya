@@ -2,7 +2,9 @@
 # Runs the unit tests, then for every design in bench/designs:
 #   1. makes the netlist from VHDL,
 #   2. simulates that same netlist file and compares it with GHDL on every clock,
-#   3. loads it with tishtrya and compares the report with tests/expected/.
+#   3. loads it with tishtrya and compares the report with tests/expected/,
+#   4. runs it in the engine, in every mode, and compares that with GHDL too.
+# Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
 #   tests/run.sh --update    accept the current reports as expected
@@ -16,8 +18,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 cd "$root"
-"${ZIG:-zig}" build test
+"${ZIG:-zig}" build test &
+unit_tests=$!
 "${ZIG:-zig}" build -Doptimize=ReleaseSafe
+wait $unit_tests
 echo "unit tests: ok"
 [ "${1:-}" != --update ] || update=1
 
@@ -40,6 +44,29 @@ check() {
     else
         diff "$root/tests/expected/$d.txt" report.txt
     fi
+    local mode
+    for mode in "--mode everything" "--mode changed" "--mode changed --rewind 777"; do
+        # shellcheck disable=SC2086
+        "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
+            --outputs q --skip 4 --trace engine.trace $mode
+        cmp vhdl.trace engine.trace
+    done
+}
+
+check_cells() {
+    mkdir "$work/cells$1" && cd "$work/cells$1"
+    SEED=$1 "$root/tests/cells.sh" > cells.v
+    "$root/tests/cells_tb.sh" cells.v 3000 > cells_tb.v
+    # Without simplifying, so that every cell stays as it was written.
+    yosys -q -p "read_verilog -icells cells.v; hierarchy -top cells; proc mem_*; proc -noopt cells
+        flatten -noscopeinfo; memory_collect; clean; write_json cells.json"
+    iverilog -g2012 -s cells_tb -o cells cells_tb.v cells.v "$(yosys-config --datdir)/simlib.v"
+    vvp -n cells > /dev/null
+    local mode
+    for mode in everything changed; do
+        "$root/zig-out/bin/tishtrya" run cells.json 3000 --random stim --mode $mode --trace $mode.trace
+        awk -f "$root/tests/compare.awk" cells.trace $mode.trace
+    done
 }
 
 designs=() pids=() failed=0
@@ -49,12 +76,27 @@ for f in bench/designs/*.vhd; do
     ( set -e; check "$d" ) > "$work/$d.log" 2>&1 &
     pids+=($!)
 done
+cell_pids=()
+for seed in 1 2 3; do
+    ( set -e; check_cells $seed ) > "$work/cells$seed.log" 2>&1 &
+    cell_pids+=($!)
+done
 for i in "${!designs[@]}"; do
     if wait "${pids[$i]}"; then
-        echo "${designs[$i]}: netlist same as VHDL on every clock, report ok"
+        echo "${designs[$i]}: netlist same as VHDL on every clock, report ok, engine ok"
     else
         echo "${designs[$i]}: FAILED"
         sed 's/^/    /' "$work/${designs[$i]}.log" | tail -20
+        failed=1
+    fi
+done
+
+for seed in 1 2 3; do
+    if wait "${cell_pids[$((seed - 1))]}"; then
+        echo "all kinds of cells, set $seed: engine same as the Yosys models"
+    else
+        echo "cells, set $seed: FAILED"
+        sed 's/^/    /' "$work/cells$seed.log" | tail -20
         failed=1
     fi
 done

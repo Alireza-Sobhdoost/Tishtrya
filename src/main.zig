@@ -1,8 +1,10 @@
 //! tishtrya: command line.
 //!   tishtrya report NETLIST.json
+//!   tishtrya run NETLIST.json CLOCKS [options]
 const std = @import("std");
 const netlist = @import("netlist.zig");
 const analysis = @import("analysis.zig");
+const run = @import("run.zig");
 
 const usage =
     \\usage: tishtrya report NETLIST.json
@@ -10,13 +12,17 @@ const usage =
     \\Check a netlist made by scripts/netlist.sh and show how its work could be
     \\divided between CPU and GPU.
     \\
-;
+    \\
+++ run.usage;
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 3 or !std.mem.eql(u8, args[1], "report")) {
-        std.debug.print(usage, .{});
+    const Command = enum { report, run };
+    const command = if (args.len < 3) null else std.meta.stringToEnum(Command, args[1]);
+    const options = if (command == .run) try run.parse(arena, args[3..]) else null;
+    if (command == null or (command == .report and args.len != 3) or (command == .run and options == null)) {
+        std.debug.print("{s}", .{usage});
         return 2;
     }
     const path = args[2];
@@ -25,18 +31,22 @@ pub fn main(init: std.process.Init) !u8 {
         return 1;
     };
     var problem: netlist.Problem = .{};
-    report(init.io, arena, text, &problem) catch |e| {
-        if (e != error.BadNetlist) return e;
+    execute(init.io, arena, text, if (options) |*o| o else null, &problem) catch |e| {
+        if (e == error.Unstable) problem.text = "the design never settles: a register keeps triggering itself";
+        if (e != error.BadNetlist and e != error.Unstable) return e;
         std.debug.print("tishtrya: {s}: {s}\n", .{ path, problem.text });
         return 1;
     };
     return 0;
 }
 
-fn report(io: std.Io, arena: std.mem.Allocator, text: []const u8, problem: *netlist.Problem) !void {
+fn execute(io: std.Io, arena: std.mem.Allocator, text: []const u8, options: anytype, problem: *netlist.Problem) !void {
     const n = try netlist.load(arena, text, problem);
     const a = try analysis.analyse(arena, &n, problem);
+    if (options) |o| try run.run(io, arena, &n, &a, o, problem) else try report(io, &n, &a);
+}
 
+fn report(io: std.Io, n: *const netlist.Netlist, a: *const analysis.Analysis) !void {
     var buffer: [4096]u8 = undefined;
     var file = std.Io.File.stdout().writer(io, &buffer);
     const out = &file.interface;
@@ -79,4 +89,5 @@ fn row(out: *std.Io.Writer, name: []const u8, feedback: u64, feed_forward: u64) 
 test {
     _ = netlist;
     _ = analysis;
+    _ = run;
 }

@@ -98,6 +98,32 @@ proven to give the same result. A bad choice may be slow, never wrong.
 3. Search: try the most promising mappings briefly, keep the fastest.
 4. RL, trained on the measurements collected in steps 2 and 3.
 
+## Ideas from emulators
+
+A console emulator has the same goal as Tishtrya: run one machine's hardware on
+another, fast enough to use live. The difference is that a console runs a
+program, while an FPGA design is thousands of circuits working at once.
+
+| Trick | Used by | Here |
+| --- | --- | --- |
+| Skip what did not change | [ESSENT](https://github.com/ucsc-vama/essent), [GSIM](https://arxiv.org/html/2508.02236v1) (RTL simulators) | Calculate only logic whose inputs changed |
+| Translate once and keep it | [RPCS3](https://docs.libretro.com/library/rpcs3/) (PS3) | Turn the netlist into machine code and cache it |
+| Slow version first, fast one later | [Dolphin](https://dolphin-emu.org/blog/2017/07/30/ubershaders/) (GameCube), RPCS3 | Start in an interpreter, switch when compiling is done |
+| Run ahead, wait only when needed | [bsnes](https://archive.ares-emu.net/near.sh/articles/design/cooperative-threading.html) (SNES) | Idea 2: game and drawing meet only when they must |
+| Separate programs for game and picture | [CuLE](https://arxiv.org/pdf/1907.08467) (Atari on the GPU) | One GPU kernel for the game part, one for the pixels |
+| Save, go back, repeat | [RetroArch](https://docs.libretro.com/guides/runahead/) | Idea 3: guess and check |
+
+- bsnes went from millions of synchronisations per second to a few thousand.
+- CuLE runs 4,096 games about 3.6 times faster in total than the usual CPU
+  version, but each single game is slower. Its threads lose up to 30% of their
+  speed when they stop doing the same thing.
+- Skipping suits the CPU more than the GPU, for that same reason.
+
+In Butterfly-Escape, 4.7% of the signals change on an average clock and 14% on
+the busiest one (four windows of 6,400 clocks). GSIM reports 4.6% on a large
+processor. It was 3.7 times faster than Verilator on average in one standard
+benchmark, because checking what changed costs time too.
+
 ## First test: Butterfly-Escape
 
 It needs about 840,000 clocks per frame, and Verilator reaches 0.8 frames per

@@ -65,6 +65,21 @@ One run split over 256 GPU threads that all meet after every logic level:
 
 These show what the hardware can do. They are not a design for the engine.
 
+## The Tishtrya engine so far
+
+One run, one core, clocks per second. The engine still interprets the netlist
+step by step; turning it into machine code comes next.
+
+| Design | GHDL | Verilator | Engine, everything | Engine, only what changed |
+| --- | ---: | ---: | ---: | ---: |
+| `vga` | 69,000 | 25.5 million | 3.2 million | 5.3 million |
+| `mac` | 5,800 | 18.2 million | 2.1 million | 1.7 million |
+| Butterfly-Escape | 63,000 | 650,000 | 7,000 | 29,000 |
+
+In Butterfly-Escape, skipping lowers the work from 18,083 to 2,257 steps per
+clock. The time is spread over about 1,800 one-bit steps, most of which turn
+out not to change.
+
 ## Found on the way
 
 `ghdl --synth --out=verilog` writes memories with `=` instead of `<=`. A read

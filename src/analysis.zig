@@ -94,6 +94,8 @@ pub const Output = struct { name: []const u8, bits: u32, feed_forward: Cost, dep
 
 pub const Analysis = struct {
     nodes: []const Node,
+    /// The unclocked nodes, each one after everything it needs.
+    order: []const u32,
     parts: std.EnumArray(Part, PartReport),
     depth: u32,
     /// Values the feed-forward part needs from the feedback part every clock.
@@ -123,6 +125,7 @@ pub fn analyse(arena: Allocator, n: *const Netlist, problem: *nl.Problem) !Analy
     for (crossing) |s| crossing_bits += s.bits;
     return .{
         .nodes = g.nodes,
+        .order = order,
         .parts = try measureParts(arena, n, &g, order),
         .depth = depth,
         .crossing = crossing,

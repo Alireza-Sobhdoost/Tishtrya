@@ -3,8 +3,9 @@
 What every code file does and how the files work together. Keep this up to
 date: when a code file is added, removed or changes its job, change this too.
 
-So far there is the netlist loader with its report (Phase 1) and the benchmark
-(Phase 0). The engine and the app do not exist yet.
+So far there is the benchmark (Phase 0), the netlist loader with its report
+(Phase 1) and the first CPU engine (Phase 2, in progress). The GPU engine and
+the app do not exist yet.
 
 ```
 Tishtrya/
@@ -12,15 +13,20 @@ Tishtrya/
 ├── CLAUDE.md             rules for working in this repository
 ├── assets/               logos
 ├── build.zig             builds and tests src/
-├── src/                  Phase 1: the tishtrya program
+├── src/                  Phases 1 and 2: the tishtrya program
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
-│   └── analysis.zig      splits a design for CPU and GPU
+│   ├── analysis.zig      splits a design for CPU and GPU
+│   ├── engine.zig        runs a design on the CPU
+│   └── run.zig           the run command: inputs, trace, speed
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
 ├── tests/
 │   ├── run.sh            all tests
 │   ├── netlist_tb.v      drives a netlist in Icarus Verilog
+│   ├── cells.sh          writes a design with every kind of cell
+│   ├── cells_tb.sh       writes its test bench
+│   ├── compare.awk       compares two traces
 │   └── expected/         the report expected for each design
 ├── doc/
 │   ├── codebase.md       this file
@@ -38,7 +44,7 @@ Tishtrya/
     └── build/            generated, not in git
 ```
 
-## The `tishtrya` program: from VHDL to a report
+## The `tishtrya` program
 
 ```
    FILE.vhd ...
@@ -55,9 +61,13 @@ Tishtrya/
        ▼
     Analysis        feedback part and feed-forward part
        │
-       │   src/main.zig
+       ├── src/main.zig ──────────────────► report
+       │
+       │   src/engine.zig      turn cells into steps, then run them
        ▼
-     report
+    Engine
+       │
+       └── src/run.zig ───────────────────► trace of the outputs, speed
 ```
 
 | File | Language | What it does |
@@ -65,6 +75,8 @@ Tishtrya/
 | `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Keeps every DSP multiply and memory as one cell |
 | `src/netlist.zig` | Zig | Loads the netlist. Refuses unknown cells, wrong widths, and nets with no driver or two |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
+| `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
+| `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `build.zig` | Zig | Build instructions |
 
@@ -83,6 +95,41 @@ Tishtrya/
 `analysis.zig` finds them by removing every step that no other step uses, again
 and again. What is left is on a loop, or needed by one.
 
+### How the engine runs one change
+
+```
+ an input changes
+       │
+       ▼
+ ┌► 1. calculate the logic, in order
+ │     │
+ │     ▼
+ │  2. which clocks moved?  ── none ──► done
+ │     │
+ │     ▼
+ │  3. their registers and memories READ their inputs
+ │     │
+ │     ▼
+ └─ 4. then all of them WRITE their new values
+```
+
+Reading everything before writing anything is what makes `n2 <= n1; n3 <= n2`
+right. A clock made by a register moves in the next round.
+
+All values are in one array, so saving the whole design is one copy:
+
+```
+ values:  │ inputs │ cell outputs, registers │ memories │ last clock levels │
+```
+
+| Mode | What step 1 calculates |
+| --- | --- |
+| `everything` | All logic. Simple, so it is the reference |
+| `changed` | Only steps with a changed input. A changed result wakes the steps that use it |
+
+Limits: values are 0 or 1, and undefined becomes 0. Latches, registers with
+both set and reset, and divisions wider than 64 bits are refused.
+
 ### `tests/run.sh`
 
 For every design in `bench/designs`:
@@ -91,8 +138,25 @@ For every design in `bench/designs`:
  VHDL ──► netlist.json ──► Verilog ──► Icarus ──┐
    │            │                               ├─► equal on every clock?
    ├────────────┼──────────► GHDL ──────────────┘
-                └──► tishtrya report ──► equal to tests/expected/?
+                ├──► tishtrya report ──► equal to tests/expected/?
+                └──► tishtrya run ─────► equal to GHDL on every clock?
 ```
+
+Then every kind of cell, in odd widths up to 130 bits:
+
+```
+ cells.sh ──► cells.v ──► Icarus with Yosys's own cell models ──┐
+                 │                                              ├─► compare.awk
+                 └──► Yosys ──► tishtrya run ───────────────────┘
+```
+
+| File in `tests/` | What it does |
+| --- | --- |
+| `run.sh` | Runs all tests |
+| `netlist_tb.v` | Test bench for a netlist written back as Verilog |
+| `cells.sh` | Writes about 650 random cells and memories; the same ones for the same seed |
+| `cells_tb.sh` | Writes the test bench for them |
+| `compare.awk` | Compares two traces; an undefined digit matches anything |
 
 ## `bench/run.sh`: GHDL against Verilator
 
