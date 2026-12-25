@@ -14,7 +14,6 @@
   <a href="https://developer.nvidia.com/cuda-zone"><img src="https://img.shields.io/badge/CUDA-GPU%20engine-76B900?logo=nvidia&amp;logoColor=white" alt="CUDA"></a>
   <a href="https://isocpp.org"><img src="https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus&amp;logoColor=white" alt="C++"></a>
   <a href="https://ziglang.org"><img src="https://img.shields.io/badge/Zig-F7A41D?logo=zig&amp;logoColor=white" alt="Zig"></a>
-  <a href="https://www.python.org"><img src="https://img.shields.io/badge/Python-3776AB?logo=python&amp;logoColor=white" alt="Python"></a>
 </p>
 
 A GPU-accelerated virtual FPGA board: write VHDL, watch it run on virtual
@@ -43,21 +42,30 @@ is honoured, and the rains return.
 | VHDL frontend and CPU reference | GHDL |
 | Synthesis: DSP and block RAM mapping, Verilog later | Yosys |
 | Place and route for the real board | nextpnr, Project Trellis |
-| GPU engine | CUDA / C++, behind a backend interface |
-| Core, CLI, peripheral models | Zig |
-| GUI | Zig, with C++ as the fallback |
-| Golden models and test scripts | Python |
+| Core, CLI, CPU engine, peripheral models | Zig |
+| GPU engine | CUDA |
+| GUI | Zig |
+| Tests | Zig and shell scripts, checked against GHDL and Icarus Verilog |
+
+C++ is used only where another tool forces it.
 
 The GUI and agents are meant to use the same structured event interface.
 
 ## Roadmap
 
-1. Peripheral protocol and board file (one description for virtual and real pins)
-2. Audio source, audio probe and button player, alongside the VGA probe
-3. CPU cycle engine on the `ghdl --synth` netlist, checked against GHDL
-4. GPU port of that engine
-5. Bit-exact comparison with a real FPGA board
-6. Faster synthesis in Yosys: use all CPU cores first, then the GPU
+| Phase | Result | State |
+|---|---|---|
+| 0 | Benchmark: the speeds to beat | done |
+| 1 | Netlist loader and CPU/GPU split report | done |
+| 2 | CPU engine that matches GHDL on every clock | done |
+| 3 | First live view: screen, buttons, interface for agents | next |
+| 4 | CUDA engine | |
+| 5 | Comparison with a real FPGA board | |
+| 6 | Full app | |
+| 7 | AMD and integrated GPUs | |
+| 8 | Faster synthesis: all CPU cores first, then the GPU | |
+
+The plan and the reasons behind it are in [doc/roadmap.md](doc/roadmap.md).
 
 Related papers and their code are listed in
 [doc/previous-work/list.md](doc/previous-work/list.md).
@@ -111,8 +119,9 @@ a bitstream. Everything except your own GHDL build comes in one archive, the
    which ghdl        # should be your own GHDL, if you built one
    ```
 
-`ghdl --synth` stops on `abs()` of a run-time integer. The fix is not in
-upstream GHDL yet, so designs that use it need a patched GHDL.
+Older versions of `ghdl --synth` stop on `abs()` of a run-time integer. The
+[fix](https://github.com/ghdl/ghdl/pull/3571) was merged into GHDL on
+2026-12-25, so designs that use it need a GHDL built after that.
 
 ### From VHDL to the board
 

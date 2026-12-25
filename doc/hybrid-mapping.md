@@ -1,8 +1,8 @@
 # Hybrid CPU and GPU mapping
 
 Ideas for deciding which part of a design runs on the CPU and which on the
-GPU. Nothing here is built or decided yet. The measurements are in
-[`bench/README.md`](../bench/README.md).
+GPU. Nothing here is built yet; the plan is in [roadmap.md](roadmap.md). The
+measurements are in [`bench/README.md`](../bench/README.md).
 
 ## What we know
 
@@ -145,5 +145,6 @@ the game. **None does**, according to `tishtrya report`:
   one clock over many GPU threads would mostly be waiting. Drawing many pixels
   at the same time avoids that.
 - 485 bits go from the game to the pixels. Drawing a whole frame in one trip
-  only works if they are fixed, or easy to predict, during the frame. The
-  netlist does not say how often they change; the CPU engine can measure it.
+  only works if they are fixed, or easy to predict, during the frame. Over four
+  frames they were: only the scan position changed all the time, see
+  [roadmap.md](roadmap.md#measured-what-changes-during-a-picture).

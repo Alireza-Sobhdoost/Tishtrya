@@ -1,0 +1,98 @@
+# Roadmap and key decisions
+
+Decisions marked *proposed* are not final. Measurements are from
+Butterfly-Escape on a Core i9-13900H and an RTX 4060 Laptop.
+
+| Phase | Result | State |
+| --- | --- | --- |
+| 0 | Benchmark: the speeds to beat | done |
+| 1 | Netlist loader and CPU/GPU split report | done |
+| 2 | CPU engine that matches GHDL on every clock | done |
+| 3 | First live view: screen, buttons, interface for agents | next |
+| 4 | CUDA engine: whole pictures, and many runs | |
+| 5 | Comparison with a real board | |
+| 6 | Full app | |
+| 7 | AMD and integrated GPUs | |
+| 8 | Faster synthesis | |
+
+## What the papers and our measurements say
+
+**1. Do not run one clock at a time on the GPU** (*proposed*). In the papers,
+the fastest single run on a GPU reaches about 65,000 clocks per second
+([GEM](previous-work/list.md#gem)). [Toucan](previous-work/list.md#toucan)
+reaches 2,000 to 12,000. They win on huge designs, where Verilator is even
+slower. Our CPU engine runs Butterfly-Escape at 520,000. The designs differ, so
+this is no direct comparison, but our own test agrees: 400 logic levels with a
+meeting after each one gave 70,000.
+
+**2. Give the GPU many independent copies of the same work** (*proposed*).
+[RTLflow](previous-work/list.md#rtlflow) does this with many tests. It breaks
+even with Verilator at 256 to 1,024 tests and is up to 40 times faster at
+65,536. One VGA picture has 307,200 pixels. If the game state is fixed while a
+picture is drawn, every pixel is one such copy.
+
+**3. Keep multiplications whole.** GEM splits them into gates and its program
+for one processor grows to 46 MB. Toucan keeps them and needs 7 MB. We already
+keep them.
+
+**4. Do less before doing it in parallel** (*proposed*).
+[GSIM](previous-work/list.md#gsim) gets its speed from skipping work. Our
+measurement below shows how much is left to skip.
+
+## Measured: what changes during a picture
+
+Four pictures, 3.4 million clocks, one button press:
+
+| Signals from the game to the picture | Changes |
+| --- | ---: |
+| Scan position (which pixel is drawn now) | up to 1,680,874 |
+| Everything else in the game | at most 33 each |
+
+So a picture can be drawn as one batch, because the scan position is easy to
+predict. This was a quiet part of the game. A busy one must be checked too, and
+the engine must notice a change in the middle of a picture.
+
+But moving only the pixels would not help yet:
+
+| | Clocks per second |
+| --- | ---: |
+| Game and pixels | 535,000 |
+| Game without the pixels | 590,000 |
+
+The reason is a random number generator. It changes on every clock and wakes
+about 3,200 steps, but in 220,000 clocks no register used the result. The other
+signals that change all the time wake fewer than 40 steps together.
+
+## Phase 3: first live view
+
+| Step | What | Done when |
+| --- | --- | --- |
+| 3.1 | Calculate a register's input only when the register will take it | Same outputs as GHDL, and faster |
+| 3.2 | Board file: which pin is the clock, the screen, a button | One file describes `vga` and one Butterfly-Escape |
+| 3.3 | Screen probe that turns VGA signals into pictures, without a window | Pictures equal those of the toolkit's `vga_probe.vhd` |
+| 3.4 | Agent interface: run, press, read signals, get a picture, save, go back | A script plays a recorded game twice with the same result |
+| 3.5 | Window with screen, buttons and speed | `vga` runs live, Butterfly-Escape in slow motion |
+
+The window uses the same interface as the agents, so neither can see something
+that the other cannot. Sound follows after the window.
+
+| Decision | Proposed | Why |
+| --- | --- | --- |
+| First step | 3.1, before the window | Everything after it gets faster, also the GPU phase |
+| Window library | SDL3 | Window, keyboard, sound and game controllers in one C library |
+| Agent interface | JSON, one message per line | Works from every language; MCP can be a thin layer on top |
+| Time | Counted in clocks, never in seconds | The same input gives the same result at any speed |
+| Slow designs | Slow motion, with the real speed shown | Never skip clocks silently |
+
+## Phase 4, as it looks now
+
+```
+ CPU:  game, picture 2 ─────► game, picture 3 ─────►
+          │ state               │ state
+          ▼                     ▼
+ GPU:     all pixels of 2       all pixels of 3
+```
+
+It needs three things: proof that the pixels never reach the game (done, from
+the netlist), a check that the state stays fixed during a picture, and the
+CPU engine as a fallback for pictures where it does not.
