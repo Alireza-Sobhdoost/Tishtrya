@@ -72,19 +72,19 @@ One run, one core, clocks per second. The three modes are explained in
 
 | Design | GHDL | Verilator | `everything` | `changed` | `compiled` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `vga` | 69,000 | 25.5 million | 3.7 million | 7.5 million | 52.7 million |
-| `mac` | 5,800 | 18.2 million | 2.4 million | 1.8 million | 22.3 million |
-| Butterfly-Escape | 63,000 | 650,000 | 7,300 | 33,000 | 522,000 |
+| `vga` | 69,000 | 25.5 million | 3.7 million | 7.5 million | 41 million |
+| `mac` | 5,800 | 18.2 million | 2.4 million | 1.8 million | 27 million |
+| Butterfly-Escape | 63,000 | 650,000 | 7,300 | 33,000 | 1.5 million |
 
 On the small designs, Verilator also spends time in its test harness, so only
 Butterfly-Escape is a fair comparison with it.
 
-Building Butterfly-Escape takes about 10 seconds, once. Steps per group, for
-400,000 clocks:
+Building Butterfly-Escape takes about 25 seconds, once. Steps per group, for
+1.5 million clocks, average of two runs:
 
 | Steps per group | 40 | 100 | 200 | 300 | 600 | 1200 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Clocks per second | 333,000 | 399,000 | 429,000 | 499,000 | 432,000 | 423,000 |
+| Clocks per second | 1.34 million | 1.44 million | 1.38 million | 1.24 million | 1.08 million | 0.99 million |
 
 Small groups skip more, but spend more time on waking each other.
 

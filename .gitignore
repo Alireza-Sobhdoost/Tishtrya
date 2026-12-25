@@ -4,6 +4,7 @@
 # Zig build output
 /.zig-cache/
 /zig-out/
+/zig-pkg/
 
 
 .serena/

@@ -21,7 +21,7 @@ Butterfly-Escape on a Core i9-13900H and an RTX 4060 Laptop.
 the fastest single run on a GPU reaches about 65,000 clocks per second
 ([GEM](previous-work/list.md#gem)). [Toucan](previous-work/list.md#toucan)
 reaches 2,000 to 12,000. They win on huge designs, where Verilator is even
-slower. Our CPU engine runs Butterfly-Escape at 520,000. The designs differ, so
+slower. Our CPU engine runs Butterfly-Escape at 1.5 million. The designs differ, so
 this is no direct comparison, but our own test agrees: 400 logic levels with a
 meeting after each one gave 70,000.
 
@@ -52,22 +52,23 @@ So a picture can be drawn as one batch, because the scan position is easy to
 predict. This was a quiet part of the game. A busy one must be checked too, and
 the engine must notice a change in the middle of a picture.
 
-But moving only the pixels would not help yet:
+At first, moving only the pixels would not have helped. A random number
+generator changes on every clock and wakes about 3,200 steps, but in 220,000
+clocks no register used the result. Step 3.1 skips such work:
 
-| | Clocks per second |
-| --- | ---: |
-| Game and pixels | 535,000 |
-| Game without the pixels | 590,000 |
+| Clocks per second | Before 3.1 | After 3.1 |
+| --- | ---: | ---: |
+| Game and pixels | 535,000 | 1.5 million |
+| Game without the pixels | 590,000 | 3.3 million |
 
-The reason is a random number generator. It changes on every clock and wakes
-about 3,200 steps, but in 220,000 clocks no register used the result. The other
-signals that change all the time wake fewer than 40 steps together.
+Now the pixels are more than half of the work, so giving them to the GPU can
+help. The game alone is still about 15 times slower than the real 50 MHz.
 
 ## Phase 3: first live view
 
 | Step | What | Done when |
 | --- | --- | --- |
-| 3.1 | Calculate a register's input only when the register will take it | Same outputs as GHDL, and faster |
+| 3.1 | Calculate a register's input only when the register will take it | Done: same outputs as GHDL, 3 times faster |
 | 3.2 | Board file: which pin is the clock, the screen, a button | One file describes `vga` and one Butterfly-Escape |
 | 3.3 | Screen probe that turns VGA signals into pictures, without a window | Pictures equal those of the toolkit's `vga_probe.vhd` |
 | 3.4 | Agent interface: run, press, read signals, get a picture, save, go back | A script plays a recorded game twice with the same result |
@@ -79,7 +80,7 @@ that the other cannot. Sound follows after the window.
 | Decision | Proposed | Why |
 | --- | --- | --- |
 | First step | 3.1, before the window | Everything after it gets faster, also the GPU phase |
-| Window library | SDL3 | Window, keyboard, sound and game controllers in one C library |
+| Window library | [SDL3](https://github.com/libsdl-org/SDL) with [DVUI](https://github.com/david-vanderson/dvui) 0.5.0 (decided) | SDL3 (C) gives the window, keyboard, sound and game controllers. DVUI (Zig) draws buttons and panels on it, and 0.5.0 works with Zig 0.16 |
 | Agent interface | JSON, one message per line | Works from every language; MCP can be a thin layer on top |
 | Time | Counted in clocks, never in seconds | The same input gives the same result at any speed |
 | Slow designs | Slow motion, with the real speed shown | Never skip clocks silently |

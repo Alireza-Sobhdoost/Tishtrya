@@ -66,7 +66,7 @@ pub const Memory = struct { base: u32, words: u32, width: u32, size: u32, offset
 
 pub const Level = struct { from: Operand, active_high: bool };
 
-const Register = struct {
+pub const Register = struct {
     d: Operand,
     q: u32,
     slot: u32,
@@ -121,6 +121,8 @@ pub const Engine = struct {
     groups: []const Group = &.{},
     group_sizes: []const u32 = &.{},
     edges: ?Edges = null,
+    /// Counts steps that ran inside `edges`.
+    lazy_steps: *u64 = undefined,
 
     /// One bit per step that must be calculated again.
     active: []u64,
@@ -241,7 +243,7 @@ pub const Engine = struct {
             return;
         }
         if (e.mode == .compiled) {
-            for (e.active, 0..) |*word, w| while (word.* != 0) {
+            for (e.active[0..wordsFor(e.groups.len)], 0..) |*word, w| while (word.* != 0) {
                 const i = w * 64 + @ctz(word.*);
                 word.* &= word.* - 1;
                 if (i >= e.groups.len) break;
@@ -487,6 +489,8 @@ pub const Engine = struct {
         if (e.edges) |edges| {
             const changed = edges(e.values.ptr, e.pending.ptr, e.active.ptr);
             e.any_active = e.any_active or changed;
+            e.steps_done += e.lazy_steps.*;
+            e.lazy_steps.* = 0;
             return changed;
         }
         var registers: usize = 0;

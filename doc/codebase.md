@@ -13,6 +13,7 @@ Tishtrya/
 ├── CLAUDE.md             rules for working in this repository
 ├── assets/               logos
 ├── build.zig             builds and tests src/
+├── build.zig.zon         the Zig packages we use and the Zig version
 ├── src/                  Phases 1 and 2: the tishtrya program
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
@@ -83,6 +84,7 @@ Tishtrya/
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `build.zig` | Zig | Build instructions |
+| `build.zig.zon` | Zig data | Project name, Zig version, and the exact version and checksum of every package |
 
 ### The two parts
 
@@ -130,7 +132,7 @@ All values are in one array, so saving the whole design is one copy:
 | --- | --- |
 | `everything` | All logic. Simple, so it is the reference |
 | `changed` | Only steps with a changed input. A changed result wakes the steps that use it |
-| `compiled` | The same, in groups of 300 steps, as machine code. Needs the Zig compiler |
+| `compiled` | The same, in groups of up to 100 steps, as machine code, and without results that nobody takes. Needs the Zig compiler |
 
 ### How `compile.zig` works
 
@@ -153,6 +155,20 @@ starts from the netlist that they made.
 
 A group runs only when something it reads has changed. The hash covers the
 code and the processor, so an unchanged design is built only once.
+
+Some groups can wait even longer. A register that is not enabled ignores its
+input, so steps that only feed such inputs are *lazy*:
+
+```
+ always calculated    outputs, clocks, enables, resets, and what they need
+ lazy                 steps that only feed register inputs, or the address
+                      and data of a memory write
+
+ something changes ──► mark the lazy group, do not run it
+ clock edge        ──► will the register take its input?
+                         no   leave the mark
+                         yes  run the marked groups it needs, then read
+```
 
 Limits: values are 0 or 1, and undefined becomes 0. Latches, registers with
 both set and reset, and divisions wider than 64 bits are refused.
