@@ -18,6 +18,8 @@ Tishtrya/
 │   ├── netlist.zig       loads and checks a netlist
 │   ├── analysis.zig      splits a design for CPU and GPU
 │   ├── engine.zig        runs a design on the CPU
+│   ├── compile.zig       turns a design into machine code
+│   ├── operations.zig    what every kind of cell calculates, for that code
 │   └── run.zig           the run command: inputs, trace, speed
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
@@ -65,7 +67,7 @@ Tishtrya/
        │
        │   src/engine.zig      turn cells into steps, then run them
        ▼
-    Engine
+    Engine ◄── src/compile.zig      optional: the steps as machine code
        │
        └── src/run.zig ───────────────────► trace of the outputs, speed
 ```
@@ -76,6 +78,8 @@ Tishtrya/
 | `src/netlist.zig` | Zig | Loads the netlist. Refuses unknown cells, wrong widths, and nets with no driver or two |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
+| `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
+| `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `build.zig` | Zig | Build instructions |
@@ -126,6 +130,29 @@ All values are in one array, so saving the whole design is one copy:
 | --- | --- |
 | `everything` | All logic. Simple, so it is the reference |
 | `changed` | Only steps with a changed input. A changed result wakes the steps that use it |
+| `compiled` | The same, in groups of 300 steps, as machine code. Needs the Zig compiler |
+
+### How `compile.zig` works
+
+This is not a VHDL compiler. GHDL and Yosys still read the VHDL; this step
+starts from the netlist that they made.
+
+```
+ Engine's steps
+     │  put steps that feed the same result next to each other
+     ▼
+ one long row     s1 s2 s3 s4 s5 s6 s7 s8 s9 ...
+     │  cut it into groups; a step only needs earlier ones, so any cut is safe
+     ▼
+ groups           [ s1 s2 s3 ] [ s4 s5 s6 ] [ s7 s8 s9 ]
+     │  one function per group, and functions for registers and memories
+     ▼
+ design.zig + operations.zig ──► Zig compiler ──► design.so ──► Engine
+                                 ~/.cache/tishtrya/<hash>/
+```
+
+A group runs only when something it reads has changed. The hash covers the
+code and the processor, so an unchanged design is built only once.
 
 Limits: values are 0 or 1, and undefined becomes 0. Latches, registers with
 both set and reset, and divisions wider than 64 bits are refused.

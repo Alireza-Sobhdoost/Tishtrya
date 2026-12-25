@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 1;
     };
     var problem: netlist.Problem = .{};
-    execute(init.io, arena, text, if (options) |*o| o else null, &problem) catch |e| {
+    execute(init.io, arena, init.environ_map, text, if (options) |*o| o else null, &problem) catch |e| {
         if (e == error.Unstable) problem.text = "the design never settles: a register keeps triggering itself";
         if (e != error.BadNetlist and e != error.Unstable) return e;
         std.debug.print("tishtrya: {s}: {s}\n", .{ path, problem.text });
@@ -40,10 +40,10 @@ pub fn main(init: std.process.Init) !u8 {
     return 0;
 }
 
-fn execute(io: std.Io, arena: std.mem.Allocator, text: []const u8, options: anytype, problem: *netlist.Problem) !void {
+fn execute(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, text: []const u8, options: anytype, problem: *netlist.Problem) !void {
     const n = try netlist.load(arena, text, problem);
     const a = try analysis.analyse(arena, &n, problem);
-    if (options) |o| try run.run(io, arena, &n, &a, o, problem) else try report(io, &n, &a);
+    if (options) |o| try run.run(io, arena, environ, &n, &a, o, problem) else try report(io, &n, &a);
 }
 
 fn report(io: std.Io, n: *const netlist.Netlist, a: *const analysis.Analysis) !void {
@@ -90,4 +90,5 @@ test {
     _ = netlist;
     _ = analysis;
     _ = run;
+    _ = @import("operations.zig");
 }

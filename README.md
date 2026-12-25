@@ -3,7 +3,7 @@
 # Tishtrya
 
 <p align="center">
-  <a href="#roadmap"><img src="https://img.shields.io/badge/status-planning-FFC24A" alt="Status: planning"></a>
+  <a href="#roadmap"><img src="https://img.shields.io/badge/status-under%20development-FFC24A" alt="Status: under development"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-35D6CF" alt="License: MIT"></a>
   <a href="#goals"><img src="https://img.shields.io/badge/topic-FPGA%20simulation-1F3BDB" alt="Topic: FPGA simulation"></a>
 </p>
@@ -20,7 +20,9 @@
 A GPU-accelerated virtual FPGA board: write VHDL, watch it run on virtual
 hardware (VGA, audio, buttons), then check it against a real board.
 
-**Status: planning. There is no working code here yet.**
+**Status: under development.** The CPU engine runs VHDL designs and matches GHDL
+clock by clock. The GPU engine, the virtual board window and the real board
+check are not there yet.
 
 ## Name
 

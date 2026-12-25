@@ -13,12 +13,13 @@ widths=("${all_widths[@]}")
 pick() { echo "${widths[RANDOM % ${#widths[@]}]}"; }
 n=0 ports="" body="" memories=""
 
-# operand NAME WIDTH: random bits, but often all 0, all 1 or a small number,
+# operand NAME WIDTH: random bits, but often all 0, all 1, a small number or
+# only the highest bit,
 # because those are the cases that go wrong
 operand() {
     local shift=$((RANDOM % 180)) kind=$((RANDOM % 150))
     body+="  wire [2:0] $1_k = r[$kind +: 3];
-  wire [$(($2 - 1)):0] $1 = $1_k == 0 ? 0 : $1_k == 1 ? ~0 : $1_k == 2 ? r[$shift +: 7] : r[$shift +: $2];
+  wire [$(($2 - 1)):0] $1 = $1_k == 0 ? 0 : $1_k == 1 ? ~0 : $1_k == 2 ? r[$shift +: 7] : $1_k == 3 ? 1 << $(($2 - 1)) : r[$shift +: $2];
 "
 }
 output() { ports+=", output [$(($1 - 1)):0] y$n"; }
@@ -51,6 +52,8 @@ shifter() { # type signed_a signed_b
     local a y b=$((RANDOM % 8 + 2))
     a=$(pick) y=$(pick)
     ((RANDOM % 4)) || b=70
+    # Icarus drops the highest bits of a very wide index, which $shiftx uses
+    [ "$1" != shiftx ] || b=$((b > 30 ? 30 : b))
     operand "a$n" "$a"; operand "b$n" "$b"; output "$y"
     body+="  \\\$$1 #(.A_SIGNED($2), .B_SIGNED($3), .A_WIDTH($a), .B_WIDTH($b), .Y_WIDTH($y)) u$n (.A(a$n), .B(b$n), .Y(y$n));
 "
@@ -83,6 +86,17 @@ register() { # type
         s*) extra+=", .SRST_POLARITY($rs), .SRST_VALUE($value)" pins+=", .SRST(r[36])" ;;
     esac
     body+="  \\\$$1 #(.WIDTH($w), .CLK_POLARITY($clk)$extra) u$n (.CLK(clk), .D(d$n), .Q(y$n)$pins);
+"
+    n=$((n + 1))
+}
+
+pieces() { # width of a piece: an input put together from parts of one register
+    # $not, because Yosys turns $pos into plain wires
+    local w=$1 at=$((RANDOM % 60))
+    # a constant between two neighbours, a hole between two others, one repeated
+    local a="{r[$((at + 3 * w + 1)) +: $w], r[$((at + 2 * w)) +: $w], 3'b101, r[$((at + w)) +: $w], r[$at +: $w], r[$at +: $w]}"
+    output $((5 * w + 3))
+    body+="  \\\$not #(.A_SIGNED(0), .A_WIDTH($((5 * w + 3))), .Y_WIDTH($((5 * w + 3)))) u$n (.A($a), .Y(y$n));
 "
     n=$((n + 1))
 }
@@ -124,6 +138,7 @@ for signed in 0 1; do
     done
 done
 for w in 1 8 64 65 130; do mux $w 1; mux $w 3; mux $w 9; mux $w 70; done
+for w in 1 7 12 31 64; do pieces $w; pieces $w; done
 memory 8 16 0; memory 64 13 0; memory 70 11 3; memory 130 16 0
 for _ in 1 2 3 4; do for t in dff dffe adff adffe sdff sdffe sdffce; do register $t; done; done
 

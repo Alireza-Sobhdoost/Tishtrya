@@ -18,9 +18,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 cd "$root"
-"${ZIG:-zig}" build test &
+export ZIG="${ZIG:-zig}"
+export XDG_CACHE_HOME="$work/cache" # always build compiled designs afresh
+"${ZIG}" build test &
 unit_tests=$!
-"${ZIG:-zig}" build -Doptimize=ReleaseSafe
+"${ZIG}" build -Doptimize=ReleaseSafe
 wait $unit_tests
 echo "unit tests: ok"
 [ "${1:-}" != --update ] || update=1
@@ -45,7 +47,8 @@ check() {
         diff "$root/tests/expected/$d.txt" report.txt
     fi
     local mode
-    for mode in "--mode everything" "--mode changed" "--mode changed --rewind 777"; do
+    for mode in "--mode everything" "--mode changed" "--mode changed --rewind 777" \
+        "--mode compiled" "--mode compiled --group 2 --rewind 777"; do
         # shellcheck disable=SC2086
         "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
             --outputs q --skip 4 --trace engine.trace $mode
@@ -62,11 +65,14 @@ check_cells() {
         flatten -noscopeinfo; memory_collect; clean; write_json cells.json"
     iverilog -g2012 -s cells_tb -o cells cells_tb.v cells.v "$(yosys-config --datdir)/simlib.v"
     vvp -n cells > /dev/null
-    local mode
-    for mode in everything changed; do
-        "$root/zig-out/bin/tishtrya" run cells.json 3000 --random stim --mode $mode --trace $mode.trace
-        awk -f "$root/tests/compare.awk" cells.trace $mode.trace
+    local mode modes=()
+    for mode in everything changed compiled "compiled --group 7"; do
+        # shellcheck disable=SC2086
+        ( "$root/zig-out/bin/tishtrya" run cells.json 3000 --random stim --mode $mode --trace "$mode.trace" &&
+            awk -f "$root/tests/compare.awk" cells.trace "$mode.trace" ) &
+        modes+=($!)
     done
+    for mode in "${modes[@]}"; do wait "$mode"; done
 }
 
 designs=() pids=() failed=0

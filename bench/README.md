@@ -67,18 +67,26 @@ These show what the hardware can do. They are not a design for the engine.
 
 ## The Tishtrya engine so far
 
-One run, one core, clocks per second. The engine still interprets the netlist
-step by step; turning it into machine code comes next.
+One run, one core, clocks per second. The three modes are explained in
+[codebase.md](../doc/codebase.md).
 
-| Design | GHDL | Verilator | Engine, everything | Engine, only what changed |
-| --- | ---: | ---: | ---: | ---: |
-| `vga` | 69,000 | 25.5 million | 3.2 million | 5.3 million |
-| `mac` | 5,800 | 18.2 million | 2.1 million | 1.7 million |
-| Butterfly-Escape | 63,000 | 650,000 | 7,000 | 29,000 |
+| Design | GHDL | Verilator | `everything` | `changed` | `compiled` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `vga` | 69,000 | 25.5 million | 3.7 million | 7.5 million | 52.7 million |
+| `mac` | 5,800 | 18.2 million | 2.4 million | 1.8 million | 22.3 million |
+| Butterfly-Escape | 63,000 | 650,000 | 7,300 | 33,000 | 522,000 |
 
-In Butterfly-Escape, skipping lowers the work from 18,083 to 2,257 steps per
-clock. The time is spread over about 1,800 one-bit steps, most of which turn
-out not to change.
+On the small designs, Verilator also spends time in its test harness, so only
+Butterfly-Escape is a fair comparison with it.
+
+Building Butterfly-Escape takes about 10 seconds, once. Steps per group, for
+400,000 clocks:
+
+| Steps per group | 40 | 100 | 200 | 300 | 600 | 1200 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clocks per second | 333,000 | 399,000 | 429,000 | 499,000 | 432,000 | 423,000 |
+
+Small groups skip more, but spend more time on waking each other.
 
 ## Found on the way
 

@@ -23,19 +23,27 @@ pub const Mode = enum {
     everything,
     /// Calculate only what has a changed input.
     changed,
+    /// The same in groups of steps, as machine code.  Made by compile.zig.
+    compiled,
 };
 
+/// One group of steps as machine code.  Gets the values and the active bits.
+pub const Group = *const fn (noalias [*]u64, noalias [*]u64) callconv(.c) void;
+/// clockEdges() as machine code.  Gets the values, the pending words and the
+/// active bits.
+pub const Edges = *const fn (noalias [*]u64, noalias [*]u64, noalias [*]u64) callconv(.c) bool;
+
 /// Where a cell gets one input from: pieces of the value array, put together.
-const Operand = struct {
+pub const Operand = struct {
     width: u32,
     /// The constant bits, with 0 where the pieces go.
     constant: []const u64,
     pieces: []const Piece,
 
-    const Piece = struct { word: u32, shift: u6, to_shift: u6, to_word: u32, mask: u64 };
+    pub const Piece = struct { word: u32, shift: u6, to_shift: u6, to_word: u32, mask: u64 };
 };
 
-const Step = struct {
+pub const Step = struct {
     kind: nl.Kind,
     signed: bool,
     /// For shift and shiftx: a negative amount shifts left.
@@ -52,11 +60,11 @@ const Step = struct {
     /// For a memory read.
     memory: u32 = no_memory,
 };
-const no_memory = std.math.maxInt(u32);
+pub const no_memory = std.math.maxInt(u32);
 
-const Memory = struct { base: u32, words: u32, width: u32, size: u32, offset: u32, readers: []u32 };
+pub const Memory = struct { base: u32, words: u32, width: u32, size: u32, offset: u32, readers: []u32 };
 
-const Level = struct { from: Operand, active_high: bool };
+pub const Level = struct { from: Operand, active_high: bool };
 
 const Register = struct {
     d: Operand,
@@ -73,18 +81,18 @@ const Register = struct {
 
 const WritePort = struct { memory: u32, address: Operand, data: Operand, enable: Operand, pending: u32 };
 
-const Clock = struct {
+pub const Clock = struct {
     from: Operand,
     previous: u32, // word in the value array
     rising: Users = .{},
     falling: Users = .{},
 
-    const Users = struct { registers: []u32 = &.{}, writes: []u32 = &.{} };
+    pub const Users = struct { registers: []u32 = &.{}, writes: []u32 = &.{} };
 };
 
 pub const Pin = struct { name: []const u8, value: Operand, word: u32, slot: u32, feeds_logic: bool };
 
-fn wordsFor(width: usize) u32 {
+pub fn wordsFor(width: usize) u32 {
     return @intCast((width + 63) / 64);
 }
 fn maskOf(width: u32) u64 {
@@ -108,6 +116,11 @@ pub const Engine = struct {
     /// Steps that use each slot (a slot is the output of one cell or port).
     users: []const []const u32,
     slot_of_step: []const u32,
+
+    /// Set by compile.zig.  Then `users` and `active` are about groups.
+    groups: []const Group = &.{},
+    group_sizes: []const u32 = &.{},
+    edges: ?Edges = null,
 
     /// One bit per step that must be calculated again.
     active: []u64,
@@ -227,6 +240,16 @@ pub const Engine = struct {
             e.steps_done += e.steps.len;
             return;
         }
+        if (e.mode == .compiled) {
+            for (e.active, 0..) |*word, w| while (word.* != 0) {
+                const i = w * 64 + @ctz(word.*);
+                word.* &= word.* - 1;
+                if (i >= e.groups.len) break;
+                e.steps_done += e.group_sizes[i];
+                e.groups[i](e.values.ptr, e.active.ptr);
+            };
+            return;
+        }
         // A step only wakes later ones, so one pass is enough.  They can be in
         // the same word, which is why it is read again after every step.
         for (e.active, 0..) |*word, w| while (word.* != 0) {
@@ -285,7 +308,7 @@ pub const Engine = struct {
             .add => a +% b,
             .sub => a -% b,
             .mul => a *% b,
-            .div, .mod, .divfloor, .modfloor => divide(s.kind, s.signed, a, b),
+            .div, .mod, .divfloor, .modfloor => @truncate(divide(s.kind, s.signed, a, b)),
             .shl, .sshl => if (wide_b > 63) 0 else a << @intCast(wide_b),
             .shr => shiftRight1(a & maskOf(@max(s.a.width, s.y_width)), wide_b),
             .sshr => if (s.signed) @bitCast(sa >> @intCast(@min(wide_b, 63))) else shiftRight1(a, wide_b),
@@ -420,8 +443,10 @@ pub const Engine = struct {
                     a = signExtend(a, s.a.width);
                     b = signExtend(b, s.b.width);
                 }
-                y[0] = divide(s.kind, s.signed, a, b);
-                if (s.signed) extend(y, 64);
+                const result = divide(s.kind, s.signed, a, b);
+                y[0] = @truncate(result);
+                if (y.len > 1) y[1] = @truncate(result >> 64);
+                if (s.signed) extend(y, 128);
             },
             .shl, .sshl, .shr, .sshr, .shift, .shiftx => {
                 const width = @max(s.a.width, s.y_width);
@@ -459,6 +484,11 @@ pub const Engine = struct {
 
     /// Returns whether a register or memory changed.
     fn clockEdges(e: *Engine) bool {
+        if (e.edges) |edges| {
+            const changed = edges(e.values.ptr, e.pending.ptr, e.active.ptr);
+            e.any_active = e.any_active or changed;
+            return changed;
+        }
         var registers: usize = 0;
         var writes: usize = 0;
         for (e.clocks) |*c| {
@@ -610,7 +640,7 @@ fn wordOr(v: []const u64, i: i128, beyond: u64) u64 {
 }
 
 /// Division by zero gives 0.
-fn divide(kind: nl.Kind, signed: bool, a: u64, b: u64) u64 {
+fn divide(kind: nl.Kind, signed: bool, a: u64, b: u64) u128 {
     if (b == 0) return 0;
     if (!signed) return switch (kind) {
         .div, .divfloor => a / b,
@@ -625,7 +655,7 @@ fn divide(kind: nl.Kind, signed: bool, a: u64, b: u64) u64 {
         .divfloor => @divFloor(sa, sb),
         else => sa - @divFloor(sa, sb) * sb,
     };
-    return @truncate(@as(u128, @bitCast(r)));
+    return @bitCast(r);
 }
 
 /// Turns a netlist into the tables the engine runs from.

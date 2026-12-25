@@ -4,6 +4,7 @@ const std = @import("std");
 const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const Engine = @import("engine.zig").Engine;
+const compile = @import("compile.zig");
 const Mode = @import("engine.zig").Mode;
 
 pub const usage =
@@ -20,7 +21,11 @@ pub const usage =
     \\  --trace FILE             write the outputs in hex, one line per clock
     \\  --outputs A,B,...        only these outputs, in this order
     \\  --skip N                 leave the first N clocks out of the trace
-    \\  --mode everything        calculate all logic (default: only what changed)
+    \\  --mode MODE              everything: calculate all logic
+    \\                           changed: only what changed (default)
+    \\                           compiled: the same as machine code; needs the Zig
+    \\                           compiler on PATH or in ZIG
+    \\  --group N                steps per group in compiled mode
     \\  --rewind N               test save and restore: go back every N clocks and
     \\                           run them again
     \\
@@ -38,6 +43,7 @@ const Options = struct {
     skip: u64 = 0,
     mode: Mode = .changed,
     rewind: u64 = 0,
+    group: ?u32 = null,
 };
 
 /// Returns null if the arguments are wrong.
@@ -47,7 +53,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
     var i: usize = 1;
     while (i + 1 < args.len) : (i += 2) {
         const value = args[i + 1];
-        const Name = enum { @"--clock", @"--set", @"--random", @"--trace", @"--outputs", @"--skip", @"--mode", @"--rewind" };
+        const Name = enum { @"--clock", @"--set", @"--random", @"--trace", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--group" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return null) {
             .@"--clock" => try o.clock_names.append(arena, value),
             .@"--set" => try o.changes.append(arena, value),
@@ -56,6 +62,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
             .@"--outputs" => o.outputs = value,
             .@"--skip" => o.skip = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--mode" => o.mode = std.meta.stringToEnum(Mode, value) orelse return null,
+            .@"--group" => o.group = @max(1, std.fmt.parseInt(u32, value, 10) catch return null),
             .@"--rewind" => o.rewind = std.fmt.parseInt(u64, value, 10) catch return null,
         }
     }
@@ -99,8 +106,18 @@ const Run = struct {
     }
 };
 
-pub fn run(io: std.Io, arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !void {
+pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !void {
     var r = try prepare(arena, n, a, o, problem);
+    if (o.mode == .compiled) {
+        const home = environ.get("HOME") orelse ".";
+        var options: compile.Options = .{ .cache = if (environ.get("XDG_CACHE_HOME")) |d|
+            try std.fmt.allocPrint(arena, "{s}/tishtrya", .{d})
+        else
+            try std.fmt.allocPrint(arena, "{s}/.cache/tishtrya", .{home}) };
+        if (environ.get("ZIG")) |zig| options.zig = zig;
+        if (o.group) |g| options.group = g;
+        try compile.apply(io, arena, &r.engine, &options, problem);
+    }
     const saved = try arena.alloc(u64, r.engine.values.len);
 
     var buffer: [1 << 16]u8 = undefined;
@@ -141,7 +158,7 @@ fn fail(arena: std.mem.Allocator, problem: *nl.Problem, comptime fmt: []const u8
 }
 
 fn prepare(arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
-    const e = try Engine.init(arena, n, a, o.mode, problem);
+    const e = try Engine.init(arena, n, a, if (o.mode == .compiled) .changed else o.mode, problem);
 
     var clocks: std.ArrayList(u32) = .empty;
     for (o.clock_names.items) |name| try clocks.append(arena, e.findInput(name) orelse
