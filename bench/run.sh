@@ -37,8 +37,9 @@ check() {
     ghdl -a $std "$here/designs/$d.vhd" "$here/tb.vhd"
     ghdl -e $std tb
     ghdl --synth $std --out=verilog dut > ghdl.v
-    # GHDL bug: memory writes in its Verilog use "=" instead of "<=", so a read
-    # of the same address in the same clock may see the new value.
+    # Needed for GHDL versions without our fix: they write memories with "="
+    # instead of "<=", so a read of the same address in the same clock may see
+    # the new value.
     sed -E 's/^( *[a-z][A-Za-z0-9_]*\[[a-z][A-Za-z0-9_]*\]) = /\1 <= /' ghdl.v > dut.v
     verilator --cc --exe --build -O3 -Wno-fatal -Wno-lint --top-module dut -CFLAGS "-O3 -march=native" \
         -o sim dut.v "$here/verilator_glue.cpp" "$build/sim.o" > verilator.log

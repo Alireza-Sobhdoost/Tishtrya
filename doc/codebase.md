@@ -3,16 +3,28 @@
 What every code file does and how the files work together. Keep this up to
 date: when a code file is added, removed or changes its job, change this too.
 
-So far there is only the Phase 0 benchmark in `bench/`. The engine and the app
-do not exist yet.
+So far there is the netlist loader with its report (Phase 1) and the benchmark
+(Phase 0). The engine and the app do not exist yet.
 
 ```
 Tishtrya/
 ├── README.md             what Tishtrya is, setup, roadmap
 ├── CLAUDE.md             rules for working in this repository
 ├── assets/               logos
+├── build.zig             builds and tests src/
+├── src/                  Phase 1: the tishtrya program
+│   ├── main.zig          command line and report
+│   ├── netlist.zig       loads and checks a netlist
+│   └── analysis.zig      splits a design for CPU and GPU
+├── scripts/
+│   └── netlist.sh        VHDL to netlist
+├── tests/
+│   ├── run.sh            all tests
+│   ├── netlist_tb.v      drives a netlist in Icarus Verilog
+│   └── expected/         the report expected for each design
 ├── doc/
 │   ├── codebase.md       this file
+│   ├── hybrid-mapping.md ideas for dividing work between CPU and GPU
 │   └── previous-work/    related papers and projects
 └── bench/                Phase 0: the speed to beat
     ├── README.md         results
@@ -24,6 +36,62 @@ Tishtrya/
     ├── designs/          six small VHDL designs
     ├── gpu/              CPU and GPU models of two of them
     └── build/            generated, not in git
+```
+
+## The `tishtrya` program: from VHDL to a report
+
+```
+   FILE.vhd ...
+       │
+       │   scripts/netlist.sh  (ghdl --synth, then yosys)
+       ▼
+  NETLIST.json      adders, multipliers, registers and memories, kept whole
+       │
+       │   src/netlist.zig     load, check, name the nets
+       ▼
+    Netlist         ports, cells, nets, start values
+       │
+       │   src/analysis.zig    order the steps, find the loops, count
+       ▼
+    Analysis        feedback part and feed-forward part
+       │
+       │   src/main.zig
+       ▼
+     report
+```
+
+| File | Language | What it does |
+| --- | --- | --- |
+| `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Keeps every DSP multiply and memory as one cell |
+| `src/netlist.zig` | Zig | Loads the netlist. Refuses unknown cells, wrong widths, and nets with no driver or two |
+| `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
+| `src/main.zig` | Zig | Command line; prints the report |
+| `build.zig` | Zig | Build instructions |
+
+### The two parts
+
+```
+              ┌────────────────────┐
+              ▼                    │
+ inputs ──► logic ──► registers ───┘          feedback
+                          │                   clock 10 needs clock 9
+                          ▼
+                        logic ──► registers ──► outputs    feed-forward
+                                              nothing waits for it
+```
+
+`analysis.zig` finds them by removing every step that no other step uses, again
+and again. What is left is on a loop, or needed by one.
+
+### `tests/run.sh`
+
+For every design in `bench/designs`:
+
+```
+ VHDL ──► netlist.json ──► Verilog ──► Icarus ──┐
+   │            │                               ├─► equal on every clock?
+   ├────────────┼──────────► GHDL ──────────────┘
+                └──► tishtrya report ──► equal to tests/expected/?
 ```
 
 ## `bench/run.sh`: GHDL against Verilator

@@ -69,4 +69,5 @@ These show what the hardware can do. They are not a design for the engine.
 
 `ghdl --synth --out=verilog` writes memories with `=` instead of `<=`. A read
 of the address being written can then return the new value instead of the old
-one. `run.sh` corrects this in the generated file.
+one. It is fixed in our GHDL fork, on the branch `synth-disp-verilog-mem-write`.
+For other versions, `run.sh` corrects the generated file.

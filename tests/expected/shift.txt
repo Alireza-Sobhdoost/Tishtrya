@@ -1,0 +1,19 @@
+dut: 4 cells, 0 logic levels
+  clock clk: 4 registers and memories
+
+                                feedback  feed-forward
+  steps per clock                      0             0
+  LUTs (high estimate)                 0             0
+  DSP blocks (estimate)                0             0
+  register bits                        0            64
+  RAM bits                             0             0
+  ROM bits                             0             0
+  depth (levels)                       0             0
+  width, widest level                  0             0
+  width, average                     0.0           0.0
+  slack                          1 clock      no limit
+
+  Feedback to feed-forward: 0 bits per clock
+
+  output            bits   depth     feed-forward LUTs    DSPs
+  q                   32       0                     0       0

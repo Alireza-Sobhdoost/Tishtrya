@@ -1,2 +1,6 @@
 # Papers: download them from the links in doc/previous-work/list.md
 /doc/previous-work/*.pdf
+
+# Zig build output
+/.zig-cache/
+/zig-out/

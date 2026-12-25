@@ -1,0 +1,23 @@
+dut: 9 cells, 1 logic levels
+  clock clk: 3 registers and memories
+  clock clk2: 2 registers and memories, made by logic
+
+                                feedback  feed-forward
+  steps per clock                      3             1
+  LUTs (high estimate)                32            16
+  DSP blocks (estimate)                0             0
+  register bits                       33            32
+  RAM bits                             0             0
+  ROM bits                             0             0
+  depth (levels)                       1             1
+  width, widest level                  3             1
+  width, average                     3.0           1.0
+  slack                          1 clock      no limit
+
+  Feedback to feed-forward: 33 bits per clock
+        16  slow
+        16  fast
+         1  clk2
+
+  output            bits   depth     feed-forward LUTs    DSPs
+  q                   32       1                    16       0

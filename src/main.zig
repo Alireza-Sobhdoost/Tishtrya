@@ -1,0 +1,82 @@
+//! tishtrya: command line.
+//!   tishtrya report NETLIST.json
+const std = @import("std");
+const netlist = @import("netlist.zig");
+const analysis = @import("analysis.zig");
+
+const usage =
+    \\usage: tishtrya report NETLIST.json
+    \\
+    \\Check a netlist made by scripts/netlist.sh and show how its work could be
+    \\divided between CPU and GPU.
+    \\
+;
+
+pub fn main(init: std.process.Init) !u8 {
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    if (args.len != 3 or !std.mem.eql(u8, args[1], "report")) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    const path = args[2];
+    const text = std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(1 << 32)) catch |e| {
+        std.debug.print("tishtrya: cannot read {s}: {s}\n", .{ path, @errorName(e) });
+        return 1;
+    };
+    var problem: netlist.Problem = .{};
+    report(init.io, arena, text, &problem) catch |e| {
+        if (e != error.BadNetlist) return e;
+        std.debug.print("tishtrya: {s}: {s}\n", .{ path, problem.text });
+        return 1;
+    };
+    return 0;
+}
+
+fn report(io: std.Io, arena: std.mem.Allocator, text: []const u8, problem: *netlist.Problem) !void {
+    const n = try netlist.load(arena, text, problem);
+    const a = try analysis.analyse(arena, &n, problem);
+
+    var buffer: [4096]u8 = undefined;
+    var file = std.Io.File.stdout().writer(io, &buffer);
+    const out = &file.interface;
+
+    try out.print("{s}: {d} cells, {d} logic levels\n", .{ n.top, n.cells.len, a.depth });
+    for (a.clocks) |c| try out.print("  clock {s}: {d} registers and memories{s}\n", .{
+        c.name, c.registers, if (c.from_input) "" else ", made by logic",
+    });
+
+    const fb = a.parts.getPtrConst(.feedback);
+    const ff = a.parts.getPtrConst(.feed_forward);
+    try out.print("\n  {s:<26}{s:>12}{s:>14}\n", .{ "", "feedback", "feed-forward" });
+    try row(out, "steps per clock", fb.steps, ff.steps);
+    try row(out, "LUTs (high estimate)", fb.luts, ff.luts);
+    try row(out, "DSP blocks (estimate)", fb.dsps, ff.dsps);
+    try row(out, "register bits", fb.register_bits, ff.register_bits);
+    try row(out, "RAM bits", fb.ram_bits, ff.ram_bits);
+    try row(out, "ROM bits", fb.rom_bits, ff.rom_bits);
+    try row(out, "depth (levels)", fb.levels.len, ff.levels.len);
+    try row(out, "width, widest level", fb.widest(), ff.widest());
+    try out.print("  {s:<26}{d:>12.1}{d:>14.1}\n", .{ "width, average", fb.average(), ff.average() });
+    try out.print("  {s:<26}{s:>12}{s:>14}\n", .{ "slack", "1 clock", "no limit" });
+
+    try out.print("\n  Feedback to feed-forward: {d} bits per clock\n", .{a.crossing_bits});
+    const shown = @min(a.crossing.len, 12);
+    for (a.crossing[0..shown]) |s| try out.print("    {d:>6}  {s}\n", .{ s.bits, if (s.name.len == 0) "(no name)" else s.name });
+    if (shown < a.crossing.len) try out.print("            and {d} more signals\n", .{a.crossing.len - shown});
+
+    try out.print("\n  {s:<16}{s:>6}{s:>8}{s:>22}{s:>8}\n", .{ "output", "bits", "depth", "feed-forward LUTs", "DSPs" });
+    for (a.outputs) |o| try out.print("  {s:<16}{d:>6}{d:>8}{d:>22}{d:>8}\n", .{
+        o.name, o.bits, o.depth, o.feed_forward.luts, o.feed_forward.dsps,
+    });
+    try out.flush();
+}
+
+fn row(out: *std.Io.Writer, name: []const u8, feedback: u64, feed_forward: u64) !void {
+    try out.print("  {s:<26}{d:>12}{d:>14}\n", .{ name, feedback, feed_forward });
+}
+
+test {
+    _ = netlist;
+    _ = analysis;
+}
