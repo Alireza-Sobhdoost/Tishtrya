@@ -148,7 +148,10 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | 4.4b | Write the design as CUDA, for `run` | Done, see [below](#measured-the-gpu): same as GHDL on every clock |
 | 4.4c | Formulas on the GPU: every thread finds its own start | Postponed: predicting takes only 3% of the time now. Again if short batches in 4.4d, or other designs, need it |
 | 4.4d | The window: run ahead, show at the speed of the board | Real speed: done. A button press shows within 2 pictures: nearly, usually 3, see [below](#measured-the-gpu-in-the-window) |
-| 4.5 | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | Faster than either one alone, or we keep the fastest one |
+| 4.5 | **Steady time.** The speed of the board if possible, otherwise a constant slower one | In parts: |
+| 4.5a | A press takes effect a fixed time later, and the design is shown at one constant speed | Ten random games: no standstill over 33 ms, speed within 2%. Built, but not reached yet, see [below](#measured-steady-time) |
+| 4.5b | Keep what was learned for the next start | The first shots are as smooth as later ones |
+| 4.5c | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | More reserve than with either one alone, or we keep the fastest one |
 
 ### Plan: the GPU
 
@@ -321,6 +324,41 @@ What is left:
 - The first shots cost more than later ones, because their registers are not known yet.
   Keeping what was learned for the next start would help. That belongs to 4.5.
 
+### Measured: steady time
+
+Step 4.5a. The same ten random games of 30 to 60 seconds, RTX 4060 Laptop, plugged in.
+Every press now takes effect 100 ms later, and pictures wait in a queue meanwhile.
+
+| | Before | Now | Goal |
+| --- | ---: | ---: | ---: |
+| Speed at the end of a game | 37 to 53 million | 50.0 million in 7 games, 45 to 47 million in 3 | 50 million |
+| Longest gap between two pictures after a press, median | 52 to 73 ms | 22 ms | 33 ms |
+| Presses with a longer gap than 33 ms | not counted | 104 of 658 | 0 |
+| The longest gap, just after the start | 277 to 357 ms | 259 to 340 ms | 33 ms |
+| The longest gap later | not measured alone | 48 to 124 ms | 33 ms |
+
+What helped, besides the queue:
+
+- **Full waves.** 6,144 pieces fit on this GPU at once. Batches of 16,384 needed three
+  waves, the last one not full. The window now runs one wave of longer pieces: a batch of
+  6,144 x 256 clocks takes 25 ms and holds 31 ms of the board. Before, 16,384 x 64
+  clocks took 26 ms and held 21 ms.
+- **One hiccup no longer changes the speed.**
+
+| A computer that is too slow | What the window does |
+| --- | --- |
+| The same game on a board of 100 MHz | Finds about 40 million, then rises in steps of 10% to 52 million |
+| Without the GPU | 15 to 19 million, but a new picture only every 100 ms |
+
+What is left:
+
+- The first shots still stop the picture, because their registers are not known yet.
+  That is 4.5b.
+- With many quick presses the GPU has almost no time left. In 3 games the speed fell to
+  about 42 million for some seconds. That needs more reserve: 4.5b, then 4.5c.
+- While another program uses the GPU, a batch takes 55 ms instead of 25, and the speed falls.
+- Still to look at: smoother pictures without a GPU.
+
 ### Measured: formulas
 
 | One prediction | Running every clock | With formulas |
@@ -341,3 +379,15 @@ the time has few quiet clocks.
 After Phase 4 comes a **test of shooting** in Butterfly-Escape: hits, explosions and
 special balls, compared with GHDL. A shot at an empty field is already equal, in all
 72 pictures. Until then, no test hits a ball.
+
+## To do later
+
+Found by running a second project: a digital lock for a Posedge LogiX1 board (Spartan-6,
+24 MHz). It runs at the real speed on the CPU and on the GPU, but:
+
+| Missing | Details |
+| --- | --- |
+| **Digits that share their wires** | Many boards have one `seg` for all digits, and `an` says whose turn it is. We leave them out, so this lock shows only its LEDs. Idea: when the digits are needed, a copy of the design runs a little ahead until every digit had its turn. This gives the same answer in every mode. The board file needs a select pin for each digit. Open: large designs, where this takes too long |
+| **`.ucf` files** | The pin files of Xilinx ISE, for Spartan-6 and older. Until then they must be turned into `.xdc` |
+| **A `rising_edge` inside another one** | GHDL makes it a constant 0 without a word, and in simulation it never happens either. We could warn |
+| **Play a recording in the window** | Today only `serve` can play it, and shows nothing |

@@ -135,7 +135,7 @@ Tishtrya/
 | `src/png.zig` | Zig | Writes a picture as PNG |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/serve.zig` | Zig | `tishtrya serve`: carries out commands from a program, one JSON line each. Uses `run.zig` for the clock |
-| `src/player.zig` | Zig | Runs a design for the window: own thread, speed limit, pause, recording. Uses `serve.zig` |
+| `src/player.zig` | Zig | Runs a design for the window: own thread, a queue of pictures, one constant speed, a fixed delay for every press, pause, recording. Uses `serve.zig` |
 | `src/library.zig` | Zig | Names the files above that `app/` may use |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `boards/*.zon` | Zig data | One board each: its clocks, reset, buttons, lights and screen |
@@ -282,7 +282,7 @@ the design never waits for the drawing.
 | File in `app/` | Language | What it does |
 | --- | --- | --- |
 | `src/window.zig` | Zig | The window, drawn with DVUI |
-| `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it |
+| `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it. Can check the longest gap between two pictures, and how constant the speed is |
 | `tests/run.sh` | Bash | Plays `vga` and gives the recording to `serve`: same picture? Checks the real speed on a slower board, no board, and a broken file |
 | `tests/play.txt` | Text | What is clicked, and what must happen then |
 | `build.zig`, `build.zig.zon` | Zig | Build instructions, and the exact versions of the packages |
@@ -451,7 +451,7 @@ watches it run, finds formulas, and then jumps.
                                           next run)
 
  one batch:
-   CPU   predict the starts of up to 16,384 pieces of 400 clocks
+   CPU   predict the starts of up to 16,384 pieces of 400 clocks (full waves only)
    GPU   one thread per piece: 16 warm-up clocks, keep the start, run, record
    GPU   does every piece begin exactly where the one before ended?
    CPU   take all pieces up to the first wrong one, and go on from there
@@ -464,6 +464,10 @@ watches it run, finds formulas, and then jumps.
 - **Groups** have up to 400 steps, on the CPU 100: the GPU has more registers.
 - **What a piece records**: the outputs, only for `--trace`, and what the screen gets, only
   with a screen. A batch is smaller if the recording would take more than 512 MB.
+- **Pieces run in waves.** Only so many threads fit on a GPU at once, and a wave that is
+  not full takes as long as a full one. `gpu.zig` asks the driver how many registers a
+  thread needs, and makes batches of full waves. On an RTX 4060 Laptop with
+  Butterfly-Escape a wave is 6,144 pieces, and a batch has two.
 - **The driver is loaded at run time**, so Tishtrya builds and runs without a GPU.
 - The first 4,096 clocks, and what is left at the end, run on the CPU.
 - **The warm-up** starts with 16 clocks. If twice in a row no prediction was right, it
@@ -483,19 +487,42 @@ watches it run, finds formulas, and then jumps.
  all full: waits
             ◄─────────────────────── an input changed, or a jump: start again from here
  gives up its batch in about 2 ms
- short batches first: 64, 96, 128 clocks per piece, later up to 400
+ window: one wave per batch, with 64, 128, 256 or 400 clocks per piece
 ```
 
 - **Up to 128 states of each batch are kept.** The caller can stop at each of them. In
   between, for example at the end of a picture, it runs the last clocks on the CPU.
-- **In the window, a batch must be done before the caller gets there.** So its length
-  follows the measured speed of the GPU and the time that is left.
+- **In the window, a batch must be done long before it is shown.** So its length follows
+  the measured speed of the GPU and the time that is left, with enough for a second batch
+  if a prediction was wrong. It is at least 10 times the warm-up, if the longest allows it.
 - **Nobody waits for a formula that takes long to learn.** That register is held: a jump
   leaves it as it is. If this is wrong three times, the next small copy learns it in the
   background.
 - **When it does not pay**: after every 6 batches their speed is compared with the CPU. If
   the GPU was slower, it rests for a quarter of a second, then for half a second, up to a
   minute, and the CPU goes on. With `--threads N` it never rests, so tests always use it.
+
+### How `player.zig` keeps the time steady
+
+```
+      shown now           the design is here
+ ─────────●════════════════════●┄┄┄┄►  time of the design
+          │   100 ms: ready    │
+ press ───┘   pictures wait    └── the design sees the press here
+```
+
+- **Every press takes effect equally late**, 100 ms after it, to within 2 ms. The button
+  on the screen reacts at once. The queue hides work that takes less than that.
+- **What is shown moves at one constant speed**, the speed of the board if possible.
+
+| When | What `Pace` does |
+| --- | --- |
+| The queue is empty | The picture stands still. The speed stays the same |
+| It stood still for half of a second, or for 10% of 5 seconds, or a little with no time left at all | Goes on at 85% of what was really possible |
+| No trouble for some time, and at least a quarter of the time was left | Faster: up to twice, near the last limit only 10% |
+| That was too fast | Waits twice as long before it tries again, up to 5 minutes |
+
+Only the first rule counts in the first 5 seconds, because there is much to learn then.
 
 ### `tests/run.sh`
 

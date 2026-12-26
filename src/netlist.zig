@@ -188,6 +188,8 @@ const File = struct { modules: json.ArrayHashMap(FileModule) };
 pub fn load(arena: Allocator, text: []const u8, problem: *Problem) !Netlist {
     const file = json.parseFromSliceLeaky(File, arena, text, .{ .ignore_unknown_fields = true }) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
+        if (std.mem.startsWith(u8, text, "{\"do\":"))
+            return problem.set(arena, "this is a recording, not a design. Play it with: tishtrya serve DESIGN.json < RECORDING.jsonl", .{});
         return problem.set(arena, "not a Yosys JSON netlist ({s})", .{@errorName(e)});
     };
     if (file.modules.map.count() != 1)

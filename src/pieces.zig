@@ -56,6 +56,8 @@ pub const Goal = struct {
     /// Whether to run right up to the limit.  If not, a call may do nothing
     /// because a whole piece does not fit any more.
     exact: bool = true,
+    /// Nanoseconds until somebody notices that the results are late.
+    reserve: i96 = 0,
     /// Whether to use pieces at all.
     hurry: bool = true,
     out: ?*std.Io.Writer = null,

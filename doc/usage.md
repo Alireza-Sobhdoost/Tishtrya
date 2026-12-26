@@ -223,6 +223,8 @@ for a game.
 
 - At the top right you see how many times slower than the real board it runs. It is
   never faster than the board, and no clock is ever left out.
+- Every press shows 100 ms late, always the same. If your computer is too slow for the
+  board, the window looks for a slower speed that it can hold.
 - Files are saved in the folder where you started the window.
 - A recording has the [commands of `serve`](#5-let-a-program-or-an-agent-play), so an agent can go on exactly where you stopped:
   `tishtrya serve game.json --board boards/de0-cv.zon < recording-5984004.jsonl`
@@ -306,16 +308,17 @@ Butterfly-Escape. The result is always the same as without a GPU.
 
 | Option | Meaning |
 | --- | --- |
-| `--threads N` | The most pieces in a batch, 16384 if you leave it out. Fewer if the GPU has too little memory |
+| `--threads N` | The most pieces in a batch, as many as your GPU runs well if you leave it out, at most 16384. Fewer if it has too little memory |
 | `--piece N` | Clocks in one piece, 400 if you leave it out |
 
 The GPU pays for long runs of a large design that can be predicted. For a short run, or a
 small design, `--mode compiled` is faster.
 
 `serve` and the window take the same option. The GPU then runs ahead while nobody touches
-the board. When you press a button, it goes back and calculates again, so the picture
-stands still for a moment. That happens less when you play longer, because Tishtrya learns
-which registers it must predict.
+the board. When you press a button, it goes back and calculates again. The window shows
+everything 100 ms late to hide that. Sometimes 100 ms are not enough, and the picture
+stands still for a moment. That happens less when you play longer, because Tishtrya
+learns which registers it must predict.
 
 ## How predictable is your design?
 

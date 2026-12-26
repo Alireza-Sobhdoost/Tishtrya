@@ -47,7 +47,7 @@ pub const usage =
     \\  --threads N              how many pieces of time run at once in compiled mode
     \\                           (default: 2 less than the processor can, and none
     \\                           while that is not faster); 1 is none.  In gpu mode:
-    \\                           the most pieces in a batch (default: 16384)
+    \\                           the most pieces in a batch (default: what fits)
     \\  --piece N                clocks in one piece (default: 20000, in gpu mode 400)
     \\  --rewind N               test save and restore: go back every N clocks and
     \\                           run them again
@@ -232,7 +232,7 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         const processors: u32 = @intCast(std.Thread.getCpuCount() catch 1);
         r.threads = @min(256, o.threads orelse processors -| 2);
         r.piece = o.piece orelse if (o.mode == .gpu) 400 else 20_000;
-        r.batch = o.threads orelse 16384;
+        r.batch = o.threads orelse if (r.gpu) |g| g.manyPieces() else 0;
         r.always_pieces = o.threads != null;
     }
     return r;

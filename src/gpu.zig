@@ -41,10 +41,15 @@ const Driver = struct {
     cuMemcpyHtoD_v2: *const fn (Pointer, *const anyopaque, usize) callconv(.c) c_int,
     cuMemcpyDtoH_v2: *const fn (*anyopaque, Pointer, usize) callconv(.c) c_int,
     cuMemsetD8_v2: *const fn (Pointer, u8, usize) callconv(.c) c_int,
+    cuFuncGetAttribute: *const fn (*c_int, c_int, Handle) callconv(.c) c_int,
     cuLaunchKernel: *const fn (Handle, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, Handle, [*]const ?*const anyopaque, ?*anyopaque) callconv(.c) c_int,
 };
 const major_version = 75;
 const minor_version = 76;
+const multiprocessors = 16;
+const most_threads = 39;
+const most_registers = 82;
+const used_registers = 4;
 /// Sleep instead of spinning while the GPU works.
 const blocking = 4;
 /// Memory of the computer that the GPU can read.
@@ -94,6 +99,9 @@ pub const Gpu = struct {
     run_pieces: Handle,
     compare_pieces: Handle,
     copy_pieces: Handle,
+    /// So many pieces fit on the GPU at once.  More of them run in waves, and a wave
+    /// that is not full takes as long as a full one.
+    wave: u32,
     design: cuda.Design,
     problem: *nl.Problem,
     arena: Allocator,
@@ -130,7 +138,24 @@ pub const Gpu = struct {
         try g.check(d.cuModuleGetFunction(&g.run_pieces, module, "runPieces"));
         try g.check(d.cuModuleGetFunction(&g.compare_pieces, module, "comparePieces"));
         try g.check(d.cuModuleGetFunction(&g.copy_pieces, module, "copyPieces"));
+
+        var units: c_int = 0;
+        var threads: c_int = 0;
+        var registers: c_int = 0;
+        var used: c_int = 0;
+        try g.check(d.cuDeviceGetAttribute(&units, multiprocessors, device));
+        try g.check(d.cuDeviceGetAttribute(&threads, most_threads, device));
+        try g.check(d.cuDeviceGetAttribute(&registers, most_registers, device));
+        try g.check(d.cuFuncGetAttribute(&used, used_registers, g.run_pieces));
+        const each: u32 = @intCast(@max(1, used));
+        const blocks = @min(@as(u32, @intCast(threads)), @as(u32, @intCast(registers)) / std.mem.alignForward(u32, each, 8)) / block_size;
+        g.wave = @as(u32, @intCast(units)) * @max(1, blocks) * block_size;
         return g;
+    }
+
+    /// Pieces for long runs: only full waves.
+    pub fn manyPieces(g: *const Gpu) u32 {
+        return @max(1, most_pieces / g.wave) * @min(g.wave, most_pieces);
     }
 
     pub fn close(g: *Gpu) void {
@@ -172,12 +197,16 @@ pub const Gpu = struct {
     }
 
     fn launch(g: *const Gpu, kernel: Handle, threads: usize, parameters: []const ?*const anyopaque) !void {
-        const block: c_uint = @intCast(@min(threads, 128));
+        const block: c_uint = @intCast(@min(threads, block_size));
         const blocks: c_uint = @intCast((threads + block - 1) / block);
         try g.check(g.driver.cuLaunchKernel(kernel, blocks, 1, 1, block, 1, 1, 0, null, parameters.ptr, null));
         try g.check(g.driver.cuCtxSynchronize());
     }
 };
+
+/// Threads that share a unit of the GPU.
+const block_size = 128;
+const most_pieces = 16384;
 
 /// The most steps in a group.  A GPU keeps more values in registers than a processor,
 /// so larger groups are faster than there.

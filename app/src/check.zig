@@ -10,7 +10,8 @@
 //!   expect speed N             million clocks per second, 3% more or less
 //!   expect gap MS              no picture came later than this after the one before,
 //!                              since the last `expect gap` or `forget gap`
-//!   forget gap                 begin to measure that
+//!   expect steady PERCENT      all speeds since then were within so many percent
+//!   forget gap                 begin to measure both
 //!   shot FILE.png              picture of the window
 //!
 //!   SDL_VIDEODRIVER=offscreen check SCRIPT WIDTH HEIGHT NETLIST.json [options]
@@ -78,13 +79,21 @@ pub fn main(init: std.process.Init) !void {
                 t.key(if (std.mem.eql(u8, name, "space")) ' ' else name[0], false);
                 try t.frame(null);
             },
-            .forget => t.gap = 0,
+            .forget => {
+                t.gap = 0;
+                t.slowest = std.math.inf(f64);
+                t.fastest = 0;
+            },
             .expect => if (std.mem.eql(u8, name, "gap")) {
                 const most = try std.fmt.parseFloat(f64, words.next().?);
                 const gap = @as(f64, @floatFromInt(t.gap)) / 1e6;
                 std.debug.print("longest time between two pictures: {d:.0} ms\n", .{gap});
                 if (gap > most) return error.NotAsExpected;
                 t.gap = 0;
+            } else if (std.mem.eql(u8, name, "steady")) {
+                const most = try std.fmt.parseFloat(f64, words.next().?);
+                std.debug.print("speed: {d:.2} to {d:.2} million\n", .{ t.slowest / 1e6, t.fastest / 1e6 });
+                if (t.fastest > t.slowest * (1 + most / 100)) return error.NotAsExpected;
             } else {
                 // The player answers from its own thread, so give it a moment.
                 var tries: u32 = 0;
@@ -126,12 +135,18 @@ const Test = struct {
     pictures: u64 = 0,
     came: i96 = 0,
     gap: i96 = 0,
+    slowest: f64 = std.math.inf(f64),
+    fastest: f64 = 0,
 
     fn frame(t: *Test, shot: ?[]const u8) !void {
         try t.win.begin(t.win.beginWait(false));
         try t.backend.addAllEvents(t.win);
         try t.ui.frame(t.gpa);
         const now = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        if (t.ui.view.speed != 0) {
+            t.slowest = @min(t.slowest, t.ui.view.speed);
+            t.fastest = @max(t.fastest, t.ui.view.speed);
+        }
         if (t.ui.view.pictures != t.pictures) {
             if (t.came != 0) t.gap = @max(t.gap, now - t.came);
             t.pictures = t.ui.view.pictures;

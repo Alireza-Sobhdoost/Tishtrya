@@ -8,8 +8,8 @@
 //!
 //! When an input does change, because somebody pressed a button, all that is ready is
 //! thrown away and the GPU starts again at ●.  It gives up its batch within a few
-//! milliseconds.  The first batch after that is a short one, so that the press is
-//! visible soon.  Then they grow, because long ones are faster.
+//! milliseconds.  For a window a batch is as long as the reserve allows: short after
+//! a press, then longer, because long ones are faster.
 const std = @import("std");
 const gpu = @import("gpu.zig");
 const pieces = @import("pieces.zig");
@@ -20,12 +20,9 @@ const Goal = pieces.Goal;
 
 /// Batches that wait to be taken.
 const buffers = 4;
-/// The clocks per piece in the first batches after a start: soon there is something to
-/// show, and then the picture stands still for a few short times, not for a long one.
-const first_lengths = [_]u32{ 64, 96 };
 /// The clocks per piece to choose from for a window.  Long batches are faster, but a
 /// wrong prediction or a pressed button costs more.
-const window_lengths = [_]u32{ 128, 192, 256, 400 };
+const window_lengths = [_]u32{ 64, 128, 256, 400 };
 /// After so many batches, their speed is compared with the CPU.
 const judged = 6;
 const first_rest = 250_000_000;
@@ -64,6 +61,8 @@ pub const Ahead = struct {
 
     /// Where the caller is.
     shown: std.atomic.Value(u64) = .init(0),
+    /// Nanoseconds that the caller can wait there before somebody notices.
+    reserve: std.atomic.Value(i64) = .init(0),
     /// Nanoseconds for a thousand clocks on the CPU, or 0 if not known.
     cpu: std.atomic.Value(u64) = .init(0),
     // Only for the thread: nanoseconds in which all pieces of a full batch run one clock.
@@ -128,6 +127,7 @@ pub const Ahead = struct {
     pub fn next(a: *Ahead, r: *Run, clock: u64, goal: *const Goal) !u64 {
         if (clock >= goal.limit) return clock;
         if (a.watch != null) return a.oneByOne(r, clock, goal, predict.Watch.clocks);
+        a.reserve.store(@intCast(goal.reserve), .monotonic);
         if (!a.stillValid(r, clock)) a.begin(r, clock, !goal.exact);
         const batch = switch (try a.wait(clock, goal.exact)) {
             .batch => |x| x,
@@ -287,7 +287,6 @@ pub const Ahead = struct {
     fn work(a: *Ahead) void {
         const b = a.batches;
         var started: u64 = 0;
-        var number: usize = 0;
         a.lock.lockUncancelable(a.io);
         defer a.lock.unlock(a.io);
         b.gpu.use() catch |e| return a.fail(e);
@@ -300,23 +299,22 @@ pub const Ahead = struct {
                 started = a.start;
                 pieces.copyState(&b.front, &a.base);
                 b.clock = a.base_clock;
-                number = 0;
                 b.cancel.store(0, .monotonic);
             }
             const batch = &a.slots[(a.head + a.ready) % buffers];
-            const length = if (number < first_lengths.len and a.steady) first_lengths[number] else if (a.steady) a.windowLength() else b.length;
+            const length = if (a.steady) a.windowLength() else b.length;
             a.building = b.predictor.copy == null;
             a.lock.unlock(a.io);
             const before = b.statistics.gpu;
             const begun = a.time();
-            const result = b.compute(b.count, @min(length, b.length), batch);
+            // One wave for a window: done soon, and the GPU is still full.
+            const result = b.compute(if (a.steady) @min(b.count, b.gpu.wave) else b.count, @min(length, b.length), batch);
             if (batch.good != 0) a.pace = @as(f64, @floatFromInt(b.statistics.gpu - before)) / @as(f64, @floatFromInt(batch.length + b.job.warm_up));
             a.lock.lockUncancelable(a.io);
             a.building = false;
             result catch |e| return a.fail(e);
             // Meanwhile the caller may have gone somewhere else.
             if (started != a.start or a.phase != .running) continue;
-            number += 1;
             if (batch.good != 0) a.judge(@as(u64, batch.good) * batch.length, a.time() - begun);
             if (batch.good == 0) a.phase = .stuck else a.ready += 1;
             a.for_caller.signal(a.io);
@@ -343,21 +341,19 @@ pub const Ahead = struct {
         }
     }
 
-    /// The longest pieces that are done before the caller gets there.
+    /// The longest pieces that are done long before anybody waits for them.  There must
+    /// be time for another batch, if a prediction is wrong.
     fn windowLength(a: *const Ahead) u32 {
         const b = a.batches;
         const hz: f64 = @floatFromInt(if (b.front.board) |x| x.hz else return b.length);
-        const left = @as(f64, @floatFromInt(b.clock -| a.shown.load(.monotonic))) / hz * 1e9;
-        var length: u32 = b.length;
-        var i = window_lengths.len;
-        while (i > 0) {
-            i -= 1;
-            const needs = a.pace * @as(f64, @floatFromInt(window_lengths[i] + b.job.warm_up));
-            // Shorter ones that are slower than the board would not help.
-            const gives = @as(f64, @floatFromInt(window_lengths[i])) * @as(f64, @floatFromInt(b.count)) / hz * 1e9;
-            if (i + 1 < window_lengths.len and gives < 1.1 * needs) break;
-            length = window_lengths[i];
-            if (needs * 1.1 < left) break;
+        const left = @as(f64, @floatFromInt(b.clock -| a.shown.load(.monotonic))) / hz * 1e9 +
+            @as(f64, @floatFromInt(a.reserve.load(.monotonic)));
+        // Much shorter than this, too much of the work would be the warm-up.
+        const shortest = @min(10 * b.job.warm_up, window_lengths[window_lengths.len - 1]);
+        var length: u32 = 0;
+        for (window_lengths) |x| {
+            if (length != 0 and a.pace * @as(f64, @floatFromInt(x + b.job.warm_up)) * 1.6 > left) break;
+            if (x >= shortest) length = x;
         }
         return @min(length, b.length);
     }
