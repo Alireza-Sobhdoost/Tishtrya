@@ -78,7 +78,7 @@ const State = struct {
 
 const Signal = struct { probe: engine.Engine.Probe, value: []u64 };
 
-const Session = struct {
+pub const Session = struct {
     io: std.Io,
     /// Lives as long as the session.
     arena: Allocator,
@@ -147,14 +147,7 @@ const Session = struct {
                 try out.endObject();
             },
             .save => |c| try s.save(c.name),
-            .load => |c| {
-                const from = s.states.getPtr(c.name) orelse return s.fail(scratch, "nothing was saved as {s}", .{c.name});
-                s.r.engine.restore(from.values);
-                @memcpy(s.r.levels, from.levels);
-                s.r.random_value = from.random_value;
-                s.clock = from.clock;
-                if (s.monitor) |*m| copyMonitor(m, &from.monitor.?);
-            },
+            .load => |c| try s.load(scratch, c.name),
             .quit => {},
         }
     }
@@ -209,8 +202,7 @@ const Session = struct {
                 stopped = "pictures";
                 break;
             };
-            _ = try s.r.clock(s.clock, null, if (s.monitor) |*m| m else null);
-            s.clock += 1;
+            _ = try s.step();
             const p = x orelse continue;
             s.r.engine.readProbe(&p.probe, p.value);
             if (if (wanted) |w| p.value[0] == w else !std.mem.eql(u64, p.value, before)) {
@@ -230,31 +222,48 @@ const Session = struct {
             if (b.reset) |*p| if (std.ascii.eqlIgnoreCase(p.name, name)) break :p p;
             return s.fail(scratch, "the board has no button or switch called {s} that the design uses", .{name});
         };
+        s.setPart(p, on);
+    }
+
+    pub fn setPart(s: *Session, p: *const board.Part, on: bool) void {
         const level = &s.r.levels[p.pin.port];
         level.* = (level.* & ~p.pin.mask()) | p.bits(on);
     }
 
+    /// Whether a button is pressed, or a switch on.
+    pub fn isSet(s: *const Session, p: *const board.Part) bool {
+        return s.r.levels[p.pin.port] & p.pin.mask() == p.bits(true);
+    }
+
+    pub fn isLit(s: *const Session, p: *const board.Part) bool {
+        return s.r.engine.get(p.pin.port) & p.pin.mask() == p.bits(true);
+    }
+
+    /// The lit segments of a digit.  Bit 0 is segment a, bit 7 the point.
+    pub fn segments(s: *const Session, p: *const board.Part) u8 {
+        const all = p.pin.mask() >> p.pin.shift;
+        const levels = s.r.engine.get(p.pin.port) >> p.pin.shift & all;
+        return @intCast(if (p.active == .high) levels else levels ^ all);
+    }
+
     fn look(s: *Session, out: *Json) !void {
         const b = if (s.r.board) |*b| b else return;
-        const e = &s.r.engine;
         try out.objectField("leds");
         try out.beginObject();
-        for (b.leds) |*p| try field(out, p.name, (e.get(p.pin.port) & p.pin.mask()) == p.bits(true));
+        for (b.leds) |*p| try field(out, p.name, s.isLit(p));
         try out.endObject();
         try out.objectField("digits");
         try out.beginObject();
         for (b.digits) |*p| {
-            const levels = (e.get(p.pin.port) & p.pin.mask()) >> p.pin.shift;
-            const lit: u8 = @intCast(if (p.active == .high) levels else levels ^ (p.pin.mask() >> p.pin.shift));
             try out.objectField(p.name);
             var buffer: [8]u8 = undefined;
-            try out.write(digitText(lit, &buffer));
+            try out.write(digitText(s.segments(p), &buffer));
         }
         try out.endObject();
         try out.objectField("pressed");
         try out.beginArray();
         for ([_][]const board.Part{ b.buttons, b.switches }) |list| for (list) |*p| {
-            if (s.r.levels[p.pin.port] & p.pin.mask() == p.bits(true)) try out.write(p.name);
+            if (s.isSet(p)) try out.write(p.name);
         };
         try out.endArray();
     }
@@ -275,7 +284,23 @@ const Session = struct {
         return s.fail(scratch, "no signal called {s}; {{\"do\":\"signals\",\"match\":\"...\"}} finds names. Synthesis removes signals that nothing uses", .{name});
     }
 
-    fn save(s: *Session, name: []const u8) !void {
+    /// Runs one clock.  Returns true if there is a new picture.
+    pub fn step(s: *Session) !bool {
+        const new_picture = try s.r.clock(s.clock, null, if (s.monitor) |*m| m else null);
+        s.clock += 1;
+        return new_picture;
+    }
+
+    pub fn load(s: *Session, scratch: Allocator, name: []const u8) !void {
+        const from = s.states.getPtr(name) orelse return s.fail(scratch, "nothing was saved as {s}", .{name});
+        s.r.engine.restore(from.values);
+        @memcpy(s.r.levels, from.levels);
+        s.r.random_value = from.random_value;
+        s.clock = from.clock;
+        if (s.monitor) |*m| copyMonitor(m, &from.monitor.?);
+    }
+
+    pub fn save(s: *Session, name: []const u8) !void {
         const to = s.states.getPtr(name) orelse new: {
             const state: State = .{
                 .values = try s.arena.alloc(u64, s.r.engine.values.len),
@@ -306,7 +331,8 @@ fn copyMonitor(to: *screen.Monitor, from: *const screen.Monitor) void {
     to.picture = picture;
 }
 
-pub fn serve(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const run.Options, problem: *nl.Problem) !void {
+/// Makes a design ready for commands.
+pub fn open(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const run.Options, problem: *nl.Problem) !Session {
     var r = try run.load(io, arena, environ, n, a, o, problem);
     // What always holds goes into the levels, so that commands can change it.
     // Only the reset at the start has a time.
@@ -325,7 +351,7 @@ pub fn serve(io: std.Io, arena: Allocator, environ: *const std.process.Environ.M
     for (0..r.engine.inputs.len) |i| if (std.mem.indexOfScalar(u32, r.clocks, @intCast(i)) == null) try used.append(arena, @intCast(i));
     r.used = used.items;
 
-    var s: Session = .{
+    return .{
         .io = io,
         .arena = arena,
         .n = n,
@@ -333,7 +359,10 @@ pub fn serve(io: std.Io, arena: Allocator, environ: *const std.process.Environ.M
         .monitor = if (r.board != null and r.board.?.screen != null) try .init(arena) else null,
         .problem = problem,
     };
+}
 
+pub fn serve(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const run.Options, problem: *nl.Problem) !void {
+    var s = try open(io, arena, environ, n, a, o, problem);
     const line_buffer = try arena.alloc(u8, 1 << 20);
     var in = std.Io.File.stdin().readerStreaming(io, line_buffer);
     var out_buffer: [1 << 16]u8 = undefined;
@@ -358,7 +387,7 @@ pub fn serve(io: std.Io, arena: Allocator, environ: *const std.process.Environ.M
 }
 
 /// Carries out one command and writes one line.  Returns false after "quit".
-fn answer(s: *Session, scratch: Allocator, text: []const u8, out: *std.Io.Writer) !bool {
+pub fn answer(s: *Session, scratch: Allocator, text: []const u8, out: *std.Io.Writer) !bool {
     var id: ?std.json.Value = null;
     var line: std.Io.Writer.Allocating = .init(scratch);
     var again = true;
@@ -481,9 +510,9 @@ test "digits" {
     try std.testing.expectEqualStrings("ad", digitText(0x09, &buffer));
 }
 
-/// q counts up when en is 1.  `next` is only the register's input, so compiled
+/// Also used by the test of player.zig.  q counts up when en is 1.  `next` is only the register's input, so compiled
 /// code leaves it old.
-const test_design =
+pub const test_design =
     \\{"modules":{"top":{"ports":{
     \\"clk":{"direction":"input","bits":[2]},"en":{"direction":"input","bits":[3]},
     \\"q":{"direction":"output","bits":[4,5]}},

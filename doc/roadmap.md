@@ -8,8 +8,8 @@ Decisions marked *proposed* are not final. Measurements are from
 | 0 | Benchmark: the speeds to beat | done |
 | 1 | Netlist loader and CPU/GPU split report | done |
 | 2 | CPU engine that matches GHDL on every clock | done |
-| 3 | First live view: screen, buttons, interface for agents | next |
-| 4 | CUDA engine: whole pictures, and many runs | |
+| 3 | First live view: screen, buttons, interface for agents | done, sound follows |
+| 4 | CUDA engine: whole pictures, and many runs | next |
 | 5 | Comparison with a real board | |
 | 6 | Full app | |
 | 7 | AMD and integrated GPUs | |
@@ -72,7 +72,7 @@ help. The game alone is still about 15 times slower than the real 50 MHz.
 | 3.2 | [Board file](usage.md#3-connect-it-to-a-board): which pin is the clock, the screen, a button | Done: `vga` and Butterfly-Escape run on the same board file, which is made from a Quartus file. The window will offer the same import |
 | 3.3 | Screen probe that turns VGA signals into pictures, without a window | Done: every pixel equals that of `vga_probe.vhd`, a monitor in VHDL, for `vga` and Butterfly-Escape |
 | 3.4 | [Agent interface](usage.md#5-let-a-program-or-an-agent-play): run, press, read signals, get a picture, save, go back | Done: a recording gives the same answers twice, and in all three modes. All 299 signals inside Butterfly-Escape were equal |
-| 3.5 | Window with screen, buttons and speed | `vga` runs live, Butterfly-Escape in slow motion |
+| 3.5 | [Window](usage.md#play-in-the-window) with screen, buttons and speed | Done: `vga` runs live at 28 million clocks per second, Butterfly-Escape in slow motion at 1.5 million. A recording from the window gives the same picture through `serve`. Importing a board in the window is still to come |
 
 The window uses the same interface as the agents, so neither can see something
 that the other cannot. Sound follows after the window.

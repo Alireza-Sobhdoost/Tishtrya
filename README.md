@@ -21,7 +21,8 @@ hardware (VGA, audio, buttons), then check it against a real board.
 
 **Status: under development.** The CPU engine runs VHDL designs and matches GHDL
 clock by clock. Programs and AI agents can press buttons, see the screen and read
-signals. The GPU engine, the window and the real board check are not there yet.
+signals, and people can play in a window. The GPU engine and the real board check
+are not there yet.
 
 [**How to use it**](doc/usage.md): run a design on a virtual board.
 
@@ -54,12 +55,12 @@ for this game.
 | Place and route for the real board | nextpnr, Project Trellis |
 | Core, CLI, CPU engine, peripheral models | Zig |
 | GPU engine | CUDA |
-| GUI | Zig |
+| GUI | Zig, with SDL3 and DVUI |
 | Tests | Zig and shell scripts, checked against GHDL and Icarus Verilog |
 
 C++ is used only where another tool forces it.
 
-The GUI and agents are meant to use the same structured event interface.
+The GUI and agents use the same commands.
 
 ## Roadmap
 
@@ -68,8 +69,8 @@ The GUI and agents are meant to use the same structured event interface.
 | 0 | Benchmark: the speeds to beat | done |
 | 1 | Netlist loader and CPU/GPU split report | done |
 | 2 | CPU engine that matches GHDL on every clock | done |
-| 3 | First live view: screen, buttons, interface for agents | next |
-| 4 | CUDA engine | |
+| 3 | First live view: screen, buttons, interface for agents | done |
+| 4 | CUDA engine | next |
 | 5 | Comparison with a real FPGA board | |
 | 6 | Full app | |
 | 7 | AMD and integrated GPUs | |

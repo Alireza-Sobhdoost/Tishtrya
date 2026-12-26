@@ -4,8 +4,8 @@ What every code file does and how the files work together. Keep this up to
 date: when a code file is added, removed or changes its job, change this too.
 
 So far there is the benchmark (Phase 0), the netlist loader with its report
-(Phase 1) and the first CPU engine (Phase 2, in progress). The GPU engine and
-the app do not exist yet.
+(Phase 1), the CPU engine (Phase 2), and the board with its window and agent
+interface (Phase 3). The GPU engine does not exist yet.
 
 ```
 Tishtrya/
@@ -14,7 +14,7 @@ Tishtrya/
 ├── assets/               logos
 ├── build.zig             builds and tests src/
 ├── build.zig.zon         the Zig packages we use (none yet) and the Zig version
-├── src/                  Phases 1 and 2: the tishtrya program
+├── src/                  Phases 1 to 3: the tishtrya program
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
 │   ├── analysis.zig      splits a design for CPU and GPU
@@ -27,7 +27,18 @@ Tishtrya/
 │   ├── screen.zig        virtual VGA monitor: signals to pictures
 │   ├── png.zig           writes PNG files
 │   ├── run.zig           the run command: inputs, trace, pictures, speed
-│   └── serve.zig         the serve command: a program or agent plays
+│   ├── serve.zig         the serve command: a program or agent plays
+│   ├── player.zig        runs a design on its own thread, for the window
+│   └── library.zig       the parts of src/ that the window uses
+├── app/                  the window; a package of its own
+│   ├── build.zig         builds and tests it
+│   ├── build.zig.zon     its packages: SDL3 and DVUI
+│   ├── src/
+│   │   ├── window.zig    everything you see, and the mouse and keyboard
+│   │   └── check.zig     test program that clicks and takes pictures
+│   └── tests/
+│       ├── run.sh        all tests of the window
+│       └── play.txt      what check.zig clicks
 ├── boards/               board files, one per board, for every design
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
@@ -102,6 +113,8 @@ Tishtrya/
 | `src/png.zig` | Zig | Writes a picture as PNG |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/serve.zig` | Zig | `tishtrya serve`: carries out commands from a program, one JSON line each. Uses `run.zig` for the clock |
+| `src/player.zig` | Zig | Runs a design for the window: own thread, speed limit, pause, recording. Uses `serve.zig` |
+| `src/library.zig` | Zig | Names the files above that `app/` may use |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `boards/*.zon` | Zig data | One board each: its clocks, reset, buttons, lights and screen |
 | `bench/designs/*.pins.zon` | Zig data | Connects a design with other names to a board |
@@ -219,6 +232,38 @@ steps between the nearest registers and the signal:
 
 The old values must come back, because compiled code compares with them to see what
 changed.
+
+### How the window works
+
+`app/` is a package of its own, so that the `tishtrya` program can be built without
+SDL3 and DVUI.
+
+```
+ app/src/window.zig        src/player.zig, own thread           src/serve.zig
+ ─────────────────         ──────────────────────────           ─────────────
+ mouse, keyboard ─action─► 1. carry out the actions ──────────► Session
+                           2. run for 4 ms, or until   ───────► one clock at a time
+                              there is a new picture
+ screen, lights  ◄─view─── 3. copy what there is to see ◄────── engine, monitor
+```
+
+Both sides hold the lock only to copy, so the window never waits for the design, and
+the design never waits for the drawing.
+
+- **Speed**: a design that is faster than the board waits. One that is slower just
+  goes on; it does not try to catch up.
+- **Short clicks**: a click can be over before a slow design has done one step. So
+  every press and release lasts at least one millisecond of the board's time.
+- **Recording**: each action is also written down as a command for `serve`, after the
+  number of clocks that ran before it. That is all that can influence a design.
+
+| File in `app/` | Language | What it does |
+| --- | --- | --- |
+| `src/window.zig` | Zig | The window, drawn with DVUI |
+| `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it |
+| `tests/run.sh` | Bash | Plays `vga` and gives the recording to `serve`: same picture? Checks the real speed on a slower board, no board, and a broken file |
+| `tests/play.txt` | Text | What is clicked, and what must happen then |
+| `build.zig`, `build.zig.zon` | Zig | Build instructions, and the exact versions of the packages |
 
 ### How `compile.zig` works
 

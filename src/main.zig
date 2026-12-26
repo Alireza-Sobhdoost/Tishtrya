@@ -133,6 +133,7 @@ test {
     _ = serve;
     _ = board;
     _ = import;
+    _ = @import("player.zig");
     _ = @import("screen.zig");
     _ = @import("pinfile.zig");
     _ = @import("operations.zig");

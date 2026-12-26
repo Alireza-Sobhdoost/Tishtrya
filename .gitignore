@@ -2,9 +2,9 @@
 /doc/previous-work/*.pdf
 
 # Zig build output
-/.zig-cache/
-/zig-out/
-/zig-pkg/
+.zig-cache/
+zig-out/
+zig-pkg/
 
 
 .serena/

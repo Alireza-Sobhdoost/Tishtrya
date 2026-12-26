@@ -5,8 +5,7 @@
     .fingerprint = 0x82125237aa2416,
     .minimum_zig_version = "0.16.0",
     // Add one with: zig fetch --save=NAME URL
-    // DVUI (window) waits for the step that uses it: once it is in Zig's cache,
-    // Zig 0.16 also unpacks its unused packages, about 650 MB.
+    // The window has its packages in app/build.zig.zon, because they are large.
     .dependencies = .{},
     .paths = .{
         "build.zig",

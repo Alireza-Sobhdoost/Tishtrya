@@ -1,0 +1,28 @@
+expect running
+click SW0
+expect SW0 on
+click SW0
+expect SW0 off
+down SW0
+up SW0
+expect SW0 on
+click save
+click SW0
+expect SW0 off
+wait 700
+click load
+expect SW0 on
+click SW0
+expect SW0 off
+wait 700
+key space
+expect paused
+click next
+wait 300
+expect paused
+click picture
+click recording
+wait 200
+shot window.png
+click pause
+expect running

@@ -5,15 +5,15 @@ How to run a VHDL design on a virtual board. Every example uses
 that serves as Tishtrya's guinea pig. How Tishtrya works inside is in
 [codebase.md](codebase.md).
 
-There is no window yet, see the [roadmap](roadmap.md). For now you get pictures
-of the screen, or a text file with the outputs of every clock. A program or an AI
-agent can also [play](#5-let-a-program-or-an-agent-play).
+You can play in a [window](#play-in-the-window), save pictures of the screen, or
+write the outputs of every clock to a text file. A program or an AI agent can also
+[play](#5-let-a-program-or-an-agent-play).
 
 ```
  your VHDL ──► netlist.sh ──► NETLIST.json ──┐
-                                             ├──► tishtrya run ──► pictures, outputs
- boards/de0-cv.zon ──────────────────────────┤
- your .qsf, only if your names differ ───────┘
+                                             ├──► tishtrya-window   play
+ boards/de0-cv.zon ──────────────────────────┼──► tishtrya run      pictures, outputs
+ your .qsf, only if your names differ ───────┴──► tishtrya serve    programs, agents
 ```
 
 ## 1. Build Tishtrya
@@ -26,6 +26,16 @@ zig build -Doptimize=ReleaseFast
 ```
 
 The program is `zig-out/bin/tishtrya`. The examples below just say `tishtrya`.
+
+The window is built separately, because it needs SDL3 and DVUI. The first time, Zig
+downloads them (about 1.4 GB unpacked, in `app/zig-pkg`) and builds them:
+
+```sh
+cd app
+zig build -Doptimize=ReleaseFast
+```
+
+That gives `app/zig-out/bin/tishtrya-window`.
 
 ## 2. Make a netlist
 
@@ -190,6 +200,33 @@ commands always give the same answers:
 ```sh
 tishtrya serve game.json --board boards/de0-cv.zon --mode compiled < play.jsonl
 ```
+
+## Play in the window
+
+```sh
+tishtrya-window game.json --board boards/de0-cv.zon
+```
+
+It shows the screen, digits, lights, switches and buttons that your design uses. The
+first time, it builds machine code for your design, which takes about half a minute
+for a game.
+
+| To do this | Use |
+| --- | --- |
+| Hold a button | Hold the mouse on it, or the key with its number: `2` for `KEY2` |
+| Turn a switch | Click it |
+| Pause and continue | `Pause`, or the space bar |
+| Go on by one picture | `Next picture`, or `N` |
+| Remember this moment, and return to it | `Save point`, `Go back` |
+| Keep the screen as a PNG | `Save picture` |
+| Keep everything you did | `Save recording` |
+
+- At the top right you see how many times slower than the real board it runs. It is
+  never faster than the board, and no clock is ever left out.
+- Files are saved in the folder where you started the window.
+- A recording has the [commands of `serve`](#5-let-a-program-or-an-agent-play), so an agent can go on exactly where you stopped:
+  `tishtrya serve game.json --board boards/de0-cv.zon < recording-5984004.jsonl`
+- `--pins`, `--mode` and `--clock` work as in `tishtrya run`.
 
 ## Add your own board
 
