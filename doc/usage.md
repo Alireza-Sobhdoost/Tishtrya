@@ -6,7 +6,8 @@ that serves as Tishtrya's guinea pig. How Tishtrya works inside is in
 [codebase.md](codebase.md).
 
 There is no window yet, see the [roadmap](roadmap.md). For now you get pictures
-of the screen, or a text file with the outputs of every clock.
+of the screen, or a text file with the outputs of every clock. A program or an AI
+agent can also [play](#5-let-a-program-or-an-agent-play).
 
 ```
  your VHDL ──► netlist.sh ──► NETLIST.json ──┐
@@ -138,6 +139,58 @@ screen adjusts itself, like a real monitor.
 first complete picture can take two of those, because it starts with a vsync.
 The screen shows 640 x 480 only, for now.
 
+## 5. Let a program or an agent play
+
+```sh
+tishtrya serve game.json --board boards/de0-cv.zon --mode compiled
+```
+
+This reads commands, one JSON object per line, and answers each with one line:
+
+```
+{"do":"run","clocks":50000}
+{"ok":true,"stopped":"clocks","pictures":0,"clock":50000}
+{"do":"press","name":"KEY2"}
+{"ok":true,"clock":50000}
+{"do":"run","clocks":50000}
+{"ok":true,"stopped":"clocks","pictures":0,"clock":100000}
+{"do":"release","name":"KEY2"}
+{"ok":true,"clock":100000}
+{"do":"run","pictures":2}
+{"ok":true,"stopped":"pictures","pictures":2,"clock":2520004}
+{"do":"picture","file":"game.png"}
+{"ok":true,"picture":2,"width":640,"height":480,"file":"game.png","clock":2520004}
+```
+
+| Command | Other fields | What it does |
+| --- | --- | --- |
+| `info` | | What the design and the board have |
+| `run` | `clocks`, `pictures`, or both | Runs until that many clocks or new pictures |
+| | `until`: `signal`, `is` | Also stops when the signal has that value, or changes if `is` is left out. Needs `clocks` as a limit |
+| `press`, `release` | `name` | Holds or releases a button; switches a switch on or off |
+| `set` | `name`, `value` | Gives an input a value, also without a board |
+| `look` | | Lights, digits and pressed buttons |
+| `picture` | `file` | The last complete picture; without `file`, as base64 in `png` |
+| `signals` | `match` | Names of signals inside the design that contain this text |
+| `read` | `signals` | Their values |
+| `save`, `load` | `name` | Remembers everything, and goes back to it. Only until `quit` |
+| `quit` | | Ends. The end of the input does the same |
+
+- The design stands still between commands. A press is only seen when you `run`.
+- An error is `{"ok":false,"error":"..."}`, and you can go on.
+- An `id` in a command comes back in its answer.
+- Numbers of more than 53 bits are text, like `"0x1F..."`, because many languages
+  would round them.
+- `until` looks at every clock. That costs little for a register, but for the result
+  of a lot of logic it can be slower than a plain `run`.
+
+**A file with commands is a recording.** Time is counted in clocks, so the same
+commands always give the same answers:
+
+```sh
+tishtrya serve game.json --board boards/de0-cv.zon --mode compiled < play.jsonl
+```
+
 ## Add your own board
 
 Make the board file from a pin file of that board. The makers of most boards
@@ -198,4 +251,5 @@ or lit; without it, 1 is.
 | `no complete picture yet` | Run more clocks; the message says how many |
 | `the design uses no screen of this board` | Connect the VGA pins, for example with your `.qsf` file |
 | `two parts of the board drive the same input` | One port is connected twice |
+| `no signal called ...` | Synthesis removes signals that nothing uses. Search with `signals` |
 | `the design never settles` | A register triggers itself through its own clock or reset |

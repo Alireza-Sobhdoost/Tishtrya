@@ -43,9 +43,9 @@ pub const usage =
 ;
 
 /// Gives some bits of an input a value.
-const Change = struct { input: u32, mask: u64 = std.math.maxInt(u64), value: u64, first: u64 = 0, last: u64 = std.math.maxInt(u64) };
+pub const Change = struct { input: u32, mask: u64 = std.math.maxInt(u64), value: u64, first: u64 = 0, last: u64 = std.math.maxInt(u64) };
 
-const Options = struct {
+pub const Options = struct {
     clocks: u64,
     board: ?[]const u8 = null,
     pins: ?[]const u8 = null,
@@ -66,8 +66,12 @@ const Options = struct {
 /// Returns null if the arguments are wrong.
 pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
     if (args.len == 0) return null;
-    var o: Options = .{ .clocks = std.fmt.parseInt(u64, args[0], 10) catch return null };
-    var i: usize = 1;
+    return parseOptions(arena, std.fmt.parseInt(u64, args[0], 10) catch return null, args[1..]);
+}
+
+pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]const u8) !?Options {
+    var o: Options = .{ .clocks = clocks };
+    var i: usize = 0;
     while (i + 1 < args.len) : (i += 2) {
         const value = args[i + 1];
         const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--group" };
@@ -92,7 +96,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
     return if (i == args.len) o else null;
 }
 
-const Run = struct {
+pub const Run = struct {
     engine: Engine,
     board: ?board.Board,
     clocks: []const u32,
@@ -109,7 +113,7 @@ const Run = struct {
 
     /// Runs one clock.  Writes its line to `out` and shows it to `monitor`, unless
     /// they are null.  Returns true if the monitor has a new picture.
-    fn clock(r: *Run, number: u64, out: ?*std.Io.Writer, monitor: ?*screen.Monitor) !bool {
+    pub fn clock(r: *Run, number: u64, out: ?*std.Io.Writer, monitor: ?*screen.Monitor) !bool {
         const e = &r.engine;
         for (r.random) |input| r.levels[input] = r.random_value;
         for (r.changes) |c| if (number >= c.first and number <= c.last) {
@@ -140,7 +144,8 @@ const Run = struct {
     }
 };
 
-pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !void {
+/// Makes a design ready to run, with its board and its machine code.
+pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
     var r = try prepare(io, arena, n, a, o, problem);
     if (o.mode == .compiled) {
         const home = environ.get("HOME") orelse ".";
@@ -152,6 +157,11 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         if (o.group) |g| options.group = g;
         try compile.apply(io, arena, &r.engine, &options, problem);
     }
+    return r;
+}
+
+pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !void {
+    var r = try load(io, arena, environ, n, a, o, problem);
     const saved = try arena.alloc(u64, r.engine.values.len);
     const saved_levels = try arena.alloc(u64, r.levels.len);
 
@@ -218,7 +228,7 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     if (m.isMoved()) std.debug.print("note: the picture starts at column {d}, line {d} after the syncs; {d} and {d} are standard\n", .{ m.x0, m.y0, screen.standard_x, m.expected_y });
 }
 
-fn savePicture(io: std.Io, arena: std.mem.Allocator, path: []const u8, m: *const screen.Monitor, problem: *nl.Problem) !void {
+pub fn savePicture(io: std.Io, arena: std.mem.Allocator, path: []const u8, m: *const screen.Monitor, problem: *nl.Problem) !void {
     const gpa = std.heap.smp_allocator;
     const data = try png.encodeRgb(gpa, m.picture, screen.width, screen.height, 6);
     defer gpa.free(data);

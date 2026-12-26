@@ -134,6 +134,8 @@ pub const Cell = struct {
 };
 
 pub const Port = struct { name: []const u8, input: bool, bits: []const Bit };
+/// Any named signal of the design, also inside it.
+pub const Signal = struct { name: []const u8, bits: []const Bit };
 
 pub const Netlist = struct {
     top: []const u8,
@@ -141,6 +143,9 @@ pub const Netlist = struct {
     cells: []const Cell,
     /// The best name found for every net; empty if it has none.
     names: []const []const u8,
+    /// Signals with a name from the VHDL source that still exist.  Synthesis
+    /// removes those that nothing uses.
+    signals: []const Signal,
     /// What a register output starts with; undefined_value if not given.
     initial: []const Bit,
 
@@ -202,14 +207,16 @@ pub fn load(arena: Allocator, text: []const u8, problem: *Problem) !Netlist {
         c.* = try loadCell(arena, name, f, problem);
 
     const names = try nameNets(arena, module, ports, cells);
-    const netlist: Netlist = .{
+    var netlist: Netlist = .{
         .top = file.modules.map.keys()[0],
         .ports = ports,
         .cells = cells,
         .names = names,
+        .signals = &.{},
         .initial = try initialValues(arena, module, names.len, problem),
     };
-    try checkDrivers(arena, &netlist, problem);
+    const driven = try checkDrivers(arena, &netlist, problem);
+    netlist.signals = try findSignals(arena, module, driven);
     return netlist;
 }
 
@@ -277,13 +284,25 @@ fn checkWidths(arena: Allocator, c: *const Cell, problem: *Problem) !void {
 }
 
 /// Every net in use must be driven by exactly one input port or cell.
-fn checkDrivers(arena: Allocator, n: *const Netlist, problem: *Problem) !void {
+/// Returns which nets have a driver.
+fn checkDrivers(arena: Allocator, n: *const Netlist, problem: *Problem) ![]const bool {
     const driven = try arena.alloc(bool, n.names.len);
     @memset(driven, false);
     for (n.ports) |p| if (p.input) try drive(arena, n, driven, p.bits, p.name, problem);
     for (n.cells) |c| for (c.pins) |p| if (p.output) try drive(arena, n, driven, p.bits, c.name, problem);
     for (n.ports) |p| if (!p.input) try checkUse(arena, n, driven, p.bits, p.name, problem);
     for (n.cells) |c| for (c.pins) |p| if (!p.output) try checkUse(arena, n, driven, p.bits, c.name, problem);
+    return driven;
+}
+
+fn findSignals(arena: Allocator, module: *const FileModule, driven: []const bool) ![]const Signal {
+    var list: std.ArrayList(Signal) = .empty;
+    next: for (module.netnames.map.keys(), module.netnames.map.values()) |name, net| {
+        if (net.hide_name != 0 or isGenerated(name)) continue;
+        for (net.bits) |b| if (!b.isConst() and (@intFromEnum(b) >= driven.len or !driven[@intFromEnum(b)])) continue :next;
+        try list.append(arena, .{ .name = name, .bits = net.bits });
+    }
+    return list.items;
 }
 
 fn drive(arena: Allocator, n: *const Netlist, driven: []bool, bits: []const Bit, by: []const u8, problem: *Problem) !void {
@@ -348,9 +367,12 @@ fn initialValues(arena: Allocator, module: *const FileModule, count: usize, prob
 /// Lower is better: names from the VHDL source before GHDL's own n123, then
 /// short before long.
 fn nameRank(name: []const u8) usize {
+    return name.len + @as(usize, if (isGenerated(name)) 1 << 20 else 0);
+}
+
+fn isGenerated(name: []const u8) bool {
     const last = name[if (std.mem.lastIndexOfScalar(u8, name, '.')) |i| i + 1 else 0..];
-    const generated = last.len > 1 and last[0] == 'n' and std.mem.indexOfNone(u8, last[1..], "0123456789") == null;
-    return name.len + @as(usize, if (generated) 1 << 20 else 0);
+    return last.len > 1 and last[0] == 'n' and std.mem.indexOfNone(u8, last[1..], "0123456789") == null;
 }
 
 fn testLoad(cells: []const u8, expected_problem: ?[]const u8) !void {
@@ -378,6 +400,8 @@ fn testLoad(cells: []const u8, expected_problem: ?[]const u8) !void {
     };
     try std.testing.expect(expected_problem == null);
     try std.testing.expectEqualStrings("result", n.nameOf(@enumFromInt(4)));
+    try std.testing.expectEqual(1, n.signals.len);
+    try std.testing.expectEqualStrings("result", n.signals[0].name);
     try std.testing.expectEqual(Bit.zero, n.ports[1].bits[1]);
     try std.testing.expectEqualSlices(Bit, &.{ .undefined_value, .undefined_value, .undefined_value, .zero, .one }, n.initial);
 }

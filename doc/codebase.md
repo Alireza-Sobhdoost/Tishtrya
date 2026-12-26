@@ -26,7 +26,8 @@ Tishtrya/
 │   ├── import.zig        the import command: pin file to board file
 │   ├── screen.zig        virtual VGA monitor: signals to pictures
 │   ├── png.zig           writes PNG files
-│   └── run.zig           the run command: inputs, trace, pictures, speed
+│   ├── run.zig           the run command: inputs, trace, pictures, speed
+│   └── serve.zig         the serve command: a program or agent plays
 ├── boards/               board files, one per board, for every design
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
@@ -36,6 +37,7 @@ Tishtrya/
 │   ├── cells.sh          writes a design with every kind of cell
 │   ├── cells_tb.sh       writes its test bench
 │   ├── compare.awk       compares two traces
+│   ├── play.jsonl        a recording for the serve command
 │   └── expected/         the report expected for each design
 ├── doc/
 │   ├── usage.md          how to use Tishtrya
@@ -80,13 +82,15 @@ Tishtrya/
        │
        │ ◄──── src/board.zig        optional: a board and its pins
        │
-       └── src/run.zig ───────────────────► trace of the outputs, speed
+       ├── src/run.zig ───────────────────► trace of the outputs, pictures, speed
+       │
+       └── src/serve.zig ◄────────────────► JSON commands and answers
 ```
 
 | File | Language | What it does |
 | --- | --- | --- |
 | `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Keeps every DSP multiply and memory as one cell |
-| `src/netlist.zig` | Zig | Loads the netlist. Refuses unknown cells, wrong widths, and nets with no driver or two |
+| `src/netlist.zig` | Zig | Loads the netlist, with the names of all signals. Refuses unknown cells, wrong widths, and nets with no driver or two |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
@@ -97,6 +101,7 @@ Tishtrya/
 | `src/screen.zig` | Zig | Virtual VGA monitor: finds the syncs, reads every pixel in its middle, adjusts the position |
 | `src/png.zig` | Zig | Writes a picture as PNG |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
+| `src/serve.zig` | Zig | `tishtrya serve`: carries out commands from a program, one JSON line each. Uses `run.zig` for the clock |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `boards/*.zon` | Zig data | One board each: its clocks, reset, buttons, lights and screen |
 | `bench/designs/*.pins.zon` | Zig data | Connects a design with other names to a board |
@@ -188,6 +193,33 @@ that a design does not use are left out. The formats are described in
 It sees only the pins, so it works for every design and does not need to know
 how the design makes its pixel clock.
 
+### How `serve.zig` works
+
+```
+ program or agent                          serve.zig
+        │  {"do":"press","name":"KEY2"}        │
+        ├─────────────────────────────────────►│  level of the input
+        │  {"do":"run","clocks":50000}         │
+        ├─────────────────────────────────────►│  Run.clock(), 50,000 times
+        │  {"ok":true, ... "clock":50000}      │
+        ◄──────────────────────────────────────┤
+```
+
+`save` copies the values, the inputs, the clock number and the monitor. That is
+everything the design can depend on, so `load` really goes back.
+
+Reading a signal inside a compiled design needs care. Its code does not store every
+value, and leaves results old that nobody takes. A *probe* (`engine.zig`) knows the
+steps between the nearest registers and the signal:
+
+```
+ registers ──► step ──► step ──► signal
+               └──────────┴── calculate these again, read, put the old values back
+```
+
+The old values must come back, because compiled code compares with them to see what
+changed.
+
 ### How `compile.zig` works
 
 This is not a VHDL compiler. GHDL and Yosys still read the VHDL; this step
@@ -239,6 +271,10 @@ For every design in `bench/designs`:
                 └──► tishtrya run ─────► equal to GHDL on every clock?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
+
+ play.jsonl, twice ──► tishtrya serve, in all three modes
+                         ├─► the second time equal to the first?
+                         └─► all modes equal?
 ```
 
 Then every kind of cell, in odd widths up to 130 bits:
@@ -253,6 +289,7 @@ Then every kind of cell, in odd widths up to 130 bits:
 | --- | --- |
 | `run.sh` | Runs all tests |
 | `netlist_tb.v` | Test bench for a netlist written back as Verilog |
+| `play.jsonl` | Commands for `tishtrya serve`: a recording that is played twice |
 | `vga.qsf` | Pins of `vga`, as Quartus writes them |
 | `cells.sh` | Writes about 650 random cells and memories; the same ones for the same seed |
 | `cells_tb.sh` | Writes the test bench for them |

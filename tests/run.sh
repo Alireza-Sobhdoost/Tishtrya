@@ -5,7 +5,8 @@
 #   3. loads it with tishtrya and compares the report with tests/expected/,
 #   4. runs it in the engine, in every mode, and compares that with GHDL too.
 #   5. does that once more on a board, if the design has a pins file, and
-#      compares a picture of its screen with tests/expected/.
+#      compares a picture of its screen with tests/expected/.  Then a recording
+#      is played twice.
 # Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
@@ -71,6 +72,17 @@ check() {
         "$root/zig-out/bin/tishtrya" run dut.json 2500000 --board "$board" --pins "$pins" \
             --press SW0@0-3 --mode compiled --rewind 500000 --picture picture.png
         cmp picture.png "$root/tests/expected/$d.png"
+        # A recording, played twice in one go, must give the same answers and
+        # picture both times, and in every mode.
+        local mode play="$root/tests/play.jsonl"
+        for mode in everything changed compiled; do
+            { cat "$play"; echo '{"do":"load","name":"start"}'; tail -n +5 "$play"; } |
+                "$root/zig-out/bin/tishtrya" serve dut.json --board "$board" --pins "$pins" --mode $mode > "$mode.answers"
+            [ "$(grep -c '"ok":true' "$mode.answers")" -eq 15 ]
+            cmp <(sed -n 5,9p "$mode.answers") <(sed -n 11,15p "$mode.answers")
+            cmp play.png "$root/tests/expected/$d.png"
+            cmp everything.answers "$mode.answers"
+        done
     fi
 }
 

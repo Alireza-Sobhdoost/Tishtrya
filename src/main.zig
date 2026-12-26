@@ -3,10 +3,12 @@
 //!   tishtrya import PINFILE BOARD.zon [options]
 //!   tishtrya board NETLIST.json BOARD.zon [PINS]
 //!   tishtrya run NETLIST.json CLOCKS [options]
+//!   tishtrya serve NETLIST.json [options]
 const std = @import("std");
 const netlist = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const run = @import("run.zig");
+const serve = @import("serve.zig");
 const board = @import("board.zig");
 const import = @import("import.zig");
 const Engine = @import("engine.zig").Engine;
@@ -24,12 +26,15 @@ const usage =
     \\
 ++ import.usage ++
     \\
-++ run.usage;
+++ run.usage ++
+    \\
+++ serve.usage;
+
+const Command = enum { report, board, run, serve, import };
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    const Command = enum { report, board, run, import };
     const command = if (args.len < 3) null else std.meta.stringToEnum(Command, args[1]);
     var problem: netlist.Problem = .{};
     if (command == .import) {
@@ -42,8 +47,12 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("{s}", .{usage});
         return 2;
     }
-    const options = if (command == .run) try run.parse(arena, args[3..]) else null;
-    if (command == null or (command == .report and args.len != 3) or (command == .board and args.len != 4 and args.len != 5) or (command == .run and options == null)) {
+    const options = switch (command orelse .report) {
+        .run => try run.parse(arena, args[3..]),
+        .serve => try serve.parse(arena, args[3..]),
+        else => null,
+    };
+    if (command == null or (command == .report and args.len != 3) or (command == .board and args.len != 4 and args.len != 5) or ((command == .run or command == .serve) and options == null)) {
         std.debug.print("{s}", .{usage});
         return 2;
     }
@@ -52,7 +61,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("tishtrya: cannot read {s}: {s}\n", .{ path, @errorName(e) });
         return 1;
     };
-    execute(init.io, arena, init.environ_map, text, if (options) |*o| o else null, if (command == .board) args[3..] else null, &problem) catch |e| {
+    execute(init.io, arena, init.environ_map, text, command.?, if (options) |*o| o else null, if (command == .board) args[3..] else null, &problem) catch |e| {
         if (e == error.Unstable) problem.text = "the design never settles: a register keeps triggering itself";
         if (e != error.BadNetlist and e != error.Unstable) return e;
         std.debug.print("tishtrya: {s}: {s}\n", .{ path, problem.text });
@@ -61,9 +70,10 @@ pub fn main(init: std.process.Init) !u8 {
     return 0;
 }
 
-fn execute(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, text: []const u8, options: anytype, board_files: ?[]const [:0]const u8, problem: *netlist.Problem) !void {
+fn execute(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, text: []const u8, command: Command, options: ?*const run.Options, board_files: ?[]const [:0]const u8, problem: *netlist.Problem) !void {
     const n = try netlist.load(arena, text, problem);
     const a = try analysis.analyse(arena, &n, problem);
+    if (command == .serve) return serve.serve(io, arena, environ, &n, &a, options.?, problem);
     if (options) |o| return run.run(io, arena, environ, &n, &a, o, problem);
     if (board_files) |files| {
         const e = try Engine.init(arena, &n, &a, .changed, problem);
@@ -120,6 +130,7 @@ test {
     _ = netlist;
     _ = analysis;
     _ = run;
+    _ = serve;
     _ = board;
     _ = import;
     _ = @import("screen.zig");

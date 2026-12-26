@@ -1,0 +1,9 @@
+{"do":"press","name":"SW0"}
+{"do":"run","clocks":4}
+{"do":"release","name":"SW0"}
+{"do":"save","name":"start"}
+{"id":1,"do":"run","clocks":123456}
+{"id":2,"do":"read","signals":["q","x","y","ball_x","visible","rgb"]}
+{"id":3,"do":"run","pictures":2}
+{"id":4,"do":"run","clocks":5000,"until":{"signal":"y"}}
+{"id":5,"do":"picture","file":"play.png"}

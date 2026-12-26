@@ -434,6 +434,7 @@ fn testAnalyse(arena: Allocator, cells: []const TestCell, problem: *nl.Problem) 
     const names = try arena.alloc([]const u8, 16);
     @memset(names, "net");
     const n: Netlist = .{
+        .signals = &.{},
         .top = "top",
         .ports = &.{.{ .name = "clk", .input = true, .bits = try bits(arena, &.{0}) }},
         .cells = list,

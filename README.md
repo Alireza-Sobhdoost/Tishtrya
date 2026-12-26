@@ -20,8 +20,8 @@ A GPU-accelerated virtual FPGA board: write VHDL, watch it run on virtual
 hardware (VGA, audio, buttons), then check it against a real board.
 
 **Status: under development.** The CPU engine runs VHDL designs and matches GHDL
-clock by clock. The GPU engine, the virtual board window and the real board
-check are not there yet.
+clock by clock. Programs and AI agents can press buttons, see the screen and read
+signals. The GPU engine, the window and the real board check are not there yet.
 
 [**How to use it**](doc/usage.md): run a design on a virtual board.
 

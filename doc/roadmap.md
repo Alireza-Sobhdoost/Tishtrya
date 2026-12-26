@@ -71,7 +71,7 @@ help. The game alone is still about 15 times slower than the real 50 MHz.
 | 3.1 | Calculate a register's input only when the register will take it | Done: same outputs as GHDL, 3 times faster |
 | 3.2 | [Board file](usage.md#3-connect-it-to-a-board): which pin is the clock, the screen, a button | Done: `vga` and Butterfly-Escape run on the same board file, which is made from a Quartus file. The window will offer the same import |
 | 3.3 | Screen probe that turns VGA signals into pictures, without a window | Done: every pixel equals that of `vga_probe.vhd`, a monitor in VHDL, for `vga` and Butterfly-Escape |
-| 3.4 | Agent interface: run, press, read signals, get a picture, save, go back | A script plays a recorded game twice with the same result |
+| 3.4 | [Agent interface](usage.md#5-let-a-program-or-an-agent-play): run, press, read signals, get a picture, save, go back | Done: a recording gives the same answers twice, and in all three modes. All 299 signals inside Butterfly-Escape were equal |
 | 3.5 | Window with screen, buttons and speed | `vga` runs live, Butterfly-Escape in slow motion |
 
 The window uses the same interface as the agents, so neither can see something
@@ -97,3 +97,7 @@ that the other cannot. Sound follows after the window.
 It needs three things: proof that the pixels never reach the game (done, from
 the netlist), a check that the state stays fixed during a picture, and the
 CPU engine as a fallback for pictures where it does not.
+
+After Phase 4 comes a **test of shooting** in Butterfly-Escape: hits, explosions and
+special balls, compared with GHDL. A shot at an empty field is already equal, in all
+72 pictures. Until then, no test hits a ball.

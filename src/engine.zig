@@ -132,6 +132,8 @@ pub const Engine = struct {
     due_registers: []u32,
     due_writes: []u32,
     scratch: [3][]u64,
+    /// Bit position of every net in `values`.
+    place: []const u32,
 
     /// Everything lives in `arena`.
     pub fn init(arena: Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, mode: Mode, problem: *nl.Problem) !Engine {
@@ -201,6 +203,76 @@ pub const Engine = struct {
         // An input may have been set but not settled when it was saved.
         @memset(e.active, ~@as(u64, 0));
         e.any_active = true;
+    }
+
+    /// A way to read any net, also inside the design.
+    pub const Probe = struct {
+        value: Operand,
+        /// Steps between the nearest registers and this net, in order.  Compiled
+        /// code does not store every value, and leaves some old because nobody
+        /// takes them, so these are calculated again.  Otherwise empty.
+        steps: []const u32,
+        /// What the steps overwrite.
+        saved: []u64,
+    };
+
+    /// `bits` must have drivers.  Make probes after compile.apply().
+    pub fn probe(e: *const Engine, arena: Allocator, bits: []const Bit) !Probe {
+        var b: Builder = .{ .arena = arena, .n = undefined, .problem = undefined, .place = @constCast(e.place) };
+        const value = try b.operand(bits);
+        if (e.mode != .compiled) return .{ .value = value, .steps = &.{}, .saved = &.{} };
+        const no_step = std.math.maxInt(u32);
+        const step_of = try arena.alloc(u32, e.values.len);
+        defer arena.free(step_of);
+        @memset(step_of, no_step);
+        for (e.steps, 0..) |*s, i| @memset(step_of[s.y..][0..wordsFor(s.y_width)], @intCast(i));
+        const needed = try arena.alloc(bool, e.steps.len);
+        defer arena.free(needed);
+        @memset(needed, false);
+        const mark = struct {
+            fn f(o: *const Operand, of: []const u32, to: []bool) void {
+                for (o.pieces) |p| if (of[p.word] != no_step) {
+                    to[of[p.word]] = true;
+                };
+            }
+        }.f;
+        mark(&value, step_of, needed);
+        // A step only needs earlier ones, so one pass from the end is enough.
+        var steps: std.ArrayList(u32) = .empty;
+        var words: usize = 0;
+        var i = e.steps.len;
+        while (i > 0) {
+            i -= 1;
+            if (!needed[i]) continue;
+            const s = &e.steps[i];
+            for ([_]*const Operand{ &s.a, &s.b, &s.s }) |o| mark(o, step_of, needed);
+            for (s.choices) |*o| mark(o, step_of, needed);
+            try steps.append(arena, @intCast(i));
+            words += wordsFor(s.y_width);
+        }
+        std.mem.reverse(u32, steps.items);
+        return .{ .value = value, .steps = steps.items, .saved = try arena.alloc(u64, words) };
+    }
+
+    /// Fills `out`, lowest word first.  The design does not notice: compiled code
+    /// compares with its old values to see what changed, so those are put back.
+    pub fn readProbe(e: *Engine, p: *const Probe, out: []u64) void {
+        var at: usize = 0;
+        for (p.steps) |i| {
+            const s = &e.steps[i];
+            const y = e.values[s.y..][0..wordsFor(s.y_width)];
+            @memcpy(p.saved[at..][0..y.len], y);
+            at += y.len;
+            _ = e.run(s);
+        }
+        e.read(&p.value, out, false);
+        at = 0;
+        for (p.steps) |i| {
+            const s = &e.steps[i];
+            const y = e.values[s.y..][0..wordsFor(s.y_width)];
+            @memcpy(y, p.saved[at..][0..y.len]);
+            at += y.len;
+        }
     }
 
     // Reading values
@@ -902,6 +974,7 @@ const Builder = struct {
             .async_registers = async_registers.items,
             .users = user_lists,
             .slot_of_step = slot_of_step,
+            .place = b.place,
             .active = try arena.alloc(u64, wordsFor(steps.len)),
             .pending = try arena.alloc(u64, b.pending_count),
             // a register can be due twice: on two clocks, or clock and reset
