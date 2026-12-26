@@ -141,7 +141,7 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | Step | What | Done when |
 | --- | --- | --- |
 | 4.1 | [Predict the state](codebase.md#how-predictzig-works) some clocks ahead, for every design | Done, see below |
-| 4.2 | Pieces at once on all CPU cores, in `run`, `serve` and the window | Same outputs and pictures as one after the other, also with button presses |
+| 4.2 | Pieces at once on all CPU cores, in `run`, `serve` and the window | Done, see below: same outputs and pictures as one after the other, also with button presses |
 | 4.3 | Formulas for counters and random generators, which jump over any number of clocks | Predicting costs almost no time |
 | 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | Same as GHDL on every clock. Speed measured |
 | 4.5 | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | Faster than either one alone, or we keep the fastest one |
@@ -161,6 +161,29 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
   the whole design, so pieces cannot make that one faster.
 - The small copy must run every clock, so nothing gets faster than it. It is enough
   for the CPU, but not for the GPU. That is why the formulas come before the GPU.
+
+### Measured: pieces at once on the CPU
+
+Intel i9-13900H, 20 threads. Butterfly-Escape with its screen, 60 million clocks
+(15 million with one thread), with predicted starts:
+
+| Pieces at once | Clocks per second | Faster |
+| ---: | ---: | ---: |
+| 1 | 1.2 million | |
+| 6 | 7.9 million | 6.6 times |
+| 10 | 10.1 million | 8.4 times |
+| 14 | 10.3 million | 8.5 times |
+| 18 | 9.9 to 10.7 million | 8 to 9 times |
+
+- In the window it runs at 11 million, instead of 1.5 million. The real board is still
+  about 5 times faster.
+- 6 or 7 of 3,000 predictions were wrong. Each one costs only a moment.
+- Pieces of 5,000 to 20,000 clocks are best. Longer ones are slower (200,000: 8.9
+  million).
+- More than 10 threads hardly help, because the processor has only 6 fast cores.
+- The outputs were compared on all 9 million clocks of a game with four button presses,
+  and on a million clocks of each design in `bench/designs`: all equal. `memory`, where
+  nearly every prediction is wrong, is also right, but gains nothing.
 
 Not known yet: how fast one GPU thread runs a design this large, and how well other
 designs can be predicted. A processor that computes all the time has few quiet clocks.

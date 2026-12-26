@@ -141,6 +141,7 @@ pub const Player = struct {
     fn play(p: *Player, problem: *nl.Problem) !void {
         try p.open(problem);
         const s = &p.session;
+        defer s.close();
         const hz: u64 = if (p.board) |b| b.hz else std.math.maxInt(u64);
         var paused = false;
         // For the speed limit: at `start_time`, the design was at `start_clock`.
@@ -150,6 +151,8 @@ pub const Player = struct {
         var measured_time = start_time;
         var measured_clock = s.clock;
         var shown = start_time;
+        // Set when one clock after the other is slower than the real board.
+        var behind = false;
         while (true) {
             // 1. what does the person want?
             while (true) {
@@ -182,16 +185,30 @@ pub const Player = struct {
             const begin = p.time();
             var now = begin;
             var new_picture = false;
+            // No whole piece fits before the real board gets there.
+            var waits = false;
             const allowed = start_clock +| clocksIn(now - start_time + 8_000_000, hz);
             while (s.clock < allowed and now - begin < 4_000_000 and !new_picture) {
-                const end = @min(allowed, s.clock + 1000);
-                while (s.clock < end and !new_picture) new_picture = try s.step();
+                const pictures = if (s.monitor) |*m| m.pictures else 0;
+                const before = s.clock;
+                try s.advance(.{
+                    .limit = allowed,
+                    .exact = false,
+                    .hurry = behind,
+                    .pictures = if (p.to_next_picture) pictures + 1 else null,
+                });
+                if (s.monitor) |*m| new_picture = m.pictures != pictures;
                 now = p.time();
+                if (s.clock == before) {
+                    waits = true;
+                    break;
+                }
             }
-            if (s.clock >= allowed) {
+            if (waits or s.clock >= allowed) {
                 p.io.sleep(.fromMilliseconds(2), .awake) catch {};
             } else if (now - start_time > 200_000_000 and s.clock -| start_clock < clocksIn(now - start_time - 100_000_000, hz)) {
                 // Too slow for the real speed: do not try to catch up later.
+                behind = true;
                 start_time = now;
                 start_clock = s.clock;
             }
@@ -268,7 +285,7 @@ pub const Player = struct {
                 // a millisecond of the board's time.
                 if (!paused and p.changed[x.control] != 0) {
                     const until = p.changed[x.control] + hz / 1000;
-                    while (s.clock < until) _ = try s.step();
+                    while (s.clock < until) try s.advance(.{ .limit = until });
                 }
                 p.changed[x.control] = s.clock;
                 const part = p.controls[x.control];

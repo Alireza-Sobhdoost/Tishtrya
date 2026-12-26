@@ -9,6 +9,7 @@ const board = @import("board.zig");
 const screen = @import("screen.zig");
 const png = @import("png.zig");
 const predict = @import("predict.zig");
+const pieces = @import("pieces.zig");
 const Mode = @import("engine.zig").Mode;
 
 pub const usage =
@@ -38,6 +39,10 @@ pub const usage =
     \\                           compiled: the same as machine code; needs the Zig
     \\                           compiler on PATH or in ZIG
     \\  --group N                steps per group in compiled mode
+    \\  --threads N              how many pieces of time run at once in compiled mode
+    \\                           (default: 2 less than the processor can, and none
+    \\                           while that is not faster); 1 is none
+    \\  --piece N                clocks in one piece (default: 20000)
     \\  --rewind N               test save and restore: go back every N clocks and
     \\                           run them again
     \\  --predict N              predict the state N clocks ahead, again and again, and
@@ -64,6 +69,8 @@ pub const Options = struct {
     mode: Mode = .changed,
     rewind: u64 = 0,
     predict: u64 = 0,
+    threads: ?u32 = null,
+    piece: u64 = 20_000,
     group: ?u32 = null,
 };
 
@@ -78,7 +85,7 @@ pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]con
     var i: usize = 0;
     while (i + 1 < args.len) : (i += 2) {
         const value = args[i + 1];
-        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--predict", @"--group" };
+        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--predict", @"--group", @"--threads", @"--piece" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return null) {
             .@"--board" => o.board = value,
             .@"--pins" => o.pins = value,
@@ -93,6 +100,8 @@ pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]con
             .@"--skip" => o.skip = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--mode" => o.mode = std.meta.stringToEnum(Mode, value) orelse return null,
             .@"--group" => o.group = @max(1, std.fmt.parseInt(u32, value, 10) catch return null),
+            .@"--threads" => o.threads = std.fmt.parseInt(u32, value, 10) catch return null,
+            .@"--piece" => o.piece = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--predict" => o.predict = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--rewind" => o.rewind = std.fmt.parseInt(u64, value, 10) catch return null,
         }
@@ -107,6 +116,12 @@ pub const Run = struct {
     /// The engine as it was before it was compiled, and how it was.
     plain: ?Engine = null,
     compiled: ?compile.Options = null,
+    /// Of every register: whether others wait for it.
+    feedback: []const bool = &.{},
+    /// How many pieces of time to run at once.  Less than 2: none.
+    threads: u32 = 1,
+    piece: u64 = 0,
+    always_pieces: bool = false,
     board: ?board.Board,
     clocks: []const u32,
     changes: []const Change,
@@ -132,6 +147,11 @@ pub const Run = struct {
     /// Runs one clock.  Writes its line to `out` and shows it to `monitor`, unless
     /// they are null.  Returns true if the monitor has a new picture.
     pub fn clock(r: *Run, number: u64, out: ?*std.Io.Writer, monitor: ?*screen.Monitor) !bool {
+        return r.clockWith(screen.Monitor, number, out, monitor);
+    }
+
+    /// The same with anything that has the tick() of a monitor.
+    pub fn clockWith(r: *Run, comptime Watcher: type, number: u64, out: ?*std.Io.Writer, monitor: ?*Watcher) !bool {
         const e = &r.engine;
         for (r.random) |input| r.levels[input] = r.random_value;
         for (r.changes) |c| if (number >= c.first and number <= c.last) {
@@ -166,6 +186,10 @@ pub const Run = struct {
 pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
     var r = try prepare(io, arena, n, a, o, problem);
     r.plain = r.engine;
+    // The engine has its registers in the order of the nodes.
+    var feedback: std.ArrayList(bool) = .empty;
+    for (a.nodes) |node| if (node.role == .register) try feedback.append(arena, node.part == .feedback);
+    r.feedback = feedback.items;
     if (o.mode == .compiled) {
         const home = environ.get("HOME") orelse ".";
         var options: compile.Options = .{ .cache = if (environ.get("XDG_CACHE_HOME")) |d|
@@ -176,6 +200,11 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         if (o.group) |g| options.group = g;
         try compile.apply(io, arena, &r.engine, &options, problem);
         r.compiled = options;
+        // One thread predicts, and one takes over the pieces.
+        const processors: u32 = @intCast(std.Thread.getCpuCount() catch 1);
+        r.threads = @min(256, o.threads orelse processors -| 2);
+        r.piece = o.piece;
+        r.always_pieces = o.threads != null;
     }
     return r;
 }
@@ -205,6 +234,13 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
 
     const start = std.Io.Clock.awake.now(io);
     var number: u64 = 0;
+    const many: ?*pieces.Pieces = if (r.threads > 1 and o.rewind == 0 and guesses == null) try .create(io, &r, r.threads, r.piece) else null;
+    defer if (many) |p| p.destroy();
+    if (many) |p| {
+        var saver: PictureSaver = .{ .io = io, .arena = arena, .folder = o.pictures, .monitor = if (monitor) |*m| m else null, .problem = problem };
+        const goal: pieces.Goal = .{ .limit = o.clocks, .out = out, .monitor = saver.monitor, .context = &saver, .on_picture = PictureSaver.save };
+        while (number < o.clocks) number = try p.next(&r, number, &goal);
+    }
     while (number < o.clocks) {
         const last = @min(o.clocks, if (guesses) |*g|
             number + if (g.watch != null) predict.Watch.clocks else o.predict
@@ -222,10 +258,10 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         }
         while (number < last) : (number += 1) {
             const new_picture = try r.clock(number, out, if (monitor) |*m| m else null);
-            if (new_picture) if (o.pictures) |folder| {
-                const path = try std.fmt.allocPrint(arena, "{s}/{d:0>4}.png", .{ folder, monitor.?.pictures });
-                try savePicture(io, arena, path, &monitor.?, problem);
-            };
+            if (new_picture) {
+                var saver: PictureSaver = .{ .io = io, .arena = arena, .folder = o.pictures, .monitor = &monitor.?, .problem = problem };
+                try PictureSaver.save(&saver);
+            }
             if (guesses) |*g| if (g.watch) |*w| w.look(&r.engine);
         }
         if (guesses) |*g| try g.after(&r);
@@ -239,6 +275,9 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         r.engine.steps.len,
     });
     if (guesses) |*g| g.report(o.predict);
+    if (many) |p| if (p.statistics.pieces != 0) std.debug.print("{d} pieces of {d} clocks on {d} threads, {d} wrong predictions\n", .{
+        p.statistics.pieces, p.length, r.threads, p.statistics.wrong,
+    });
     const m = if (monitor) |*m| m else return;
     if (m.pictures == 0) {
         if (o.picture != null) return fail(arena, problem, "no complete picture yet. The first one ends after about {d} clocks", .{
@@ -256,6 +295,21 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     if (m.isMoved()) std.debug.print("note: the picture starts at column {d}, line {d} after the syncs; {d} and {d} are standard\n", .{ m.x0, m.y0, screen.standard_x, m.expected_y });
 }
 
+const PictureSaver = struct {
+    io: std.Io,
+    arena: std.mem.Allocator,
+    folder: ?[]const u8,
+    monitor: ?*screen.Monitor,
+    problem: *nl.Problem,
+
+    fn save(context: ?*anyopaque) anyerror!void {
+        const s: *PictureSaver = @ptrCast(@alignCast(context.?));
+        const folder = s.folder orelse return;
+        const path = try std.fmt.allocPrint(s.arena, "{s}/{d:0>4}.png", .{ folder, s.monitor.?.pictures });
+        try savePicture(s.io, s.arena, path, s.monitor.?, s.problem);
+    }
+};
+
 /// Predicts, lets the real design run, and compares.
 const Guesses = struct {
     io: std.Io,
@@ -271,26 +325,24 @@ const Guesses = struct {
     nanoseconds: i96 = 0,
 
     fn init(io: std.Io, arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, r: *const Run, problem: *nl.Problem) !Guesses {
-        // The engine has its registers in the order of the nodes.
         var names: std.ArrayList([]const u8) = .empty;
-        var feedback: std.ArrayList(bool) = .empty;
         for (a.nodes) |node| if (node.role == .register) {
             try names.append(arena, n.nameOf(n.cells[node.cell].pin("Q")[0]));
-            try feedback.append(arena, node.part == .feedback);
         };
         return .{
             .io = io,
             .p = try .init(io, arena, r, r.compiled, problem),
             .piece = try r.clone(arena),
             .names = names.items,
-            .watch = try .init(arena, r, feedback.items),
+            .watch = try .init(arena, r, r.feedback),
         };
     }
 
     fn before(g: *Guesses, r: *const Run, clock: u64, clocks: u64) !void {
         g.made = false;
         if (g.watch != null or clocks <= predict.warm_up) return;
-        try g.p.start(r, clock);
+        try g.p.build(r);
+        g.p.start(r, clock);
         const start = std.Io.Clock.awake.now(g.io);
         g.made = true;
         g.p.advance(clocks - predict.warm_up) catch return;

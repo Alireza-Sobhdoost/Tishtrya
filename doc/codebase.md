@@ -4,8 +4,9 @@ What every code file does and how the files work together. Keep this up to
 date: when a code file is added, removed or changes its job, change this too.
 
 So far there is the benchmark (Phase 0), the netlist loader with its report
-(Phase 1), the CPU engine (Phase 2), and the board with its window and agent
-interface (Phase 3). The GPU engine does not exist yet.
+(Phase 1), the CPU engine (Phase 2), the board with its window and agent
+interface (Phase 3), and many pieces of time at once on the CPU (Phase 4). The GPU
+engine does not exist yet.
 
 ```
 Tishtrya/
@@ -14,13 +15,14 @@ Tishtrya/
 ├── assets/               logos
 ├── build.zig             builds and tests src/
 ├── build.zig.zon         the Zig packages we use (none yet) and the Zig version
-├── src/                  Phases 1 to 3: the tishtrya program
+├── src/                  Phases 1 to 4: the tishtrya program
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
 │   ├── analysis.zig      splits a design for CPU and GPU
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
 │   ├── predict.zig       predicts the state many clocks ahead
+│   ├── pieces.zig        runs many pieces of time at once
 │   ├── operations.zig    what every kind of cell calculates, for that code
 │   ├── board.zig         connects a board to a design
 │   ├── pinfile.zig       reads .qsf, .xdc, .lpf and .pcf files
@@ -50,6 +52,7 @@ Tishtrya/
 │   ├── cells_tb.sh       writes its test bench
 │   ├── compare.awk       compares two traces
 │   ├── play.jsonl        a recording for the serve command
+│   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
 │   └── expected/         the report expected for each design
 ├── doc/
 │   ├── usage.md          how to use Tishtrya
@@ -106,7 +109,8 @@ Tishtrya/
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
-| `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. For now only `tishtrya run --predict` uses it |
+| `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. |
+| `src/pieces.zig` | Zig | Runs many pieces of time at once on all processor cores, from predicted starts, and keeps only what is right. Used by `run`, `serve` and the window |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
 | `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, Lattice and iCE40 tools |
@@ -215,7 +219,7 @@ how the design makes its pixel clock.
         │  {"do":"press","name":"KEY2"}        │
         ├─────────────────────────────────────►│  level of the input
         │  {"do":"run","clocks":50000}         │
-        ├─────────────────────────────────────►│  Run.clock(), 50,000 times
+        ├─────────────────────────────────────►│  50,000 clocks, in pieces
         │  {"ok":true, ... "clock":50000}      │
         ◄──────────────────────────────────────┤
 ```
@@ -244,7 +248,7 @@ SDL3 and DVUI.
  app/src/window.zig        src/player.zig, own thread           src/serve.zig
  ─────────────────         ──────────────────────────           ─────────────
  mouse, keyboard ─action─► 1. carry out the actions ──────────► Session
-                           2. run for 4 ms, or until   ───────► one clock at a time
+                           2. run for 4 ms, or until   ───────► clocks, or pieces
                               there is a new picture
  screen, lights  ◄─view─── 3. copy what there is to see ◄────── engine, monitor
 ```
@@ -330,6 +334,35 @@ both set and reset, and divisions wider than 64 bits are refused.
 - A wrong choice changes the speed, never the result, because every prediction is
   checked.
 
+### How `pieces.zig` works
+
+```
+ predictor thread          worker threads               caller (run, serve, window)
+ ────────────────          ──────────────               ───────────────────────────
+ start of piece 1 ───────► run piece 1 ───────────────► take piece 1
+ start of piece 2 ───────► run piece 2 ─┐               does piece 1 end exactly where
+ start of piece 3 ───────► run piece 3 ─┤               piece 2 began?
+ ...                       ...          └─ waits ─────►   yes: take piece 2
+                                                          no:  throw all others away,
+                                                               start again from here
+```
+
+- **A piece** is 20,000 clocks. Its worker first runs the 64 warm-up clocks, then
+  keeps the start state, then runs. Outputs go to a text of its own, and the pins of
+  the screen to a list. The caller writes the texts in order and shows the pins to the
+  monitor, so a trace or picture is the same as without pieces.
+- **The first piece** starts from the real state, so there is always some progress.
+- **A pressed button** makes all pieces after it wrong, because they ran without it.
+  The caller sees the changed input and starts again. Presses with a known clock
+  (`--press KEY2@A-B`) are no problem: every piece knows them.
+- **When it does not pay**: the first clocks run one after the other, and that speed is
+  measured. If pieces are slower, they rest for one second, then two, then four, up to a
+  minute. With `--threads N` they never rest, so tests always use them.
+- Until the small copy is built, everything runs one after the other.
+- `serve` runs one clock after the other for `"until"`, because it must look at the
+  signal on every clock.
+- The window uses pieces only for a design that is slower than its board.
+
 ### `tests/run.sh`
 
 For every design in `bench/designs`:
@@ -341,10 +374,11 @@ For every design in `bench/designs`:
                 ├──► tishtrya report ──► equal to tests/expected/?
                 └──► tishtrya run ─────► equal to GHDL on every clock?
                      then 32 predictions, all right?
+                     then many pieces at once, still equal?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 
- play.jsonl, twice ──► tishtrya serve, in all three modes
+ play.jsonl, twice ──► tishtrya serve, in all three modes and with pieces
                          ├─► the second time equal to the first?
                          └─► all modes equal?
 ```

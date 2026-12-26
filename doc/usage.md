@@ -275,11 +275,28 @@ You can also change the board file by hand:
 Only `name` and `clocks` are required. `active = .low` means that 0 is pressed
 or lit; without it, 1 is.
 
+## Use all processor cores
+
+`--mode compiled` runs many pieces of time at once, if that is faster. You do not
+have to do anything. The result is always the same as without
+([how](codebase.md#how-pieceszig-works)). After a run you see what happened:
+
+```
+2997 pieces of 20000 clocks on 18 threads, 7 wrong predictions
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--threads 1` | One clock after the other |
+| `--threads N` | Always run N pieces at once, even if that is slower |
+| `--piece N` | Clocks in one piece, 20000 if you leave it out |
+
+`run`, `serve` and the window take these options. To keep the computer free for other
+work, use a small number like `--threads 6`.
+
 ## How predictable is your design?
 
-Tishtrya will become faster by running many pieces of time at once
-([why](roadmap.md#phase-4-many-pieces-of-time-at-once)). That works well if the state
-of a design can be predicted. This shows it for yours:
+Pieces only help if the state of a design can be predicted. This shows it for yours:
 
 ```sh
 tishtrya run game.json 40000000 --board boards/de0-cv.zon --mode compiled --predict 200000

@@ -14,6 +14,7 @@ const board = @import("board.zig");
 const png = @import("png.zig");
 const screen = @import("screen.zig");
 const run = @import("run.zig");
+const pieces = @import("pieces.zig");
 const Allocator = std.mem.Allocator;
 const Json = std.json.Stringify;
 
@@ -21,7 +22,8 @@ pub const usage =
     \\       tishtrya serve NETLIST.json [options]
     \\
     \\Read commands from stdin, one JSON object per line, and answer each with one
-    \\line.  Takes --board, --pins, --clock, --mode and --group, as above.
+    \\line.  Takes --board, --pins, --clock, --mode, --group, --threads and
+    \\--piece, as above.
     \\
     \\  {"do":"info"}                          what the design and the board have
     \\  {"do":"run","clocks":50000}            run; or "pictures":N, or both
@@ -42,7 +44,7 @@ pub const usage =
 
 /// Returns null if the arguments are wrong.
 pub fn parse(arena: Allocator, args: []const [:0]const u8) !?run.Options {
-    const allowed = [_][]const u8{ "--board", "--pins", "--clock", "--mode", "--group" };
+    const allowed = [_][]const u8{ "--board", "--pins", "--clock", "--mode", "--group", "--threads", "--piece" };
     for (args, 0..) |a, i| if (i % 2 == 0) {
         for (allowed) |x| {
             if (std.mem.eql(u8, a, x)) break;
@@ -89,6 +91,8 @@ pub const Session = struct {
     states: std.StringHashMapUnmanaged(State) = .empty,
     probes: std.StringHashMapUnmanaged(Signal) = .empty,
     problem: *nl.Problem,
+    /// Made when it is needed for the first time.
+    many: ?*pieces.Pieces = null,
 
     fn fail(s: *Session, scratch: Allocator, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
         s.problem.text = try std.fmt.allocPrint(scratch, fmt, args);
@@ -202,8 +206,12 @@ pub const Session = struct {
                 stopped = "pictures";
                 break;
             };
+            const p = x orelse {
+                try s.advance(.{ .limit = limit, .pictures = goal });
+                continue;
+            };
+            // Every clock must be looked at.
             _ = try s.step();
-            const p = x orelse continue;
             s.r.engine.readProbe(&p.probe, p.value);
             if (if (wanted) |w| p.value[0] == w else !std.mem.eql(u64, p.value, before)) {
                 stopped = "until";
@@ -291,8 +299,30 @@ pub const Session = struct {
         return new_picture;
     }
 
+    /// Runs some clocks, many at once if that helps.  `to` needs no monitor.
+    pub fn advance(s: *Session, to: pieces.Goal) !void {
+        if (s.r.threads < 2) {
+            // Not too long, because the window waits for it.
+            for (0..1000) |_| {
+                if (s.clock >= to.limit) return;
+                if (try s.step()) if (to.pictures) |n| if (s.monitor.?.pictures >= n) return;
+            }
+            return;
+        }
+        if (s.many == null) s.many = try .create(s.io, &s.r, s.r.threads, s.r.piece);
+        var goal = to;
+        if (s.monitor) |*m| goal.monitor = m;
+        s.clock = try s.many.?.next(&s.r, s.clock, &goal);
+    }
+
+    pub fn close(s: *Session) void {
+        if (s.many) |p| p.destroy();
+        s.many = null;
+    }
+
     pub fn load(s: *Session, scratch: Allocator, name: []const u8) !void {
         const from = s.states.getPtr(name) orelse return s.fail(scratch, "nothing was saved as {s}", .{name});
+        if (s.many) |p| p.forget();
         s.r.engine.restore(from.values);
         @memcpy(s.r.levels, from.levels);
         s.r.random_value = from.random_value;
@@ -363,6 +393,7 @@ pub fn open(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Ma
 
 pub fn serve(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const run.Options, problem: *nl.Problem) !void {
     var s = try open(io, arena, environ, n, a, o, problem);
+    defer s.close();
     const line_buffer = try arena.alloc(u8, 1 << 20);
     var in = std.Io.File.stdin().readerStreaming(io, line_buffer);
     var out_buffer: [1 << 16]u8 = undefined;

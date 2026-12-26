@@ -68,6 +68,22 @@ check() {
         cmp vhdl.trace engine.trace
         grep "^$right predictions right" predict.txt || { cat predict.txt; return 1; }
     done
+    # Many pieces of time at once.  A short run would end before they begin, but
+    # --threads waits for them.
+    local many
+    "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
+        --set rst=1@9000-9002 --outputs q --skip 4 --trace one.trace --mode compiled --threads 1
+    for many in "--threads 3 --piece 200" "--threads 8 --piece 1111"; do
+        # shellcheck disable=SC2086
+        "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
+            --set rst=1@9000-9002 --outputs q --skip 4 --trace engine.trace --mode compiled $many 2> pieces.txt
+        cmp one.trace engine.trace
+        grep '^[1-9][0-9]* pieces of' pieces.txt || { cat pieces.txt; return 1; }
+        # shellcheck disable=SC2086
+        "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
+            --outputs q --skip 4 --trace engine.trace --mode compiled $many
+        cmp vhdl.trace engine.trace
+    done
     # The same clock and reset, now through a board.
     local pins="$root/bench/designs/$d.pins.zon" board="$root/boards/de0-cv.zon"
     if [ -f "$pins" ]; then
@@ -83,10 +99,14 @@ check() {
         "$root/zig-out/bin/tishtrya" run dut.json 2500000 --board "$board" --pins "$pins" \
             --press SW0@0-3 --mode compiled --rewind 500000 --picture picture.png
         cmp picture.png "$root/tests/expected/$d.png"
+        "$root/zig-out/bin/tishtrya" run dut.json 2500000 --board "$board" --pins "$pins" \
+            --press SW0@0-3 --mode compiled --threads 4 --piece 7000 --picture many.png
+        cmp many.png "$root/tests/expected/$d.png"
         # A recording, played twice in one go, must give the same answers and
-        # picture both times, and in every mode.
+        # picture both times, in every mode, and with many pieces at once.
         local mode play="$root/tests/play.jsonl"
-        for mode in everything changed compiled; do
+        for mode in everything changed "compiled --threads 1" "compiled --threads 4 --piece 3000"; do
+            # shellcheck disable=SC2086
             { cat "$play"; echo '{"do":"load","name":"start"}'; tail -n +5 "$play"; } |
                 "$root/zig-out/bin/tishtrya" serve dut.json --board "$board" --pins "$pins" --mode $mode > "$mode.answers"
             [ "$(grep -c '"ok":true' "$mode.answers")" -eq 15 ]
@@ -94,6 +114,14 @@ check() {
             cmp play.png "$root/tests/expected/$d.png"
             cmp everything.answers "$mode.answers"
         done
+        # Buttons pressed and released, and a jump back, while many pieces run.
+        for mode in "--threads 1" "--threads 4 --piece 3000"; do
+            # shellcheck disable=SC2086
+            "$root/zig-out/bin/tishtrya" serve dut.json --board "$board" --pins "$pins" --mode compiled $mode \
+                < "$root/tests/buttons.jsonl" > "buttons $mode.answers"
+        done
+        cmp "buttons --threads 1.answers" "buttons --threads 4 --piece 3000.answers"
+        [ "$(grep -c '"ok":true' "buttons --threads 1.answers")" -eq "$(wc -l < "$root/tests/buttons.jsonl")" ]
     fi
 }
 

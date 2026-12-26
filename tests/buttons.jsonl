@@ -1,0 +1,17 @@
+{"do":"press","name":"SW0"}
+{"do":"run","clocks":30000}
+{"do":"release","name":"SW0"}
+{"do":"run","clocks":90000}
+{"do":"read","signals":["q","x","y","ball_x"]}
+{"do":"save","name":"a"}
+{"do":"run","clocks":60000}
+{"do":"read","signals":["q","x","y","ball_x"]}
+{"do":"load","name":"a"}
+{"do":"run","clocks":60000}
+{"do":"read","signals":["q","x","y","ball_x"]}
+{"do":"press","name":"SW0"}
+{"do":"run","clocks":45000}
+{"do":"read","signals":["q","x","y","ball_x"]}
+{"do":"release","name":"SW0"}
+{"do":"run","clocks":100001}
+{"do":"read","signals":["q","x","y","ball_x"]}
