@@ -5,6 +5,7 @@
 #   3. loads it with tishtrya and compares the report with tests/expected/,
 #   4. runs it in the engine, in every mode, and compares that with GHDL too.
 #      Then it predicts the state 500 clocks ahead, again and again.
+#      The same on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
 #   5. does that once more on a board, if the design has a pins file, and
 #      compares a picture of its screen with tests/expected/.  Then a recording
 #      is played twice.
@@ -31,6 +32,18 @@ unit_tests=$!
 wait $unit_tests
 echo "unit tests: ok"
 [ "${1:-}" != --update ] || update=1
+if nvidia-smi -L > /dev/null 2>&1 && command -v "${NVCC:-nvcc}" > /dev/null; then
+    gpu=1
+else
+    echo "GPU: SKIPPED, no NVIDIA GPU or no nvcc here"
+fi
+
+# Runs a design on the GPU.  The first 4096 clocks always run on the CPU, so this also
+# checks that the GPU really had something to do.
+on_gpu() {
+    "$root/zig-out/bin/tishtrya" run "$@" --mode gpu 2> gpu.txt || { cat gpu.txt; return 1; }
+    grep '^GPU: [1-9][0-9]* pieces of' gpu.txt || { cat gpu.txt; return 1; }
+}
 
 check() {
     local d=$1 vhd="$root/bench/designs/$1.vhd"
@@ -85,6 +98,15 @@ check() {
             --outputs q --skip 4 --trace engine.trace --mode compiled $many
         cmp vhdl.trace engine.trace
     done
+    if [ -n "${gpu:-}" ]; then
+        # 100 pieces do not fill the last block of threads
+        on_gpu dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 --set rst=1@9000-9002 \
+            --outputs q --skip 4 --trace engine.trace --threads 100 --piece 150
+        cmp one.trace engine.trace
+        on_gpu dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
+            --outputs q --skip 4 --trace engine.trace --threads 32 --piece 333
+        cmp vhdl.trace engine.trace
+    fi
     # The same clock and reset, now through a board.
     local pins="$root/bench/designs/$d.pins.zon" board="$root/boards/de0-cv.zon"
     if [ -f "$pins" ]; then
@@ -103,6 +125,10 @@ check() {
         "$root/zig-out/bin/tishtrya" run dut.json 2500000 --board "$board" --pins "$pins" \
             --press SW0@0-3 --mode compiled --threads 4 --piece 7000 --picture many.png
         cmp many.png "$root/tests/expected/$d.png"
+        if [ -n "${gpu:-}" ]; then
+            on_gpu dut.json 2500000 --board "$board" --pins "$pins" --press SW0@0-3 --threads 1000 --picture gpu.png
+            cmp gpu.png "$root/tests/expected/$d.png"
+        fi
         # A recording, played twice in one go, must give the same answers and
         # picture both times, in every mode, and with many pieces at once.
         local mode play="$root/tests/play.jsonl"
@@ -129,7 +155,7 @@ check() {
 check_cells() {
     mkdir "$work/cells$1" && cd "$work/cells$1"
     SEED=$1 "$root/tests/cells.sh" > cells.v
-    "$root/tests/cells_tb.sh" cells.v 3000 > cells_tb.v
+    "$root/tests/cells_tb.sh" cells.v 8000 > cells_tb.v
     # Without simplifying, so that every cell stays as it was written.
     yosys -q -p "read_verilog -icells cells.v; hierarchy -top cells; proc mem_*; proc -noopt cells
         flatten -noscopeinfo; memory_collect; clean; write_json cells.json"
@@ -138,11 +164,15 @@ check_cells() {
     local mode modes=()
     for mode in everything changed compiled "compiled --group 7"; do
         # shellcheck disable=SC2086
-        ( "$root/zig-out/bin/tishtrya" run cells.json 3000 --random stim --mode $mode --trace "$mode.trace" &&
+        ( "$root/zig-out/bin/tishtrya" run cells.json 8000 --random stim --mode $mode --trace "$mode.trace" &&
             awk -f "$root/tests/compare.awk" cells.trace "$mode.trace" ) &
         modes+=($!)
     done
     for mode in "${modes[@]}"; do wait "$mode"; done
+    if [ -n "${gpu:-}" ]; then
+        on_gpu cells.json 8000 --random stim --trace gpu.trace --threads 64 --piece 128
+        awk -f "$root/tests/compare.awk" cells.trace gpu.trace
+    fi
 }
 
 # Jumps with formulas must end exactly where running every clock ends.  Its design

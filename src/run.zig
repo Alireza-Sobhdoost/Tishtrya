@@ -6,6 +6,7 @@ const analysis = @import("analysis.zig");
 const Engine = @import("engine.zig").Engine;
 const compile = @import("compile.zig");
 const cuts = @import("cuts.zig");
+const gpu = @import("gpu.zig");
 const board = @import("board.zig");
 const screen = @import("screen.zig");
 const png = @import("png.zig");
@@ -39,11 +40,14 @@ pub const usage =
     \\                           changed: only what changed (default)
     \\                           compiled: the same as machine code; needs the Zig
     \\                           compiler on PATH or in ZIG
+    \\                           gpu: many pieces of time at once on an NVIDIA GPU;
+    \\                           also needs nvcc on PATH or in NVCC
     \\  --group N                steps per group in compiled mode
     \\  --threads N              how many pieces of time run at once in compiled mode
     \\                           (default: 2 less than the processor can, and none
-    \\                           while that is not faster); 1 is none
-    \\  --piece N                clocks in one piece (default: 20000)
+    \\                           while that is not faster); 1 is none.  In gpu mode:
+    \\                           the most pieces in a batch (default: 16384)
+    \\  --piece N                clocks in one piece (default: 20000, in gpu mode 800)
     \\  --rewind N               test save and restore: go back every N clocks and
     \\                           run them again
     \\  --predict N              predict the state N clocks ahead, again and again, and
@@ -71,7 +75,7 @@ pub const Options = struct {
     rewind: u64 = 0,
     predict: u64 = 0,
     threads: ?u32 = null,
-    piece: u64 = 20_000,
+    piece: ?u64 = null,
     group: ?u32 = null,
 };
 
@@ -107,6 +111,7 @@ pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]con
             .@"--rewind" => o.rewind = std.fmt.parseInt(u64, value, 10) catch return null,
         }
     }
+    if (o.mode == .gpu and (o.rewind != 0 or o.predict != 0 or o.piece orelse 1 > 1 << 24)) return null;
     if (o.predict != 0 and (o.predict <= predict.warm_up or o.rewind != 0)) return null;
     if (o.board == null and (o.pins != null or o.presses.items.len != 0 or o.picture != null or o.pictures != null)) return null;
     return if (i == args.len) o else null;
@@ -123,6 +128,7 @@ pub const Run = struct {
     threads: u32 = 1,
     piece: u64 = 0,
     always_pieces: bool = false,
+    gpu: ?*gpu.Gpu = null,
     board: ?board.Board,
     clocks: []const u32,
     changes: []const Change,
@@ -205,7 +211,7 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
     var feedback: std.ArrayList(bool) = .empty;
     for (a.nodes) |node| if (node.role == .register) try feedback.append(arena, node.part == .feedback);
     r.feedback = feedback.items;
-    if (o.mode == .compiled) {
+    if (o.mode == .compiled or o.mode == .gpu) {
         const home = environ.get("HOME") orelse ".";
         var options: compile.Options = .{ .cache = if (environ.get("XDG_CACHE_HOME")) |d|
             try std.fmt.allocPrint(arena, "{s}/tishtrya", .{d})
@@ -218,10 +224,11 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         const record = try recordStart(scratch.allocator(), &r);
         try compile.apply(io, arena, &r.engine, &record, &options, problem);
         r.compiled = options;
+        if (o.mode == .gpu) r.gpu = try .open(io, arena, &r, &record, &options, environ.get("NVCC") orelse "nvcc", problem);
         // One thread predicts, and one takes over the pieces.
         const processors: u32 = @intCast(std.Thread.getCpuCount() catch 1);
         r.threads = @min(256, o.threads orelse processors -| 2);
-        r.piece = o.piece;
+        r.piece = o.piece orelse 20_000;
         r.always_pieces = o.threads != null;
     }
     return r;
@@ -229,6 +236,7 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
 
 pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !void {
     var r = try load(io, arena, environ, n, a, o, problem);
+    defer if (r.gpu) |g| g.close();
     const saved = try arena.alloc(u64, r.engine.values.len);
     const saved_levels = try arena.alloc(u64, r.levels.len);
 
@@ -252,13 +260,21 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
 
     const start = std.Io.Clock.awake.now(io);
     var number: u64 = 0;
-    const many: ?*pieces.Pieces = if (r.threads > 1 and o.rewind == 0 and guesses == null) try .create(io, &r, r.threads, r.piece) else null;
+    const many: ?*pieces.Pieces = if (r.gpu == null and r.threads > 1 and o.rewind == 0 and guesses == null) try .create(io, &r, r.threads, r.piece) else null;
     defer if (many) |p| p.destroy();
-    if (many) |p| {
-        var saver: PictureSaver = .{ .io = io, .arena = arena, .folder = o.pictures, .monitor = if (monitor) |*m| m else null, .problem = problem };
-        const goal: pieces.Goal = .{ .limit = o.clocks, .out = out, .monitor = saver.monitor, .context = &saver, .on_picture = PictureSaver.save };
-        while (number < o.clocks) number = try p.next(&r, number, &goal);
-    }
+    const batches: ?*gpu.Batches = if (r.gpu) |g|
+        try .create(io, g, &r, o.threads orelse 16384, @intCast(o.piece orelse 800), .{ .text = out != null, .samples = monitor != null })
+    else
+        null;
+    defer if (batches) |b| b.destroy();
+    var saver: PictureSaver = .{ .io = io, .arena = arena, .folder = o.pictures, .monitor = if (monitor) |*m| m else null, .problem = problem };
+    const goal: pieces.Goal = .{ .limit = o.clocks, .out = out, .monitor = saver.monitor, .context = &saver, .on_picture = PictureSaver.save };
+    if (many) |p| while (number < o.clocks) {
+        number = try p.next(&r, number, &goal);
+    };
+    if (batches) |b| while (number < o.clocks) {
+        number = try b.next(&r, number, &goal);
+    };
     while (number < o.clocks) {
         const last = @min(o.clocks, if (guesses) |*g|
             number + if (g.watch != null) predict.Watch.clocks else o.predict
@@ -276,10 +292,7 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         }
         while (number < last) : (number += 1) {
             const new_picture = try r.clock(number, out, if (monitor) |*m| m else null);
-            if (new_picture) {
-                var saver: PictureSaver = .{ .io = io, .arena = arena, .folder = o.pictures, .monitor = &monitor.?, .problem = problem };
-                try PictureSaver.save(&saver);
-            }
+            if (new_picture) try PictureSaver.save(&saver);
             if (guesses) |*g| if (g.watch) |*w| w.look(&r.engine);
         }
         if (guesses) |*g| try g.after(&r);
@@ -287,14 +300,16 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     if (out) |w| try w.flush();
     const seconds = @as(f64, @floatFromInt(start.untilNow(io, .awake).toNanoseconds())) / 1e9;
     const clocks: f64 = @floatFromInt(o.clocks);
-    std.debug.print("{d} clocks in {d:.2} s: {d:.0} clocks per second, {d:.0} of {d} steps per clock\n", .{
-        o.clocks,           seconds,
-        clocks / seconds,   @as(f64, @floatFromInt(r.engine.steps_done)) / @max(1, clocks),
-        r.engine.steps.len,
-    });
+    std.debug.print("{d} clocks in {d:.2} s: {d:.0} clocks per second", .{ o.clocks, seconds, clocks / seconds });
+    // The GPU does not count its steps.
+    if (batches == null) std.debug.print(", {d:.0} of {d} steps per clock", .{ @as(f64, @floatFromInt(r.engine.steps_done)) / @max(1, clocks), r.engine.steps.len });
+    std.debug.print("\n", .{});
     if (guesses) |*g| g.report(o.predict);
     if (many) |p| if (p.statistics.pieces != 0) std.debug.print("{d} pieces of {d} clocks on {d} threads, {d} wrong predictions\n", .{
         p.statistics.pieces, p.length, r.threads, p.statistics.wrong,
+    });
+    if (batches) |b| std.debug.print("GPU: {d} pieces of {d} clocks in {d} batches of up to {d}, {d} wrong predictions. {d:.2} s predicting, {d:.2} s on the GPU, {d:.2} s taking the results\n", .{
+        b.statistics.pieces, b.length, b.statistics.batches, b.count, b.statistics.wrong, inSeconds(b.statistics.predict), inSeconds(b.statistics.gpu), inSeconds(b.statistics.take),
     });
     const m = if (monitor) |*m| m else return;
     if (m.pictures == 0) {
@@ -311,6 +326,10 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     });
     if (!m.isStandard()) std.debug.print("warning: {d} lines per picture instead of 525. Only 640 x 480 works for now\n", .{m.lines});
     if (m.isMoved()) std.debug.print("note: the picture starts at column {d}, line {d} after the syncs; {d} and {d} are standard\n", .{ m.x0, m.y0, screen.standard_x, m.expected_y });
+}
+
+fn inSeconds(nanoseconds: i96) f64 {
+    return @as(f64, @floatFromInt(nanoseconds)) / 1e9;
 }
 
 const PictureSaver = struct {
@@ -411,7 +430,7 @@ fn fail(arena: std.mem.Allocator, problem: *nl.Problem, comptime fmt: []const u8
 }
 
 fn prepare(io: std.Io, arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
-    const e = try Engine.init(arena, n, a, if (o.mode == .compiled) .changed else o.mode, problem);
+    const e = try Engine.init(arena, n, a, if (o.mode == .compiled or o.mode == .gpu) .changed else o.mode, problem);
 
     const b: ?board.Board = if (o.board) |path| try board.read(io, arena, path, o.pins, &e, problem) else null;
 

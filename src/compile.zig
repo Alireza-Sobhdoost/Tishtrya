@@ -40,11 +40,7 @@ const none = std.math.maxInt(u32);
 /// From now on the engine runs the compiled code.  Without a record, all groups
 /// get the same size.
 pub fn apply(io: std.Io, arena: Allocator, e: *Engine, record: ?*const cuts.Record, o: *const Options, problem: *nl.Problem) !void {
-    var c: Compiler = .{ .arena = arena, .e = e, .out = .init(arena), .pending = @intCast(e.pending.len) };
-    try c.findValues();
-    try c.makeBanks();
-    try c.sortSteps();
-    try c.makeGroups(o.group, if (record) |r| try c.chooseCuts(r, o.group) else null);
+    var c: Compiler = try .prepare(arena, e, record, o.group);
     try c.write();
     const path = try build(io, arena, c.out.written(), o, problem);
 
@@ -121,7 +117,7 @@ fn writeSources(io: std.Io, arena: Allocator, folder: []const u8, design: []cons
     try cwd.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/operations.zig", .{folder}), .data = operations });
 }
 
-const Compiler = struct {
+pub const Compiler = struct {
     arena: Allocator,
     e: *const Engine,
     out: std.Io.Writer.Allocating,
@@ -159,6 +155,16 @@ const Compiler = struct {
         named_in: u32 = 0,
     };
 
+    /// Everything but the code itself.  cuda.zig uses this too.
+    pub fn prepare(arena: Allocator, e: *const Engine, record: ?*const cuts.Record, most: u32) !Compiler {
+        var c: Compiler = .{ .arena = arena, .e = e, .out = .init(arena), .pending = @intCast(e.pending.len) };
+        try c.findValues();
+        try c.makeBanks();
+        try c.sortSteps();
+        try c.makeGroups(most, if (record) |r| try c.chooseCuts(r, most) else null);
+        return c;
+    }
+
     fn findValues(c: *Compiler) !void {
         const e = c.e;
         c.values = try c.arena.alloc(Value, e.values.len);
@@ -173,13 +179,13 @@ const Compiler = struct {
         for (c.values[first..][0..engine.wordsFor(width)]) |*v| v.* = .{ .first = first, .width = width, .step = step };
     }
 
-    fn valueOf(c: *Compiler, p: *const Operand.Piece) *Value {
+    pub fn valueOf(c: *Compiler, p: *const Operand.Piece) *Value {
         return &c.values[c.values[p.word].first];
     }
 
     /// Registers that always act together (same clock, enable and resets), or one
     /// write port of a memory.
-    const Bank = struct {
+    pub const Bank = struct {
         clock: u32,
         rising: bool,
         registers: std.ArrayList(u32) = .empty,
@@ -238,7 +244,7 @@ const Compiler = struct {
     }
 
     /// The lazy groups that must be up to date before this bank reads.
-    fn needs(c: *Compiler, b: *const Bank) !std.AutoArrayHashMapUnmanaged(u32, u64) {
+    pub fn needs(c: *Compiler, b: *const Bank) !std.AutoArrayHashMapUnmanaged(u32, u64) {
         const e = c.e;
         const seen = try c.arena.alloc(bool, e.steps.len);
         defer c.arena.free(seen);
@@ -300,11 +306,11 @@ const Compiler = struct {
         }
     }
 
-    const Operands = struct {
+    pub const Operands = struct {
         step: *const Step,
         i: usize = 0,
 
-        fn next(o: *Operands) ?*const Operand {
+        pub fn next(o: *Operands) ?*const Operand {
             defer o.i += 1;
             return switch (o.i) {
                 0 => &o.step.a,
@@ -388,7 +394,7 @@ const Compiler = struct {
         while (c.group_sizes.items.len % 64 != 0) try c.group_sizes.append(c.arena, 0);
     }
 
-    fn groupsOf(c: *Compiler, steps: []const u32) ![]u32 {
+    pub fn groupsOf(c: *Compiler, steps: []const u32) ![]u32 {
         var groups: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
         for (steps) |s| if (c.group_of[s] != none) try groups.put(c.arena, c.group_of[s], {});
         return groups.keys();
@@ -436,7 +442,7 @@ const Compiler = struct {
         try c.writeEdges();
     }
 
-    fn newScope(c: *Compiler) u32 {
+    pub fn newScope(c: *Compiler) u32 {
         c.scopes += 1;
         return c.scopes;
     }

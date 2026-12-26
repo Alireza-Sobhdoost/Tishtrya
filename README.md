@@ -70,7 +70,7 @@ The GUI and agents use the same commands.
 | 1 | Netlist loader and CPU/GPU split report | done |
 | 2 | CPU engine that matches GHDL on every clock | done |
 | 3 | First live view: screen, buttons, interface for agents | done |
-| 4 | CUDA engine | next |
+| 4 | CUDA engine | under development: works in `tishtrya run` |
 | 5 | Comparison with a real FPGA board | |
 | 6 | Full app | |
 | 7 | AMD and integrated GPUs | |

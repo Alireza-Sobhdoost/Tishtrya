@@ -363,6 +363,10 @@ fn copyMonitor(to: *screen.Monitor, from: *const screen.Monitor) void {
 
 /// Makes a design ready for commands.
 pub fn open(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const run.Options, problem: *nl.Problem) !Session {
+    if (o.mode == .gpu) {
+        problem.text = "--mode gpu is only for tishtrya run; use --mode compiled here";
+        return error.BadNetlist;
+    }
     var r = try run.load(io, arena, environ, n, a, o, problem);
     // What always holds goes into the levels, so that commands can change it.
     // Only the reset at the start has a time.

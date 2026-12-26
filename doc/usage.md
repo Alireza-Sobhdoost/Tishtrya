@@ -294,6 +294,24 @@ have to do anything. The result is always the same as without
 `run`, `serve` and the window take these options. To keep the computer free for other
 work, use a small number like `--threads 6`.
 
+## Use the GPU
+
+```bash
+tishtrya run game.json 1000000000 --board boards/de0-cv.zon --mode gpu
+```
+
+You need an NVIDIA GPU, its driver, and `nvcc` from the CUDA toolkit on PATH (or its path
+in `NVCC`). The first run of a design builds it, which took 21 seconds for
+Butterfly-Escape. The result is always the same as without a GPU.
+
+| Option | Meaning |
+| --- | --- |
+| `--threads N` | The most pieces in a batch, 16384 if you leave it out. Fewer if the GPU has too little memory |
+| `--piece N` | Clocks in one piece, 800 if you leave it out |
+
+The GPU pays for long runs of a large design that can be predicted. For a short run, or a
+small design, `--mode compiled` is faster. Only `run` can use the GPU so far.
+
 ## How predictable is your design?
 
 Pieces only help if the state of a design can be predicted. This shows it for yours:

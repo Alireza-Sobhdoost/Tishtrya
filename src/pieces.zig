@@ -17,7 +17,7 @@ const screen = @import("screen.zig");
 const Run = run.Run;
 
 /// What the monitor sees in one clock.
-const Sample = packed struct(u32) {
+pub const Sample = packed struct(u32) {
     red: u8,
     green: u8,
     blue: u8,

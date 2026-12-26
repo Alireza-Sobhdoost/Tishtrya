@@ -26,6 +26,8 @@ pub const Mode = enum {
     changed,
     /// The same in groups of steps, as machine code.  Made by compile.zig.
     compiled,
+    /// Like compiled, and many pieces of time at once on a GPU.  Made by gpu.zig.
+    gpu,
 };
 
 /// One group of steps as machine code.  Gets the values and the active bits.

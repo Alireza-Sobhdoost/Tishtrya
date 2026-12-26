@@ -145,8 +145,8 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | 4.3 | Formulas for counters and random generators, which jump over any number of clocks | Done, see below: 200,000 clocks ahead in 12 microseconds |
 | 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | In parts, see [the plan](#plan-the-gpu) |
 | 4.4a | Record which gates change together, and cut the groups where it costs least | Done, see [below](#measured-cutting-where-it-costs-least) |
-| 4.4b | Write the design as CUDA, for `run` | Same as GHDL on every clock. Speed measured |
-| 4.4c | Formulas on the GPU: every thread finds its own start | The predictions are no longer the slowest part |
+| 4.4b | Write the design as CUDA, for `run` | Done, see [below](#measured-the-gpu): same as GHDL on every clock |
+| 4.4c | Formulas on the GPU: every thread finds its own start | Maybe not needed: predicting takes only 3% of the time now |
 | 4.4d | The window: run ahead, show at the speed of the board | Real speed. A button press shows within 2 pictures |
 | 4.5 | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | Faster than either one alone, or we keep the fastest one |
 
@@ -174,9 +174,8 @@ states were compared with the CPU, and all were right.
 | 400 | 53 million | 85 million | 77 ms | 131 ms |
 | 100 | 52 million | 82 million | 20 ms | 33 ms |
 
-- Short pieces need many predictions. One takes about 12 microseconds on the CPU, so
-  16,384 of them take 0.2 seconds on one core. That is why the formulas must run on
-  the GPU too.
+- Short pieces need many predictions. We expected 12 microseconds for each, as for
+  200,000 clocks ahead. Later we measured 0.4: a jump of only 800 clocks is quick.
 
 ### Plan: running at the speed of the board
 
@@ -261,6 +260,27 @@ recording takes about 0.2 seconds at every start. A longer one was not better.
 On the GPU, in the experiment: 72 million with equal groups, 81 million with a
 recording of the first clocks, 86 million with a recording of the game being played.
 
+### Measured: the GPU
+
+Butterfly-Escape while playing, RTX 4060 Laptop, with `tishtrya run`. This is the complete
+program, with predictions, warm-up and wrong pieces thrown away:
+
+| | Clocks per second | Against the board (50 MHz) |
+| --- | ---: | ---: |
+| CPU, 18 threads, 400 million clocks | 19 million | 0.4 times |
+| GPU, 1 billion clocks | 55 million | 1.1 times |
+
+| Clocks per piece (200 million clocks) | 400 | 800 | 1,600 | 3,200 |
+| --- | ---: | ---: | ---: | ---: |
+| Clocks per second | 50 million | 48 million | 43 million | 23 million |
+
+- The outputs of 3 million clocks and 46 pictures are the same as on the CPU. The six small
+  designs are the same as in GHDL, and all kinds of cells the same as the Yosys models.
+- Of the 18 seconds for 1 billion clocks, 0.6 are predictions.
+- A wrong prediction, about every 19 million clocks, throws away the rest of its batch.
+  Together that is 17% of all pieces. The warm-up takes about 7%.
+- Building the CUDA code takes 21 seconds, once.
+
 ### Measured: formulas
 
 | One prediction | Running every clock | With formulas |
@@ -275,8 +295,8 @@ recording of the first clocks, 86 million with a recording of the game being pla
 - On the CPU, Butterfly-Escape now runs at 12.5 million clocks per second with pieces.
 - Registers that multiply, like the one in `mac`, have no formula.
 
-Not known yet: how fast one GPU thread runs a design this large, and how well other
-designs can be predicted. A processor that computes all the time has few quiet clocks.
+Not known yet: how well other designs can be predicted. A processor that computes all
+the time has few quiet clocks.
 
 After Phase 4 comes a **test of shooting** in Butterfly-Escape: hits, explosions and
 special balls, compared with GHDL. A shot at an empty field is already equal, in all

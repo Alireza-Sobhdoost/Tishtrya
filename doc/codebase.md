@@ -5,8 +5,8 @@ date: when a code file is added, removed or changes its job, change this too.
 
 So far there is the benchmark (Phase 0), the netlist loader with its report
 (Phase 1), the CPU engine (Phase 2), the board with its window and agent
-interface (Phase 3), and many pieces of time at once on the CPU (Phase 4). The GPU
-engine does not exist yet.
+interface (Phase 3), and many pieces of time at once on the CPU and, for the `run`
+command, on the GPU (Phase 4).
 
 ```
 Tishtrya/
@@ -25,6 +25,11 @@ Tishtrya/
 │   ├── predict.zig       predicts the state many clocks ahead
 │   ├── formulas.zig      jumps over clocks, so that predicting is quick
 │   ├── pieces.zig        runs many pieces of time at once
+│   ├── cuda.zig          turns a design into CUDA code
+│   ├── gpu.zig           runs many pieces of time at once on the GPU
+│   ├── gpu/
+│   │   ├── operations.cu what every kind of cell calculates, on the GPU
+│   │   └── pieces.cu     the program of every GPU thread
 │   ├── operations.zig    what every kind of cell calculates, for that code
 │   ├── board.zig         connects a board to a design
 │   ├── pinfile.zig       reads .qsf, .xdc, .lpf and .pcf files
@@ -116,6 +121,10 @@ Tishtrya/
 | `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. |
 | `src/formulas.zig` | Zig | Finds a formula for each register that `predict.zig` runs: counters, periods, random generators. Then a prediction jumps instead of running every clock |
 | `src/pieces.zig` | Zig | Runs many pieces of time at once on all processor cores, from predicted starts, and keeps only what is right. Used by `run`, `serve` and the window |
+| `src/cuda.zig` | Zig | Writes the design as CUDA code, with the steps, order and groups of `compile.zig`, and gives every value its place in GPU memory |
+| `src/gpu.zig` | Zig | Loads the CUDA driver, builds that code with nvcc, and runs batches of pieces from predicted starts. Used by `run --mode gpu` |
+| `src/gpu/operations.cu` | CUDA | The same operations as `operations.zig`, and reading and writing values |
+| `src/gpu/pieces.cu` | CUDA | The kernels: run a piece and record it, compare each start with the end before it, fetch the state of one piece |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
 | `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, Lattice and iCE40 tools |
@@ -427,6 +436,34 @@ watches it run, finds formulas, and then jumps.
   signal on every clock.
 - The window uses pieces only for a design that is slower than its board.
 
+### How `cuda.zig` and `gpu.zig` work
+
+```
+ cuda.zig                                nvcc            gpu.zig
+ ────────                                ────            ───────
+ gpu/operations.cu ─┐
+ the design ────────┼─► design.cu ─────► design.cubin ─► GPU
+ gpu/pieces.cu ─────┘                    (kept for the
+                                          next run)
+
+ one batch:
+   CPU   predict the starts of up to 16,384 pieces of 800 clocks
+   GPU   one thread per piece: 64 warm-up clocks, keep the start, run, record
+   GPU   does every piece begin exactly where the one before ended?
+   CPU   take all pieces up to the first wrong one, and go on from there
+```
+
+- **The state of a design** is about 5 KB for each piece of Butterfly-Escape. A value of
+  8 bits takes one byte, and values that are used together lie together.
+- **32 pieces run side by side** on the GPU. The same value of all 32 is stored together,
+  so one memory access gets all of them.
+- **Groups** have up to 400 steps, on the CPU 100: the GPU has more registers.
+- **What a piece records**: the outputs, only for `--trace`, and what the screen gets, only
+  with a screen. A batch is smaller if the recording would take more than 512 MB.
+- **The driver is loaded at run time**, so Tishtrya builds and runs without a GPU.
+- The first 4,096 clocks, and what is left at the end, run on the CPU.
+- `serve` and the window cannot use the GPU yet.
+
 ### `tests/run.sh`
 
 For every design in `bench/designs`:
@@ -439,6 +476,7 @@ For every design in `bench/designs`:
                 └──► tishtrya run ─────► equal to GHDL on every clock?
                      then 32 predictions, all right?
                      then many pieces at once, still equal?
+                     then on the GPU, if there is one, still equal?
 
  formulas.vhd ──► one formula of every kind found? every prediction right?
                      (`vga` once more on the DE0-CV,
