@@ -142,7 +142,7 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | --- | --- | --- |
 | 4.1 | [Predict the state](codebase.md#how-predictzig-works) some clocks ahead, for every design | Done, see below |
 | 4.2 | Pieces at once on all CPU cores, in `run`, `serve` and the window | Done, see below: same outputs and pictures as one after the other, also with button presses |
-| 4.3 | Formulas for counters and random generators, which jump over any number of clocks | Predicting costs almost no time |
+| 4.3 | Formulas for counters and random generators, which jump over any number of clocks | Done, see below: 200,000 clocks ahead in 12 microseconds |
 | 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | Same as GHDL on every clock. Speed measured |
 | 4.5 | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | Faster than either one alone, or we keep the fastest one |
 
@@ -159,7 +159,7 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 - Most wrong ones happened while the copy was still learning a new counter.
 - A small copy is only useful if it is much smaller than the design. For `mac` it is
   the whole design, so pieces cannot make that one faster.
-- The small copy must run every clock, so nothing gets faster than it. It is enough
+- Without formulas, the small copy must run every clock, so nothing gets faster than it. It is enough
   for the CPU, but not for the GPU. That is why the formulas come before the GPU.
 
 ### Measured: pieces at once on the CPU
@@ -184,6 +184,20 @@ Intel i9-13900H, 20 threads. Butterfly-Escape with its screen, 60 million clocks
 - The outputs were compared on all 9 million clocks of a game with four button presses,
   and on a million clocks of each design in `bench/designs`: all equal. `memory`, where
   nearly every prediction is wrong, is also right, but gains nothing.
+
+### Measured: formulas
+
+| One prediction | Running every clock | With formulas |
+| --- | ---: | ---: |
+| Butterfly-Escape, 200,000 clocks ahead | about 9 milliseconds | 12 microseconds |
+| `tests/formulas.vhd`, 1 million clocks ahead | 45 milliseconds | 29 microseconds |
+
+- All nine predicted registers of Butterfly-Escape have a formula. The number of right
+  predictions is the same as when running every clock.
+- Learning takes 65,536 clocks for most registers, and 840,000 for the line on the screen.
+  Until then the small copy runs every clock.
+- On the CPU, Butterfly-Escape now runs at 12.5 million clocks per second with pieces.
+- Registers that multiply, like the one in `mac`, have no formula.
 
 Not known yet: how fast one GPU thread runs a design this large, and how well other
 designs can be predicted. A processor that computes all the time has few quiet clocks.

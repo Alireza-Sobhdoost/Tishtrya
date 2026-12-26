@@ -8,6 +8,7 @@
 #   5. does that once more on a board, if the design has a pins file, and
 #      compares a picture of its screen with tests/expected/.  Then a recording
 #      is played twice.
+# It also tests the formulas of tests/formulas.vhd.
 # Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
@@ -144,6 +145,39 @@ check_cells() {
     for mode in "${modes[@]}"; do wait "$mode"; done
 }
 
+# Jumps with formulas must end exactly where running every clock ends.  Its design
+# has one register for every kind of formula.
+check_formulas() {
+    mkdir "$work/formulas" && cd "$work/formulas"
+    "$root/scripts/netlist.sh" dut dut.json "$root/tests/formulas.vhd"
+    local inputs="--set rst=0 --set rst=1@0-3 --set fast=0 --set fast=1@7000000-7400000 --mode compiled" ahead
+    # shellcheck disable=SC2086
+    "$root/zig-out/bin/tishtrya" run dut.json 8000000 $inputs --threads 1 --trace /dev/stdout | sha256sum > one.sum &
+    # shellcheck disable=SC2086
+    "$root/zig-out/bin/tishtrya" run dut.json 8000000 $inputs --threads 4 --piece 7000 --trace /dev/stdout | sha256sum > many.sum &
+    for ahead in 997 9999 70000; do
+        # shellcheck disable=SC2086
+        "$root/zig-out/bin/tishtrya" run dut.json 9000000 $inputs --predict $ahead 2> "$ahead.txt" &
+    done
+    wait
+    cmp one.sum many.sum
+    for ahead in 997 9999 70000; do
+        cat "$ahead.txt"
+        grep -q '^[1-9][0-9]* jumps with formulas' "$ahead.txt"
+        grep -q 'random: xor of bits, every 1 clocks' "$ahead.txt"
+        grep -q 'line: repeats after 50000 clocks' "$ahead.txt"
+        grep -q 'slow: changes by 1 in 2 clocks' "$ahead.txt"
+        grep -q 'dice: xor of bits, every 2 clocks' "$ahead.txt"
+        grep -q 'timer: changes by 1 in 1 clocks' "$ahead.txt"
+        grep -q 'down: changes by -1 in 1 clocks' "$ahead.txt"
+        grep -q 'ball: changes at most 1 times in 50000 clocks' "$ahead.txt"
+        grep -q 'ticks: waits for another one' "$ahead.txt"
+        # Three registers become runners after three mistakes.  Nothing else may be
+        # wrong, not even once.
+        [ "$(grep -c 'wrong 3 times: .*, now predicted$' "$ahead.txt")" -eq "$(grep -c 'wrong' "$ahead.txt")" ]
+    done
+}
+
 designs=() pids=() failed=0
 for f in bench/designs/*.vhd; do
     d=$(basename "$f" .vhd)
@@ -151,6 +185,8 @@ for f in bench/designs/*.vhd; do
     ( set -e; check "$d" ) > "$work/$d.log" 2>&1 &
     pids+=($!)
 done
+( set -e; check_formulas ) > "$work/formulas.log" 2>&1 &
+formulas=$!
 cell_pids=()
 for seed in 1 2 3; do
     ( set -e; check_cells $seed ) > "$work/cells$seed.log" 2>&1 &
@@ -165,6 +201,14 @@ for i in "${!designs[@]}"; do
         failed=1
     fi
 done
+
+if wait $formulas; then
+    echo "formulas: jumps end where running every clock ends"
+else
+    echo "formulas: FAILED"
+    sed 's/^/    /' "$work/formulas.log" | tail -20
+    failed=1
+fi
 
 for seed in 1 2 3; do
     if wait "${cell_pids[$((seed - 1))]}"; then

@@ -213,6 +213,14 @@ pub const Engine = struct {
         e.any_active = true;
     }
 
+    /// Call it after changing registers directly, between two clocks.  Calculates
+    /// the logic, and no clock seems to have moved.
+    pub fn realign(e: *Engine) void {
+        e.wakeAll();
+        e.calculate();
+        for (e.clocks) |*c| e.values[c.previous] = e.read1(&c.from);
+    }
+
     /// A second engine for the same design, with the same state.  They share only
     /// what never changes, so each can run on its own thread.
     pub fn clone(e: *const Engine, arena: Allocator) !Engine {
@@ -301,7 +309,7 @@ pub const Engine = struct {
 
     // Reading values
 
-    fn read1(e: *const Engine, o: *const Operand) u64 {
+    pub fn read1(e: *const Engine, o: *const Operand) u64 {
         if (o.width == 0) return 0;
         var v = o.constant[0];
         for (o.pieces) |p| v |= ((e.values[p.word] >> p.shift) & p.mask) << p.to_shift;
@@ -362,7 +370,7 @@ pub const Engine = struct {
     }
 
     /// Calculates one step.  Returns whether its result changed.
-    fn run(e: *Engine, s: *const Step) bool {
+    pub fn run(e: *Engine, s: *const Step) bool {
         if (s.memory != no_memory) {
             const m = &e.memories[s.memory];
             const address = e.read1(&s.a) -% m.offset;

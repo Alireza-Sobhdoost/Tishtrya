@@ -413,7 +413,7 @@ pub const Pieces = struct {
         const goal = s.clock - predict.warm_up;
         while (p.predictor.clock < goal) {
             if (p.cancel.load(.monotonic)) return false;
-            try p.predictor.advance(@min(1000, goal - p.predictor.clock));
+            try p.predictor.advance(goal);
         }
         p.predictor.write(p.base.engine.values, &s.run);
         return true;

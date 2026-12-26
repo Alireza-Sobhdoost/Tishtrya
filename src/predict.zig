@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const engine = @import("engine.zig");
 const compile = @import("compile.zig");
 const nl = @import("netlist.zig");
+const Formulas = @import("formulas.zig").Formulas;
 const Engine = engine.Engine;
 const Run = @import("run.zig").Run;
 
@@ -42,6 +43,12 @@ pub const Predictor = struct {
     copy: ?Run = null,
     clock: u64 = 0,
     levels: []u64,
+    /// To jump instead of running the small copy, or null if that cannot work.
+    formulas: ?*Formulas = null,
+    /// Set until the inputs have reached the small copy.
+    fresh: bool = true,
+    /// The small copy did not jump back or forth since the last clock.
+    continues: bool = false,
 
     /// Lives in `arena`.  `r` must have its `plain` engine.
     pub fn init(io: std.Io, arena: Allocator, r: *const Run, options: ?compile.Options, problem: *nl.Problem) !Predictor {
@@ -66,6 +73,7 @@ pub const Predictor = struct {
     }
 
     pub fn deinit(p: *Predictor) void {
+        if (p.formulas) |f| f.deinit();
         p.arena.deinit();
     }
 
@@ -83,11 +91,15 @@ pub const Predictor = struct {
     /// changes.
     pub fn build(p: *Predictor, r: *const Run) !void {
         if (p.copy != null) return;
+        if (p.formulas) |f| f.deinit();
+        p.formulas = null;
         _ = p.arena.reset(.free_all);
         const arena = p.arena.allocator();
         var copy = r.*;
         copy.engine = try only(arena, p.plain, p.runners);
         copy.levels = p.levels;
+        // With random inputs, nothing can be known in advance.
+        if (r.random.len == 0) p.formulas = try .init(std.heap.smp_allocator, &copy.engine);
         if (p.options) |*o| try compile.apply(p.io, arena, &copy.engine, o, p.problem);
         p.copy = copy;
     }
@@ -95,18 +107,65 @@ pub const Predictor = struct {
     /// Starts from the state of `r`, which has run all clocks before `clock`.
     pub fn start(p: *Predictor, r: *const Run, clock: u64) void {
         const copy = &p.copy.?;
+        p.continues = p.arrive(r, clock);
+        p.fresh = true;
         copy.engine.restore(r.engine.values);
         @memcpy(p.levels, r.levels);
         copy.random_value = r.random_value;
         p.clock = clock;
     }
 
-    pub fn advance(p: *Predictor, clocks: u64) !void {
+    /// Goes on to `goal`.  Can stop earlier, so that the caller can do something
+    /// else; then call it again.
+    pub fn advance(p: *Predictor, goal: u64) !void {
         const copy = &p.copy.?;
-        for (0..clocks) |_| {
-            _ = try copy.clock(p.clock, null, null);
-            p.clock += 1;
+        const f = p.formulas orelse {
+            for (0..@min(1000, goal - p.clock)) |_| try p.stepOne();
+            return;
+        };
+        for (0..1000) |_| {
+            if (p.clock == goal) return;
+            // Inputs that change on a clock known in advance
+            const change = p.nextChange();
+            if (p.fresh or !f.canJump() or change == p.clock) {
+                try p.stepOne();
+                if (p.fresh or change +| 1 == p.clock) {
+                    f.begin(&copy.engine, p.clock, p.continues);
+                    p.fresh = false;
+                }
+                try f.look(&copy.engine, p.clock);
+                p.continues = true;
+                continue;
+            }
+            p.clock += f.jump(&copy.engine, p.clock, @min(goal, change));
         }
+    }
+
+    fn stepOne(p: *Predictor) !void {
+        _ = try p.copy.?.clock(p.clock, null, null);
+        p.clock += 1;
+    }
+
+    fn nextChange(p: *const Predictor) u64 {
+        var next: u64 = std.math.maxInt(u64);
+        for (p.copy.?.changes) |*c| for ([2]u64{ c.first, c.last +| 1 }) |at| {
+            if (at >= p.clock) next = @min(next, at);
+        };
+        return next;
+    }
+
+    /// If the small copy is just before `clock`, runs it up to there.  Returns
+    /// whether it is then in the state of `r`, so that learning can go on.
+    fn arrive(p: *Predictor, r: *const Run, clock: u64) bool {
+        const f = p.formulas orelse return false;
+        if (p.fresh or p.clock > clock or clock - p.clock > 2 * warm_up) return false;
+        const copy = &p.copy.?;
+        while (p.clock < clock) {
+            p.stepOne() catch return false;
+            f.look(&copy.engine, p.clock) catch return false;
+        }
+        for (copy.engine.registers) |*x| if (!sameWords(copy.engine.values, r.engine.values, x.q, x.d.width)) return false;
+        return true;
     }
 
     /// Puts the predicted state in `to`.  `base` is the state at `start`.  The
@@ -133,6 +192,7 @@ pub const Predictor = struct {
             equal = false;
             misses.* += 1;
             recent.* += 1;
+            if (p.formulas) |f| f.wasWrong(r.q);
             if (recent.* >= patience) p.addRunner(i);
         }
         return equal and sameMemories(p.plain, real, predicted);
@@ -142,6 +202,7 @@ pub const Predictor = struct {
     /// small copy would not stay small.
     pub fn forgive(p: *Predictor) void {
         for (p.recent) |*n| n.* /= 2;
+        if (p.formulas) |f| f.forgive();
     }
 };
 
@@ -255,7 +316,7 @@ test "a wrong prediction is noticed, and the register becomes a runner" {
     for (0..6) |i| {
         try p.build(&r);
         p.start(&r, clock);
-        try p.advance(5);
+        while (p.clock < clock + 5) try p.advance(clock + 5);
         p.write(r.engine.values, &piece);
         for (0..5) |_| {
             _ = try r.clock(clock, null, null);
@@ -311,7 +372,7 @@ test "a counter on a clock made by a register" {
     for (0..8) |_| {
         try p.build(&r);
         p.start(&r, clock);
-        try p.advance(5);
+        while (p.clock < clock + 5) try p.advance(clock + 5);
         p.write(r.engine.values, &piece);
         for (0..5) |_| {
             _ = try r.clock(clock, null, null);

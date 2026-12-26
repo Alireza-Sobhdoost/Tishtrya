@@ -22,6 +22,7 @@ Tishtrya/
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
 │   ├── predict.zig       predicts the state many clocks ahead
+│   ├── formulas.zig      jumps over clocks, so that predicting is quick
 │   ├── pieces.zig        runs many pieces of time at once
 │   ├── operations.zig    what every kind of cell calculates, for that code
 │   ├── board.zig         connects a board to a design
@@ -52,6 +53,7 @@ Tishtrya/
 │   ├── cells_tb.sh       writes its test bench
 │   ├── compare.awk       compares two traces
 │   ├── play.jsonl        a recording for the serve command
+│   ├── formulas.vhd      a design with a register for every kind of formula
 │   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
 │   └── expected/         the report expected for each design
 ├── doc/
@@ -110,6 +112,7 @@ Tishtrya/
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
 | `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. |
+| `src/formulas.zig` | Zig | Finds a formula for each register that `predict.zig` runs: counters, periods, random generators. Then a prediction jumps instead of running every clock |
 | `src/pieces.zig` | Zig | Runs many pieces of time at once on all processor cores, from predicted starts, and keeps only what is right. Used by `run`, `serve` and the window |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
@@ -334,6 +337,43 @@ both set and reset, and divisions wider than 64 bits are refused.
 - A wrong choice changes the speed, never the result, because every prediction is
   checked.
 
+### How `formulas.zig` works
+
+The small copy would have to run every clock, which is too slow for a GPU. So this file
+watches it run, finds formulas, and then jumps.
+
+| Kind | Example | After n clocks |
+| --- | --- | --- |
+| Periodic | Position on the screen, clock divided by two | Look it up in one recorded period |
+| Counter | A timer that waits for 833,333 clocks | `x + n * d` |
+| Shuffle | A random generator (LFSR) | Every bit is an xor of bits, so one clock is a matrix. Its powers for 1, 2, 4, 8, ... clocks are kept, so any n needs only a few of them |
+| Rare | A ball that moves once per picture | Jump to the clock where it may change, run 16 clocks, jump again |
+| Still | Waits for a counter | No change until that counter gets there |
+
+```
+ registers that depend on each other ──► one group
+ groups, those that need nothing first
+     │  watch every clock
+     ▼
+ back in the same state?  ──yes──► periodic
+     │ no, after 65,536 changes or 4 million clocks
+     ▼
+ few changes, always at the same time of the period?  ──► rare
+ always the same difference?                          ──► counter
+ one matrix explains the last 160 states?             ──► shuffle
+ none of these ──► no formula: the small copy runs every clock, as before
+```
+
+- **A counter must stop in time.** `timer >= 833333` does something new at 833,333. The
+  logic is searched for all numbers that a counter is compared with. A jump ends just
+  before them; then a few clocks run one by one.
+- **Synthesis splits counters.** Yosys can put the bits of one counter in several
+  registers, in any order. The adder shows the right order.
+- **When fixed values change**, for example after a button press, only the groups that
+  read them are learned again.
+- **Random inputs** (`--random`) switch formulas off.
+- A formula is never proved. It need not be, because every prediction is checked.
+
 ### How `pieces.zig` works
 
 ```
@@ -375,6 +415,8 @@ For every design in `bench/designs`:
                 └──► tishtrya run ─────► equal to GHDL on every clock?
                      then 32 predictions, all right?
                      then many pieces at once, still equal?
+
+ formulas.vhd ──► one formula of every kind found? every prediction right?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 

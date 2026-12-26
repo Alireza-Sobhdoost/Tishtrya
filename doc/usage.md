@@ -303,9 +303,16 @@ tishtrya run game.json 40000000 --board boards/de0-cv.zon --mode compiled --pred
 ```
 
 ```
-196 of 200 predictions right, 200000 clocks ahead. 9 of 174 registers predicted, ...
+195 of 200 predictions right, 200000 clocks ahead. 9 of 174 registers predicted, ...
+  random_32bit: xor of bits, every 1 clocks
+  u_vga_controller.currentvpos: repeats after 840000 clocks
+  u_ball_shift.spawn_counter: changes by 1 in 1 clocks
+  ...
   wrong 3 times: u_ball_shift.spawn_counter, now predicted
 ```
+
+The middle part shows the [formulas](codebase.md#how-formulaszig-works) that were found.
+"No formula" means that predicting this design takes longer.
 
 The run itself gives the same results as always.
 

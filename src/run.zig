@@ -323,6 +323,8 @@ const Guesses = struct {
     total: u64 = 0,
     clocks: u64 = 0,
     nanoseconds: i96 = 0,
+    /// The last prediction alone.  The first ones include learning.
+    last: i96 = 0,
 
     fn init(io: std.Io, arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, r: *const Run, problem: *nl.Problem) !Guesses {
         var names: std.ArrayList([]const u8) = .empty;
@@ -345,8 +347,10 @@ const Guesses = struct {
         g.p.start(r, clock);
         const start = std.Io.Clock.awake.now(g.io);
         g.made = true;
-        g.p.advance(clocks - predict.warm_up) catch return;
-        g.nanoseconds += start.untilNow(g.io, .awake).toNanoseconds();
+        const goal = clock + clocks - predict.warm_up;
+        while (g.p.clock < goal) g.p.advance(goal) catch return;
+        g.last = start.untilNow(g.io, .awake).toNanoseconds();
+        g.nanoseconds += g.last;
         g.clocks += clocks - predict.warm_up;
         g.p.write(r.engine.values, &g.piece);
         // A state that can never happen may not settle.  That is a wrong guess too.
@@ -368,6 +372,8 @@ const Guesses = struct {
             g.right,                                                                                   g.total, ahead, g.p.count(), g.names.len,
             @as(f64, @floatFromInt(g.clocks)) * 1e3 / @max(1, @as(f64, @floatFromInt(g.nanoseconds))),
         });
+        std.debug.print("the last prediction took {d:.1} microseconds\n", .{@as(f64, @floatFromInt(g.last)) / 1e3});
+        if (g.p.formulas) |f| f.report(g.names, g.p.runners);
         for (g.names, g.p.misses, g.p.runners) |name, misses, runs| if (misses != 0)
             std.debug.print("  wrong {d} times: {s}{s}\n", .{ misses, name, if (runs) ", now predicted" else "" });
     }
