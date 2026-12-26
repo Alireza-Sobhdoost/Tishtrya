@@ -90,6 +90,8 @@ pub const Clock = struct {
     pub const Users = struct { registers: []u32 = &.{}, writes: []u32 = &.{} };
 };
 
+pub const Frozen = struct { q: u32, width: u32 };
+
 pub const Pin = struct { name: []const u8, value: Operand, word: u32, slot: u32, feeds_logic: bool };
 
 pub fn wordsFor(width: usize) u32 {
@@ -113,6 +115,8 @@ pub const Engine = struct {
     writes: []const WritePort,
     clocks: []const Clock,
     async_registers: []const u32,
+    /// Registers that never change, see predict.zig.
+    frozen: []const Frozen = &.{},
     /// Steps that use each slot (a slot is the output of one cell or port).
     users: []const []const u32,
     slot_of_step: []const u32,
@@ -200,9 +204,29 @@ pub const Engine = struct {
     }
     pub fn restore(e: *Engine, from: []const u64) void {
         @memcpy(e.values, from);
+        e.wakeAll();
+    }
+    /// Calculates everything again.  Needed after `values` was changed directly.
+    pub fn wakeAll(e: *Engine) void {
         // An input may have been set but not settled when it was saved.
         @memset(e.active, ~@as(u64, 0));
         e.any_active = true;
+    }
+
+    /// A second engine for the same design, with the same state.  They share only
+    /// what never changes, so each can run on its own thread.
+    pub fn clone(e: *const Engine, arena: Allocator) !Engine {
+        var c = e.*;
+        c.values = try arena.dupe(u64, e.values);
+        c.active = try arena.dupe(u64, e.active);
+        c.pending = try arena.dupe(u64, e.pending);
+        c.due_registers = try arena.dupe(u32, e.due_registers);
+        c.due_writes = try arena.dupe(u32, e.due_writes);
+        for (&c.scratch) |*s| s.* = try arena.dupe(u64, s.*);
+        if (e.mode == .compiled) c.lazy_steps = &c.pending[(@intFromPtr(e.lazy_steps) - @intFromPtr(e.pending.ptr)) / @sizeOf(u64)];
+        c.steps_done = 0;
+        c.wakeAll();
+        return c;
     }
 
     /// A way to read any net, also inside the design.

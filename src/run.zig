@@ -8,6 +8,7 @@ const compile = @import("compile.zig");
 const board = @import("board.zig");
 const screen = @import("screen.zig");
 const png = @import("png.zig");
+const predict = @import("predict.zig");
 const Mode = @import("engine.zig").Mode;
 
 pub const usage =
@@ -39,6 +40,8 @@ pub const usage =
     \\  --group N                steps per group in compiled mode
     \\  --rewind N               test save and restore: go back every N clocks and
     \\                           run them again
+    \\  --predict N              predict the state N clocks ahead, again and again, and
+    \\                           show how often that was right
     \\
 ;
 
@@ -60,6 +63,7 @@ pub const Options = struct {
     skip: u64 = 0,
     mode: Mode = .changed,
     rewind: u64 = 0,
+    predict: u64 = 0,
     group: ?u32 = null,
 };
 
@@ -74,7 +78,7 @@ pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]con
     var i: usize = 0;
     while (i + 1 < args.len) : (i += 2) {
         const value = args[i + 1];
-        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--group" };
+        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--predict", @"--group" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return null) {
             .@"--board" => o.board = value,
             .@"--pins" => o.pins = value,
@@ -89,15 +93,20 @@ pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]con
             .@"--skip" => o.skip = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--mode" => o.mode = std.meta.stringToEnum(Mode, value) orelse return null,
             .@"--group" => o.group = @max(1, std.fmt.parseInt(u32, value, 10) catch return null),
+            .@"--predict" => o.predict = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--rewind" => o.rewind = std.fmt.parseInt(u64, value, 10) catch return null,
         }
     }
+    if (o.predict != 0 and (o.predict <= predict.warm_up or o.rewind != 0)) return null;
     if (o.board == null and (o.pins != null or o.presses.items.len != 0 or o.picture != null or o.pictures != null)) return null;
     return if (i == args.len) o else null;
 }
 
 pub const Run = struct {
     engine: Engine,
+    /// The engine as it was before it was compiled, and how it was.
+    plain: ?Engine = null,
+    compiled: ?compile.Options = null,
     board: ?board.Board,
     clocks: []const u32,
     changes: []const Change,
@@ -110,6 +119,15 @@ pub const Run = struct {
     buffer: []u64,
     skip: u64,
     random_value: u32 = 1,
+
+    /// A second run of the same design, for another thread.
+    pub fn clone(r: *const Run, arena: std.mem.Allocator) !Run {
+        var c = r.*;
+        c.engine = try r.engine.clone(arena);
+        c.levels = try arena.dupe(u64, r.levels);
+        c.buffer = try arena.dupe(u64, r.buffer);
+        return c;
+    }
 
     /// Runs one clock.  Writes its line to `out` and shows it to `monitor`, unless
     /// they are null.  Returns true if the monitor has a new picture.
@@ -147,6 +165,7 @@ pub const Run = struct {
 /// Makes a design ready to run, with its board and its machine code.
 pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
     var r = try prepare(io, arena, n, a, o, problem);
+    r.plain = r.engine;
     if (o.mode == .compiled) {
         const home = environ.get("HOME") orelse ".";
         var options: compile.Options = .{ .cache = if (environ.get("XDG_CACHE_HOME")) |d|
@@ -156,6 +175,7 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         if (environ.get("ZIG")) |zig| options.zig = zig;
         if (o.group) |g| options.group = g;
         try compile.apply(io, arena, &r.engine, &options, problem);
+        r.compiled = options;
     }
     return r;
 }
@@ -181,10 +201,15 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     if (o.pictures) |path| std.Io.Dir.cwd().createDirPath(io, path) catch |e|
         return fail(arena, problem, "cannot make the folder {s}: {s}", .{ path, @errorName(e) });
 
+    var guesses: ?Guesses = if (o.predict != 0) try .init(io, arena, n, a, &r, problem) else null;
+
     const start = std.Io.Clock.awake.now(io);
     var number: u64 = 0;
     while (number < o.clocks) {
-        const last = if (o.rewind == 0) o.clocks else @min(o.clocks, number + o.rewind);
+        const last = @min(o.clocks, if (guesses) |*g|
+            number + if (g.watch != null) predict.Watch.clocks else o.predict
+        else if (o.rewind != 0) number + o.rewind else o.clocks);
+        if (guesses) |*g| try g.before(&r, number, last - number);
         if (o.rewind != 0) {
             // Run ahead without writing, then go back and do it for real.
             r.engine.save(saved);
@@ -201,7 +226,9 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
                 const path = try std.fmt.allocPrint(arena, "{s}/{d:0>4}.png", .{ folder, monitor.?.pictures });
                 try savePicture(io, arena, path, &monitor.?, problem);
             };
+            if (guesses) |*g| if (g.watch) |*w| w.look(&r.engine);
         }
+        if (guesses) |*g| try g.after(&r);
     }
     if (out) |w| try w.flush();
     const seconds = @as(f64, @floatFromInt(start.untilNow(io, .awake).toNanoseconds())) / 1e9;
@@ -211,6 +238,7 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         clocks / seconds,   @as(f64, @floatFromInt(r.engine.steps_done)) / @max(1, clocks),
         r.engine.steps.len,
     });
+    if (guesses) |*g| g.report(o.predict);
     const m = if (monitor) |*m| m else return;
     if (m.pictures == 0) {
         if (o.picture != null) return fail(arena, problem, "no complete picture yet. The first one ends after about {d} clocks", .{
@@ -227,6 +255,71 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     if (!m.isStandard()) std.debug.print("warning: {d} lines per picture instead of 525. Only 640 x 480 works for now\n", .{m.lines});
     if (m.isMoved()) std.debug.print("note: the picture starts at column {d}, line {d} after the syncs; {d} and {d} are standard\n", .{ m.x0, m.y0, screen.standard_x, m.expected_y });
 }
+
+/// Predicts, lets the real design run, and compares.
+const Guesses = struct {
+    io: std.Io,
+    p: predict.Predictor,
+    piece: Run,
+    names: []const []const u8,
+    /// Until it is known which registers to predict.
+    watch: ?predict.Watch,
+    made: bool = false,
+    right: u64 = 0,
+    total: u64 = 0,
+    clocks: u64 = 0,
+    nanoseconds: i96 = 0,
+
+    fn init(io: std.Io, arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, r: *const Run, problem: *nl.Problem) !Guesses {
+        // The engine has its registers in the order of the nodes.
+        var names: std.ArrayList([]const u8) = .empty;
+        var feedback: std.ArrayList(bool) = .empty;
+        for (a.nodes) |node| if (node.role == .register) {
+            try names.append(arena, n.nameOf(n.cells[node.cell].pin("Q")[0]));
+            try feedback.append(arena, node.part == .feedback);
+        };
+        return .{
+            .io = io,
+            .p = try .init(io, arena, r, r.compiled, problem),
+            .piece = try r.clone(arena),
+            .names = names.items,
+            .watch = try .init(arena, r, feedback.items),
+        };
+    }
+
+    fn before(g: *Guesses, r: *const Run, clock: u64, clocks: u64) !void {
+        g.made = false;
+        if (g.watch != null or clocks <= predict.warm_up) return;
+        try g.p.start(r, clock);
+        const start = std.Io.Clock.awake.now(g.io);
+        g.made = true;
+        g.p.advance(clocks - predict.warm_up) catch return;
+        g.nanoseconds += start.untilNow(g.io, .awake).toNanoseconds();
+        g.clocks += clocks - predict.warm_up;
+        g.p.write(r.engine.values, &g.piece);
+        // A state that can never happen may not settle.  That is a wrong guess too.
+        for (g.p.clock..clock + clocks) |i| _ = g.piece.clock(i, null, null) catch return;
+    }
+
+    fn after(g: *Guesses, r: *const Run) !void {
+        if (g.watch) |*w| {
+            w.finish(&g.p);
+            g.watch = null;
+        }
+        if (!g.made) return;
+        g.total += 1;
+        g.right += @intFromBool(g.p.check(r.engine.values, g.piece.engine.values));
+    }
+
+    fn report(g: *const Guesses, ahead: u64) void {
+        std.debug.print("{d} of {d} predictions right, {d} clocks ahead. {d} of {d} registers predicted, {d:.1} million clocks per second\n", .{
+            g.right,                                                                                   g.total, ahead, g.p.count(), g.names.len,
+            @as(f64, @floatFromInt(g.clocks)) * 1e3 / @max(1, @as(f64, @floatFromInt(g.nanoseconds))),
+        });
+        for (g.names, g.p.misses, g.p.runners) |name, misses, runs| if (misses != 0)
+            std.debug.print("  wrong {d} times: {s}{s}\n", .{ misses, name, if (runs) ", now predicted" else "" });
+    }
+};
 
 pub fn savePicture(io: std.Io, arena: std.mem.Allocator, path: []const u8, m: *const screen.Monitor, problem: *nl.Problem) !void {
     const gpa = std.heap.smp_allocator;

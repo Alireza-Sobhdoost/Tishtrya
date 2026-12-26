@@ -136,14 +136,31 @@ taken from a normal run, so this is the best case:
 
 All 500 pieces ended in the right state. The real board runs at 50 million.
 
-### Steps (*proposed*)
+### Steps
 
 | Step | What | Done when |
 | --- | --- | --- |
-| 4.1 | Predict the state some clocks ahead, for every design, by finding its counters and similar registers | Predictions are right except where the game does something, and every wrong one is noticed |
+| 4.1 | [Predict the state](codebase.md#how-predictzig-works) some clocks ahead, for every design | Done, see below |
 | 4.2 | Pieces at once on all CPU cores, in `run`, `serve` and the window | Same outputs and pictures as one after the other, also with button presses |
-| 4.3 | The same steps as a CUDA kernel, one piece per GPU thread | Same as GHDL on every clock. Speed measured |
-| 4.4 | Divide the pieces between CPU and GPU by measured speed | Faster than either one alone, or we keep the fastest one |
+| 4.3 | Formulas for counters and random generators, which jump over any number of clocks | Predicting costs almost no time |
+| 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | Same as GHDL on every clock. Speed measured |
+| 4.5 | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | Faster than either one alone, or we keep the fastest one |
+
+### Measured: predictions
+
+| Design | Ahead | Right | Small copy, clocks per second |
+| --- | ---: | ---: | ---: |
+| Butterfly-Escape, title, start, three buttons | 200,000 | 196 of 200 | 22 million |
+| Butterfly-Escape, the same | 20,000 | 1,495 of 1,500 | 24 million |
+| `vga` on the board | 200,000 | 297 of 300 | 48 million |
+| `counter`, `divclk`, `mac`, `shift`, `vga`, random inputs | 500 | all | |
+| `memory`, random writes | 500 | none, all noticed | |
+
+- Most wrong ones happened while the copy was still learning a new counter.
+- A small copy is only useful if it is much smaller than the design. For `mac` it is
+  the whole design, so pieces cannot make that one faster.
+- The small copy must run every clock, so nothing gets faster than it. It is enough
+  for the CPU, but not for the GPU. That is why the formulas come before the GPU.
 
 Not known yet: how fast one GPU thread runs a design this large, and how well other
 designs can be predicted. A processor that computes all the time has few quiet clocks.

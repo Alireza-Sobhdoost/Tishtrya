@@ -1,0 +1,305 @@
+//! Predicts the state of a design many clocks ahead, without calculating all of
+//! it.  This makes it possible to run many pieces of time at once.
+//!
+//! In most clocks of most designs only a few registers change: counters, the
+//! position on the screen, a random generator.  We call those runners.  The
+//! prediction is made in two steps:
+//!
+//!   1. the small copy: the same design, in which only the runners can change,
+//!   2. the warm-up: the last few clocks with the whole design.  Registers that
+//!      only feed outputs, such as the colour of the pixel, fill themselves.
+//!
+//! A prediction can be wrong, so it must always be compared with the real state,
+//! see `compare`.  A register that is wrong several times becomes a runner.
+//! Which registers are runners changes the speed, never the result.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const engine = @import("engine.zig");
+const compile = @import("compile.zig");
+const nl = @import("netlist.zig");
+const Engine = engine.Engine;
+const Run = @import("run.zig").Run;
+
+/// Clocks that the whole design runs before the predicted state is used.
+pub const warm_up = 64;
+/// So often may a register be wrong before it becomes a runner.
+const patience = 3;
+
+pub const Predictor = struct {
+    io: std.Io,
+    /// For the small copy; emptied when a new one is made.
+    arena: std.heap.ArenaAllocator,
+    /// The design as it was before it was compiled.
+    plain: *const Engine,
+    /// How to compile the small copy, or null not to.
+    options: ?compile.Options,
+    problem: *nl.Problem,
+
+    runners: []bool,
+    misses: []u32,
+    /// The small copy, or null if it must be made again.
+    copy: ?Run = null,
+    clock: u64 = 0,
+    levels: []u64,
+
+    /// Lives in `arena`.  `r` must have its `plain` engine.
+    pub fn init(io: std.Io, arena: Allocator, r: *const Run, options: ?compile.Options, problem: *nl.Problem) !Predictor {
+        const plain = &r.plain.?;
+        const runners = try arena.alloc(bool, plain.registers.len);
+        @memset(runners, false);
+        const misses = try arena.alloc(u32, plain.registers.len);
+        @memset(misses, 0);
+        var o = options;
+        if (o) |*x| x.quiet = true;
+        return .{
+            .io = io,
+            .arena = .init(arena),
+            .plain = plain,
+            .options = o,
+            .problem = problem,
+            .runners = runners,
+            .misses = misses,
+            .levels = try arena.alloc(u64, r.levels.len),
+        };
+    }
+
+    pub fn count(p: *const Predictor) usize {
+        return std.mem.count(bool, p.runners, &.{true});
+    }
+
+    pub fn addRunner(p: *Predictor, register: usize) void {
+        if (p.runners[register]) return;
+        p.runners[register] = true;
+        p.copy = null;
+    }
+
+    /// Starts from the state of `r`, which has run all clocks before `clock`.
+    pub fn start(p: *Predictor, r: *const Run, clock: u64) !void {
+        if (p.copy == null) {
+            _ = p.arena.reset(.free_all);
+            const arena = p.arena.allocator();
+            p.copy = r.*;
+            const copy = &p.copy.?;
+            copy.engine = try only(arena, p.plain, p.runners);
+            copy.levels = p.levels;
+            if (p.options) |*o| try compile.apply(p.io, arena, &copy.engine, o, p.problem);
+        }
+        const copy = &p.copy.?;
+        copy.engine.restore(r.engine.values);
+        @memcpy(p.levels, r.levels);
+        copy.random_value = r.random_value;
+        p.clock = clock;
+    }
+
+    pub fn advance(p: *Predictor, clocks: u64) !void {
+        const copy = &p.copy.?;
+        for (0..clocks) |_| {
+            _ = try copy.clock(p.clock, null, null);
+            p.clock += 1;
+        }
+    }
+
+    /// Puts the predicted state in `to`.  `base` is the state at `start`.  The
+    /// inputs follow from the levels at the next clock.
+    pub fn write(p: *const Predictor, base: []const u64, to: *Run) void {
+        const copy = &p.copy.?;
+        const from = copy.engine.values;
+        const values = to.engine.values;
+        @memcpy(values, base);
+        for (copy.engine.registers) |*r| copyWords(values, from, r.q, r.d.width);
+        // Without this, a clock made by a register would seem to have risen just now.
+        for (copy.engine.clocks) |*c| values[c.previous] = from[c.previous];
+        to.engine.wakeAll();
+        @memcpy(to.levels, copy.levels);
+        to.random_value = copy.random_value;
+    }
+
+    /// Compares a predicted state with the real one.  Returns whether they are
+    /// equal, and learns from it if they are not.
+    pub fn check(p: *Predictor, real: []const u64, predicted: []const u64) bool {
+        var equal = true;
+        for (p.plain.registers, p.misses, 0..) |*r, *misses, i| {
+            if (sameWords(real, predicted, r.q, r.d.width)) continue;
+            equal = false;
+            misses.* += 1;
+            if (misses.* >= patience) p.addRunner(i);
+        }
+        return equal and sameMemories(p.plain, real, predicted);
+    }
+};
+
+/// Whether two states of a design are the same.  Everything else in the values
+/// follows from the registers, memories and inputs.
+pub fn same(e: *const Engine, a: []const u64, b: []const u64) bool {
+    for (e.registers) |*r| if (!sameWords(a, b, r.q, r.d.width)) return false;
+    return sameMemories(e, a, b);
+}
+
+fn sameMemories(e: *const Engine, a: []const u64, b: []const u64) bool {
+    for (e.memories) |*m| {
+        const words = @as(usize, m.words) * m.size;
+        if (!std.mem.eql(u64, a[m.base..][0..words], b[m.base..][0..words])) return false;
+    }
+    return true;
+}
+
+fn sameWords(a: []const u64, b: []const u64, first: u32, width: u32) bool {
+    const words = engine.wordsFor(width);
+    return std.mem.eql(u64, a[first..][0..words], b[first..][0..words]);
+}
+
+fn copyWords(to: []u64, from: []const u64, first: u32, width: u32) void {
+    const words = engine.wordsFor(width);
+    @memcpy(to[first..][0..words], from[first..][0..words]);
+}
+
+/// Finds the first runners: registers that others wait for and that change more
+/// than once while the real design runs.
+pub const Watch = struct {
+    old: []u64,
+    changes: []u32,
+    feedback: []const bool,
+
+    pub const clocks = 4096;
+
+    pub fn init(arena: Allocator, r: *const Run, feedback: []const bool) !Watch {
+        const changes = try arena.alloc(u32, feedback.len);
+        @memset(changes, 0);
+        return .{ .old = try arena.dupe(u64, r.engine.values), .changes = changes, .feedback = feedback };
+    }
+
+    /// Call it after every clock.
+    pub fn look(w: *Watch, e: *const Engine) void {
+        for (e.registers, w.changes) |*r, *n| {
+            if (sameWords(w.old, e.values, r.q, r.d.width)) continue;
+            copyWords(w.old, e.values, r.q, r.d.width);
+            n.* += 1;
+        }
+    }
+
+    pub fn finish(w: *const Watch, p: *Predictor) void {
+        for (w.changes, w.feedback, 0..) |n, feedback, i| if (feedback and n > 1) p.addRunner(i);
+    }
+};
+
+/// The same design, in which only some registers can change.  Everything else
+/// keeps the value it has.  `e` must not be compiled.
+fn only(arena: Allocator, e: *const Engine, runners: []const bool) !Engine {
+    const none = std.math.maxInt(u32);
+    const new_index = try arena.alloc(u32, e.registers.len);
+    @memset(new_index, none);
+    var registers: std.ArrayList(engine.Register) = .empty;
+    var frozen: std.ArrayList(engine.Frozen) = .empty;
+    for (e.registers, runners, new_index) |*register, runs, *index| if (runs) {
+        index.* = @intCast(registers.items.len);
+        try registers.append(arena, register.*);
+    } else try frozen.append(arena, .{ .q = register.q, .width = register.d.width });
+    const clocks = try arena.dupe(engine.Clock, e.clocks);
+    for (clocks) |*c| {
+        c.rising = .{ .registers = try rename(arena, c.rising.registers, new_index) };
+        c.falling = .{ .registers = try rename(arena, c.falling.registers, new_index) };
+    }
+    var small = e.*;
+    small.registers = registers.items;
+    small.frozen = frozen.items;
+    small.clocks = clocks;
+    small.async_registers = try rename(arena, e.async_registers, new_index);
+    small.writes = &.{};
+    small.outputs = &.{};
+    return small.clone(arena);
+}
+
+fn rename(arena: Allocator, from: []const u32, new_index: []const u32) ![]u32 {
+    var to: std.ArrayList(u32) = .empty;
+    for (from) |i| if (new_index[i] != std.math.maxInt(u32)) try to.append(arena, new_index[i]);
+    return to.items;
+}
+
+test "a wrong prediction is noticed, and the register becomes a runner" {
+    const analysis = @import("analysis.zig");
+    const run = @import("run.zig");
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var problem: nl.Problem = .{};
+    var environ: std.process.Environ.Map = .init(arena);
+    const n = try nl.load(arena, @import("serve.zig").test_design, &problem);
+    const a = try analysis.analyse(arena, &n, &problem);
+    var o: run.Options = .{ .clocks = 0 };
+    try o.clock_names.append(arena, "clk");
+    try o.changes.append(arena, "en=1");
+    var r = try run.load(std.testing.io, arena, &environ, &n, &a, &o, &problem);
+    var piece = try r.clone(arena);
+    var p: Predictor = try .init(std.testing.io, arena, &r, null, &problem);
+
+    // It counts to 3, so after 5 clocks a frozen counter is always wrong.
+    var clock: u64 = 0;
+    for (0..6) |i| {
+        try p.start(&r, clock);
+        try p.advance(5);
+        p.write(r.engine.values, &piece);
+        for (0..5) |_| {
+            _ = try r.clock(clock, null, null);
+            clock += 1;
+        }
+        try std.testing.expectEqual(i >= patience, p.check(r.engine.values, piece.engine.values));
+        try std.testing.expectEqual(i >= patience, same(&r.engine, r.engine.values, piece.engine.values));
+        // Also right after that: the piece can go on from the predicted state.
+        if (i >= patience) {
+            _ = try piece.clock(clock, null, null);
+            try std.testing.expectEqual((r.engine.get(0) + 1) % 4, piece.engine.get(0));
+        }
+    }
+    try std.testing.expectEqual(1, p.count());
+}
+
+/// `half` changes on every clock and is itself the clock of the counter `slow`.
+const divided_clock_design =
+    \\{"modules":{"top":{"ports":{
+    \\"clk":{"direction":"input","bits":[2]},"q":{"direction":"output","bits":[5,6,7]}},
+    \\"cells":{
+    \\"not":{"type":"$not","parameters":{"A_WIDTH":"1","Y_WIDTH":"1"},
+    \\"port_directions":{"A":"input","Y":"output"},"connections":{"A":[3],"Y":[4]}},
+    \\"half":{"type":"$dff","parameters":{"WIDTH":"1","CLK_POLARITY":"1"},
+    \\"port_directions":{"CLK":"input","D":"input","Q":"output"},"connections":{"CLK":[2],"D":[4],"Q":[3]}},
+    \\"add":{"type":"$add","parameters":{"A_WIDTH":"11","B_WIDTH":"01","Y_WIDTH":"11"},
+    \\"port_directions":{"A":"input","B":"input","Y":"output"},"connections":{"A":[5,6,7],"B":["1"],"Y":[8,9,10]}},
+    \\"slow":{"type":"$dff","parameters":{"WIDTH":"11","CLK_POLARITY":"1"},
+    \\"port_directions":{"CLK":"input","D":"input","Q":"output"},"connections":{"CLK":[3],"D":[8,9,10],"Q":[5,6,7]}}},
+    \\"netnames":{"half":{"bits":[3]},"slow":{"bits":[5,6,7]}}}}}
+;
+
+test "a counter on a clock made by a register" {
+    const analysis = @import("analysis.zig");
+    const run = @import("run.zig");
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var problem: nl.Problem = .{};
+    var environ: std.process.Environ.Map = .init(arena);
+    const n = try nl.load(arena, divided_clock_design, &problem);
+    const a = try analysis.analyse(arena, &n, &problem);
+    var o: run.Options = .{ .clocks = 0 };
+    try o.clock_names.append(arena, "clk");
+    var r = try run.load(std.testing.io, arena, &environ, &n, &a, &o, &problem);
+    var piece = try r.clone(arena);
+    var p: Predictor = try .init(std.testing.io, arena, &r, null, &problem);
+    for (0..p.runners.len) |i| p.addRunner(i);
+
+    // An odd number of clocks, so that `half` is 1 in every second prediction.
+    var clock: u64 = 0;
+    for (0..8) |_| {
+        try p.start(&r, clock);
+        try p.advance(5);
+        p.write(r.engine.values, &piece);
+        for (0..5) |_| {
+            _ = try r.clock(clock, null, null);
+            clock += 1;
+        }
+        try std.testing.expect(same(&r.engine, r.engine.values, piece.engine.values));
+        _ = try r.clock(clock, null, null);
+        _ = try piece.clock(clock, null, null);
+        clock += 1;
+        try std.testing.expect(same(&r.engine, r.engine.values, piece.engine.values));
+    }
+}

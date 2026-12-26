@@ -4,6 +4,7 @@
 #   2. simulates that same netlist file and compares it with GHDL on every clock,
 #   3. loads it with tishtrya and compares the report with tests/expected/,
 #   4. runs it in the engine, in every mode, and compares that with GHDL too.
+#      Then it predicts the state 500 clocks ahead, again and again.
 #   5. does that once more on a board, if the design has a pins file, and
 #      compares a picture of its screen with tests/expected/.  Then a recording
 #      is played twice.
@@ -56,6 +57,16 @@ check() {
         "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
             --outputs q --skip 4 --trace engine.trace $mode
         cmp vhdl.trace engine.trace
+    done
+    # Predictions must not disturb the run.  All must be right, except for memory:
+    # nobody can predict random writes, so there all wrong ones must be noticed.
+    local right="32 of 32"
+    [ "$d" != memory ] || right="0 of 32"
+    for mode in changed compiled; do
+        "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
+            --outputs q --skip 4 --trace engine.trace --mode $mode --predict 500 2> predict.txt
+        cmp vhdl.trace engine.trace
+        grep "^$right predictions right" predict.txt || { cat predict.txt; return 1; }
     done
     # The same clock and reset, now through a board.
     local pins="$root/bench/designs/$d.pins.zon" board="$root/boards/de0-cv.zon"

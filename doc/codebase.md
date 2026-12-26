@@ -20,6 +20,7 @@ Tishtrya/
 │   ├── analysis.zig      splits a design for CPU and GPU
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
+│   ├── predict.zig       predicts the state many clocks ahead
 │   ├── operations.zig    what every kind of cell calculates, for that code
 │   ├── board.zig         connects a board to a design
 │   ├── pinfile.zig       reads .qsf, .xdc, .lpf and .pcf files
@@ -105,6 +106,7 @@ Tishtrya/
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
+| `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. For now only `tishtrya run --predict` uses it |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
 | `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, Lattice and iCE40 tools |
@@ -304,6 +306,30 @@ input, so steps that only feed such inputs are *lazy*:
 Limits: values are 0 or 1, and undefined becomes 0. Latches, registers with
 both set and reset, and divisions wider than 64 bits are refused.
 
+### How `predict.zig` works
+
+```
+ real state now
+     │  copy
+     ▼
+ small copy      only counters and similar registers change ("runners"),
+     │           everything else is frozen
+     │  200,000 clocks later, minus 64
+     ▼
+ whole design    64 clocks to warm up: registers that only feed
+     │           outputs fill themselves
+     ▼
+ predicted state ──► equal to the real one, in every register and memory?
+```
+
+- **The small copy** is the same design without the other registers and without
+  outputs. `compile.zig` leaves out every step that nobody needs, so little code is
+  left.
+- **Which registers run?** First those that others wait for and that change more than
+  once in 4,096 clocks. Later also every register that was wrong three times.
+- A wrong choice changes the speed, never the result, because every prediction is
+  checked.
+
 ### `tests/run.sh`
 
 For every design in `bench/designs`:
@@ -314,6 +340,7 @@ For every design in `bench/designs`:
    ├────────────┼──────────► GHDL ──────────────┘
                 ├──► tishtrya report ──► equal to tests/expected/?
                 └──► tishtrya run ─────► equal to GHDL on every clock?
+                     then 32 predictions, all right?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 

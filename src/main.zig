@@ -134,6 +134,7 @@ test {
     _ = board;
     _ = import;
     _ = @import("player.zig");
+    _ = @import("predict.zig");
     _ = @import("screen.zig");
     _ = @import("pinfile.zig");
     _ = @import("operations.zig");

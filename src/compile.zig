@@ -30,6 +30,8 @@ pub const Options = struct {
     zig: []const u8 = "zig",
     /// Folder for the built designs.
     cache: []const u8,
+    /// Do not say how long it took.
+    quiet: bool = false,
 };
 
 const none = std.math.maxInt(u32);
@@ -106,7 +108,7 @@ fn build(io: std.Io, arena: Allocator, source: []const u8, o: *const Options, pr
     if (result.term != .exited or result.term.exited != 0)
         return fail(arena, problem, "the Zig compiler failed on {s}:\n{s}", .{ design, result.stderr[0..@min(result.stderr.len, 2000)] });
     try cwd.rename(temporary, cwd, library, io);
-    std.debug.print("design compiled in {d:.1} s\n", .{@as(f64, @floatFromInt(start.untilNow(io, .awake).toNanoseconds())) / 1e9});
+    if (!o.quiet) std.debug.print("design compiled in {d:.1} s\n", .{@as(f64, @floatFromInt(start.untilNow(io, .awake).toNanoseconds())) / 1e9});
     return library;
 }
 
@@ -161,6 +163,7 @@ const Compiler = struct {
         @memset(c.values, .{});
         for (e.inputs) |*p| c.addValue(p.word, p.value.width, none);
         for (e.registers) |*r| c.addValue(r.q, r.d.width, none);
+        for (e.frozen) |f| c.addValue(f.q, f.width, none);
         for (e.steps, 0..) |*s, i| c.addValue(s.y, s.y_width, @intCast(i));
     }
 
@@ -526,7 +529,7 @@ const Compiler = struct {
             try c.nameValues(&k.from, scope, scope);
             try w.print("    const clock{d}: u64 = ", .{i});
             try c.writeOperand(w, &k.from);
-            try w.print(";\n    const moved{d} = clock{d} != v[{d}];\n    v[{d}] = clock{d};\n", .{ i, i, k.previous, k.previous, i });
+            try w.print(";\n    const moved{d} = clock{d} != v[{d}];\n    _ = &moved{d};\n    v[{d}] = clock{d};\n", .{ i, i, k.previous, i, k.previous, i });
             for ([_][]const u8{ "rising", "falling" }, [_]*const engine.Clock.Users{ &k.rising, &k.falling }, [_][]const u8{ "!=", "==" }) |name, users, sign| {
                 if (users.registers.len == 0 and users.writes.len == 0) continue;
                 try w.print("    const {s}{d} = moved{d} and clock{d} {s} 0;\n", .{ name, i, i, i, sign });

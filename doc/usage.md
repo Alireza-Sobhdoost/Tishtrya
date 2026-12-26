@@ -275,6 +275,23 @@ You can also change the board file by hand:
 Only `name` and `clocks` are required. `active = .low` means that 0 is pressed
 or lit; without it, 1 is.
 
+## How predictable is your design?
+
+Tishtrya will become faster by running many pieces of time at once
+([why](roadmap.md#phase-4-many-pieces-of-time-at-once)). That works well if the state
+of a design can be predicted. This shows it for yours:
+
+```sh
+tishtrya run game.json 40000000 --board boards/de0-cv.zon --mode compiled --predict 200000
+```
+
+```
+196 of 200 predictions right, 200000 clocks ahead. 9 of 174 registers predicted, ...
+  wrong 3 times: u_ball_shift.spawn_counter, now predicted
+```
+
+The run itself gives the same results as always.
+
 ## If something goes wrong
 
 | Message | What to do |
