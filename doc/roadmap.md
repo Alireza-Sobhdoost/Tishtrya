@@ -143,8 +143,68 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | 4.1 | [Predict the state](codebase.md#how-predictzig-works) some clocks ahead, for every design | Done, see below |
 | 4.2 | Pieces at once on all CPU cores, in `run`, `serve` and the window | Done, see below: same outputs and pictures as one after the other, also with button presses |
 | 4.3 | Formulas for counters and random generators, which jump over any number of clocks | Done, see below: 200,000 clocks ahead in 12 microseconds |
-| 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | Same as GHDL on every clock. Speed measured |
+| 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | In parts, see [the plan](#plan-the-gpu) |
+| 4.4a | Record which gates change together, and cut the groups where it costs least | Same outputs, not slower on the CPU |
+| 4.4b | Write the design as CUDA, for `run` | Same as GHDL on every clock. Speed measured |
+| 4.4c | Formulas on the GPU: every thread finds its own start | The predictions are no longer the slowest part |
+| 4.4d | The window: run ahead, show at the speed of the board | Real speed. A button press shows within 2 pictures |
 | 4.5 | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | Faster than either one alone, or we keep the fastest one |
+
+### Plan: the GPU
+
+Measured with a throwaway experiment, RTX 4060 Laptop, Butterfly-Escape while playing.
+Best case: the starts came from the CPU, and the screen was not recorded. All end
+states were compared with the CPU, and all were right.
+
+| 16,384 pieces of 1,600 clocks | Clocks per second |
+| --- | ---: |
+| Groups of 100 steps, memory laid out as on the CPU | 52 million |
+| and values that are used together stored together | 72 million |
+| and groups cut where it costs least | 86 million |
+
+- **Chains stay whole.** The order of the gates follows the chains. Only the places of
+  the cuts are chosen: the fewest values that cross, and gates that run at the same
+  moments together. Sorting the gates by how often they change broke the chains, and
+  was slower (71 to 74 million).
+- Making the pieces short costs almost nothing:
+
+| Clocks per piece | 4,096 pieces | 16,384 pieces | Time for 16,384 | That is this much board time |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,600 | 54 million | 86 million | 303 ms | 524 ms |
+| 400 | 53 million | 85 million | 77 ms | 131 ms |
+| 100 | 52 million | 82 million | 20 ms | 33 ms |
+
+- Short pieces need many predictions. One takes about 12 microseconds on the CPU, so
+  16,384 of them take 0.2 seconds on one core. That is why the formulas must run on
+  the GPU too.
+
+### Plan: running at the speed of the board
+
+The board file says how fast the clock is. Being faster than that is used for running
+ahead, not only for waiting:
+
+```text
+          shown now                      calculated until here
+              │                                   │
+   ───────────●═══════════════════════════════════●┄┄┄┄┄┄┄►  time of the design
+              │   ready: pictures and sound       │
+              │
+   button ────┘   throw away what is ready, go back to the state at ●,
+                  calculate again with the button pressed
+```
+
+- **The clock of the board leads.** What is shown always follows real time. The window
+  does this already, but it calculates only 8 milliseconds ahead.
+- **Run ahead** as if nobody touches the board, like
+  [run-ahead](https://docs.libretro.com/guides/runahead/) in emulators and rollback in
+  online games. A press costs one small batch, not a wrong picture.
+- **Batches grow and shrink:** short right after a press, longer while nothing happens.
+- **Sound** later: the sound card has its own clock, which is never exactly equal to
+  ours. Change the playback rate by less than 0.5%, so that nobody hears it
+  ([dynamic rate control](https://docs.libretro.com/development/cores/dynamic-rate-control/)).
+- **Too slow** for the board: do not try to catch up, show the real speed. This works
+  already.
+- `run` and tests do not wait: there, faster is better.
 
 ### Measured: predictions
 
