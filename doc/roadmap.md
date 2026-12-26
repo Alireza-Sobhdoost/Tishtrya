@@ -144,7 +144,7 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | 4.2 | Pieces at once on all CPU cores, in `run`, `serve` and the window | Done, see below: same outputs and pictures as one after the other, also with button presses |
 | 4.3 | Formulas for counters and random generators, which jump over any number of clocks | Done, see below: 200,000 clocks ahead in 12 microseconds |
 | 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | In parts, see [the plan](#plan-the-gpu) |
-| 4.4a | Record which gates change together, and cut the groups where it costs least | Same outputs, not slower on the CPU |
+| 4.4a | Record which gates change together, and cut the groups where it costs least | Done, see [below](#measured-cutting-where-it-costs-least) |
 | 4.4b | Write the design as CUDA, for `run` | Same as GHDL on every clock. Speed measured |
 | 4.4c | Formulas on the GPU: every thread finds its own start | The predictions are no longer the slowest part |
 | 4.4d | The window: run ahead, show at the speed of the board | Real speed. A button press shows within 2 pictures |
@@ -244,6 +244,22 @@ Intel i9-13900H, 20 threads. Butterfly-Escape with its screen, 60 million clocks
 - The outputs were compared on all 9 million clocks of a game with four button presses,
   and on a million clocks of each design in `bench/designs`: all equal. `memory`, where
   nearly every prediction is wrong, is also right, but gains nothing.
+
+### Measured: cutting where it costs least
+
+Butterfly-Escape, 6 million clocks with the start button pressed, one thread:
+
+| Groups | Clocks per second | Steps per clock |
+| --- | ---: | ---: |
+| 100 steps each | 1.34 million | 1,514 |
+| Best cuts, 100 steps at most | 1.9 to 2.0 million | 1,258 |
+| Best cuts, 200 steps at most | 1.9 million | 1,280 |
+
+With 18 threads and predicted starts, 100 million clocks: from 12.1 to 18.4 million. The
+recording takes about 0.2 seconds at every start. A longer one was not better.
+
+On the GPU, in the experiment: 72 million with equal groups, 81 million with a
+recording of the first clocks, 86 million with a recording of the game being played.
 
 ### Measured: formulas
 

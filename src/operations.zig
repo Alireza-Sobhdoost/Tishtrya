@@ -89,6 +89,13 @@ pub fn part(comptime width: u16, comptime to: u16, comptime length: u16, x: anyt
     return @as(U(width), @as(U(length), @truncate(x >> from))) << to;
 }
 
+/// A number from its words, lowest first.
+pub fn join(comptime width: u16, words: [(width + 63) / 64]u64) U(width) {
+    var y: U(width) = 0;
+    inline for (words, 0..) |word, i| y |= @as(U(width), @as(U(@min(64, width - i * 64)), @truncate(word))) << (i * 64);
+    return y;
+}
+
 pub fn bit(x: anytype, comptime i: u16) bool {
     return @as(u1, @truncate(x >> i)) != 0;
 }

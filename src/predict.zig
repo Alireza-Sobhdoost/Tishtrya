@@ -100,7 +100,7 @@ pub const Predictor = struct {
         copy.levels = p.levels;
         // With random inputs, nothing can be known in advance.
         if (r.random.len == 0) p.formulas = try .init(std.heap.smp_allocator, &copy.engine);
-        if (p.options) |*o| try compile.apply(p.io, arena, &copy.engine, o, p.problem);
+        if (p.options) |*o| try compile.apply(p.io, arena, &copy.engine, null, o, p.problem);
         p.copy = copy;
     }
 

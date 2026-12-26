@@ -15,6 +15,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
+const cuts = @import("cuts.zig");
 const Bit = nl.Bit;
 const Cell = nl.Cell;
 
@@ -131,6 +132,8 @@ pub const Engine = struct {
     /// One bit per step that must be calculated again.
     active: []u64,
     any_active: bool = true,
+    /// Where to note which steps run, see cuts.zig.  Only in mode `changed`.
+    record: ?*cuts.Record = null,
     pending: []u64,
     /// Registers and writes to carry out at the end of this round.
     due_registers: []u32,
@@ -363,6 +366,7 @@ pub const Engine = struct {
             word.* &= word.* - 1;
             if (i >= e.steps.len) break;
             e.steps_done += 1;
+            if (e.record) |r| r.mark(i);
             if (e.run(&e.steps[i])) {
                 for (e.users[e.slot_of_step[i]]) |u| e.active[u / 64] |= @as(u64, 1) << @intCast(u % 64);
             }

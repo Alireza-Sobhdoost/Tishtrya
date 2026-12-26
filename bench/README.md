@@ -79,8 +79,8 @@ One run, one core, clocks per second. The three modes are explained in
 On the small designs, Verilator also spends time in its test harness, so only
 Butterfly-Escape is a fair comparison with it.
 
-Building Butterfly-Escape takes about 25 seconds, once. Steps per group, for
-1.5 million clocks, average of two runs:
+Building Butterfly-Escape takes about 5 seconds, once. Steps per group, for
+1.5 million clocks, average of two runs, when all groups still had the same size:
 
 | Steps per group | 40 | 100 | 200 | 300 | 600 | 1200 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

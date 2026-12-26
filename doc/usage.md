@@ -208,7 +208,7 @@ tishtrya-window game.json --board boards/de0-cv.zon
 ```
 
 It shows the screen, digits, lights, switches and buttons that your design uses. The
-first time, it builds machine code for your design, which takes about half a minute
+first time, it builds machine code for your design, which takes about 5 seconds
 for a game.
 
 | To do this | Use |

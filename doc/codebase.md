@@ -21,6 +21,7 @@ Tishtrya/
 │   ├── analysis.zig      splits a design for CPU and GPU
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
+│   ├── cuts.zig          decides where that code is cut into groups
 │   ├── predict.zig       predicts the state many clocks ahead
 │   ├── formulas.zig      jumps over clocks, so that predicting is quick
 │   ├── pieces.zig        runs many pieces of time at once
@@ -111,6 +112,7 @@ Tishtrya/
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
+| `src/cuts.zig` | Zig | Records at which moments each step runs, and finds the cheapest places to cut the steps into groups. Used by `compile.zig` |
 | `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. |
 | `src/formulas.zig` | Zig | Finds a formula for each register that `predict.zig` runs: counters, periods, random generators. Then a prediction jumps instead of running every clock |
 | `src/pieces.zig` | Zig | Runs many pieces of time at once on all processor cores, from predicted starts, and keeps only what is right. Used by `run`, `serve` and the window |
@@ -295,6 +297,28 @@ starts from the netlist that they made.
 
 A group runs only when something it reads has changed. The hash covers the
 code and the processor, so an unchanged design is built only once.
+
+**Where to cut** is decided by `cuts.zig`:
+
+```
+ run.zig: the first 4,096 clocks,   ──►  at which clocks did each step run?
+ one step at a time                                 │
+                                                    ▼
+ one long row   s1 s2 s3 │ s4 s5 s6 s7 s8 │ s9 ...
+                         └── few values cross here, and the steps on both sides
+                             run at different moments
+```
+
+- What a group costs = how often it runs x (its steps + the values that it loads and
+  stores). `cuts.zig` tries all possible groups and keeps the cheapest row of them.
+- The steps keep their order, because it follows the chains of logic. Sorting them by
+  when they change was slower.
+- `--group N` is the most steps that a group can have.
+- The small copies of `predict.zig` have no recording. Their groups are all equal.
+
+Wide numbers made of many bits are put together word by word (`op.join`). At their
+full width, the Zig compiler needed 28 seconds and sometimes more than 11 GB for
+Butterfly-Escape. Now it needs 5 seconds and less than 1.2 GB.
 
 Some groups can wait even longer. A register that is not enabled ignores its
 input, so steps that only feed such inputs are *lazy*:

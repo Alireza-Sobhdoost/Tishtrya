@@ -16,6 +16,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const nl = @import("netlist.zig");
+const cuts = @import("cuts.zig");
 const engine = @import("engine.zig");
 const Engine = engine.Engine;
 const Operand = engine.Operand;
@@ -24,7 +25,7 @@ const Step = engine.Step;
 const operations = @embedFile("operations.zig");
 
 pub const Options = struct {
-    /// Steps in a group.  100 was fastest for Butterfly-Escape, see
+    /// The most steps in a group.  100 was fastest for Butterfly-Escape, see
     /// bench/README.md.
     group: u32 = 100,
     zig: []const u8 = "zig",
@@ -36,13 +37,14 @@ pub const Options = struct {
 
 const none = std.math.maxInt(u32);
 
-/// From now on the engine runs the compiled code.
-pub fn apply(io: std.Io, arena: Allocator, e: *Engine, o: *const Options, problem: *nl.Problem) !void {
+/// From now on the engine runs the compiled code.  Without a record, all groups
+/// get the same size.
+pub fn apply(io: std.Io, arena: Allocator, e: *Engine, record: ?*const cuts.Record, o: *const Options, problem: *nl.Problem) !void {
     var c: Compiler = .{ .arena = arena, .e = e, .out = .init(arena), .pending = @intCast(e.pending.len) };
     try c.findValues();
     try c.makeBanks();
     try c.sortSteps();
-    try c.makeGroups(o.group);
+    try c.makeGroups(o.group, if (record) |r| try c.chooseCuts(r, o.group) else null);
     try c.write();
     const path = try build(io, arena, c.out.written(), o, problem);
 
@@ -313,7 +315,52 @@ const Compiler = struct {
         }
     };
 
-    fn makeGroups(c: *Compiler, size: u32) !void {
+    /// Finds the best places to cut.  Returns for every place in `order` whether a
+    /// group begins there.
+    fn chooseCuts(c: *Compiler, record: *const cuts.Record, most: u32) ![]const bool {
+        const e = c.e;
+        const n = c.order.items.len;
+        const place = try c.arena.alloc(u32, e.steps.len);
+        @memset(place, none);
+        for (c.order.items, 0..) |step, i| place[step] = @intCast(i);
+        const last_use = try c.arena.alloc(u32, n);
+        @memset(last_use, 0);
+        const reads = try c.arena.alloc([]const u32, n);
+        for (c.order.items, 0..) |step, i| {
+            var keys: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+            var operands: Operands = .{ .step = &e.steps[step] };
+            while (operands.next()) |o| for (o.pieces) |*p| {
+                const v = c.valueOf(p);
+                try keys.put(c.arena, if (v.step == none) @intCast(n + v.first) else place[v.step], {});
+                if (v.step != none) last_use[place[v.step]] = @intCast(i);
+            };
+            reads[i] = keys.keys();
+        }
+        const kept = struct {
+            fn f(cc: *Compiler, o: *const Operand, places: []const u32, uses: []u32) void {
+                for (o.pieces) |*p| {
+                    const v = cc.valueOf(p);
+                    if (v.step != none) uses[places[v.step]] = cuts.Row.outside;
+                }
+            }
+        }.f;
+        for (e.clocks) |*k| kept(c, &k.from, place, last_use);
+        for (e.registers) |*r| {
+            kept(c, &r.d, place, last_use);
+            for ([_]?engine.Level{ r.enable, r.sync_reset, r.async_reset }) |level| if (level) |l| kept(c, &l.from, place, last_use);
+        }
+        for (e.writes) |*w| for ([_]*const Operand{ &w.enable, &w.address, &w.data }) |o| kept(c, o, place, last_use);
+        for (e.outputs) |*p| kept(c, &p.value, place, last_use);
+        const must = try c.arena.alloc(bool, n);
+        @memset(must, false);
+        if (c.eager_steps < n) must[c.eager_steps] = true;
+        for (c.cuts.items) |i| if (i < n) {
+            must[i] = true;
+        };
+        return cuts.choose(c.arena, &.{ .steps = c.order.items, .reads = reads, .keys = n + e.values.len, .last_use = last_use, .must = must }, record, most);
+    }
+
+    fn makeGroups(c: *Compiler, size: u32, begins: ?[]const bool) !void {
         c.group_of = try c.arena.alloc(u32, c.e.steps.len);
         @memset(c.group_of, none);
         var cut: usize = 0;
@@ -321,11 +368,11 @@ const Compiler = struct {
         for (c.order.items, 0..) |step, i| {
             if (i == c.eager_steps) try c.endEager();
             while (cut < c.cuts.items.len and c.cuts.items[cut] <= i) : (cut += 1) room = 0;
-            if (room == 0) {
+            if (if (begins) |b| b[i] or i == 0 else room == 0) {
                 try c.group_sizes.append(c.arena, 0);
                 room = size;
             }
-            room -= 1;
+            room -|= 1;
             c.group_of[step] = @intCast(c.group_sizes.items.len - 1);
             c.group_sizes.items[c.group_sizes.items.len - 1] += 1;
         }
@@ -466,6 +513,21 @@ const Compiler = struct {
     fn writeOperand(c: *Compiler, w: *std.Io.Writer, o: *const Operand) !void {
         const width = @max(1, o.width);
         try w.writeAll("(");
+        if (width > 64 and o.pieces.len > 8) {
+            // Joined at the full width, a number of a few hundred single bits
+            // often takes the Zig compiler more than 10 GB.
+            try w.print("op.join({d}, .{{", .{width});
+            for (o.constant, 0..) |constant, word| {
+                if (word != 0) try w.writeAll(", ");
+                for (o.pieces) |*p| if (p.to_word == word) {
+                    const v = c.valueOf(p);
+                    try w.print("op.part(64, {d}, {d}, x{d}, {d}) | ", .{ p.to_shift, @popCount(p.mask), v.first, (p.word - v.first) * 64 + p.shift });
+                };
+                try w.print("0x{x}", .{constant});
+            }
+            try w.writeAll(" }))");
+            return;
+        }
         var i: usize = 0;
         while (i < o.pieces.len) {
             // Pieces end at every 64 bits; join those that continue each other.

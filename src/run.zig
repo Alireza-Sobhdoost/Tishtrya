@@ -5,6 +5,7 @@ const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const Engine = @import("engine.zig").Engine;
 const compile = @import("compile.zig");
+const cuts = @import("cuts.zig");
 const board = @import("board.zig");
 const screen = @import("screen.zig");
 const png = @import("png.zig");
@@ -182,6 +183,20 @@ pub const Run = struct {
     }
 };
 
+/// Runs the first clocks of the design, one step at a time, to see which steps
+/// change together.  `r` itself does not move.
+fn recordStart(arena: std.mem.Allocator, r: *const Run) !cuts.Record {
+    var copy = try r.clone(arena);
+    var record: cuts.Record = try .init(arena, r.engine.steps.len);
+    copy.engine.record = &record;
+    for (0..record.moments()) |number| {
+        record.moment = number;
+        // The real run will find the same mistake and explain it.
+        _ = copy.clock(number, null, null) catch break;
+    }
+    return record;
+}
+
 /// Makes a design ready to run, with its board and its machine code.
 pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
     var r = try prepare(io, arena, n, a, o, problem);
@@ -198,7 +213,10 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
             try std.fmt.allocPrint(arena, "{s}/.cache/tishtrya", .{home}) };
         if (environ.get("ZIG")) |zig| options.zig = zig;
         if (o.group) |g| options.group = g;
-        try compile.apply(io, arena, &r.engine, &options, problem);
+        var scratch: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+        defer scratch.deinit();
+        const record = try recordStart(scratch.allocator(), &r);
+        try compile.apply(io, arena, &r.engine, &record, &options, problem);
         r.compiled = options;
         // One thread predicts, and one takes over the pieces.
         const processors: u32 = @intCast(std.Thread.getCpuCount() catch 1);

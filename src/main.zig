@@ -140,4 +140,5 @@ test {
     _ = @import("screen.zig");
     _ = @import("pinfile.zig");
     _ = @import("operations.zig");
+    _ = @import("cuts.zig");
 }
