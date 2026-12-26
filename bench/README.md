@@ -34,7 +34,7 @@ Clocks per second:
 | `vga` | 69,000 | 25.5 million |
 | Butterfly-Escape | 63,000 | 650,000 |
 
-Butterfly-Escape is a complete game and is not part of `run.sh`. One of its
+[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL) is a complete game and is not part of `run.sh`. One of its
 frames takes 840,000 clocks, so Verilator draws about 0.8 frames per second.
 
 On the small designs much of Verilator's time goes to the test harness, so

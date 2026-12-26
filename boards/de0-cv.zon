@@ -1,0 +1,57 @@
+// Terasic DE0-CV, with an Intel Cyclone V 5CEBA4F23C7.
+// The buttons and digits of this board are on when their pin is 0.
+.{
+    .name = "Terasic DE0-CV",
+    .clocks = .{
+        .{ .pin = "CLOCK_50", .hz = 50_000_000 },
+        .{ .pin = "CLOCK2_50", .hz = 50_000_000 },
+        .{ .pin = "CLOCK3_50", .hz = 50_000_000 },
+        .{ .pin = "CLOCK4_50", .hz = 50_000_000 },
+    },
+    .reset = .{ .pin = "RESET_N", .active = .low, .clocks = 4 },
+    .buttons = .{
+        .{ .name = "KEY0", .pin = "KEY[0]", .active = .low },
+        .{ .name = "KEY1", .pin = "KEY[1]", .active = .low },
+        .{ .name = "KEY2", .pin = "KEY[2]", .active = .low },
+        .{ .name = "KEY3", .pin = "KEY[3]", .active = .low },
+    },
+    .switches = .{
+        .{ .name = "SW0", .pin = "SW[0]" },
+        .{ .name = "SW1", .pin = "SW[1]" },
+        .{ .name = "SW2", .pin = "SW[2]" },
+        .{ .name = "SW3", .pin = "SW[3]" },
+        .{ .name = "SW4", .pin = "SW[4]" },
+        .{ .name = "SW5", .pin = "SW[5]" },
+        .{ .name = "SW6", .pin = "SW[6]" },
+        .{ .name = "SW7", .pin = "SW[7]" },
+        .{ .name = "SW8", .pin = "SW[8]" },
+        .{ .name = "SW9", .pin = "SW[9]" },
+    },
+    .leds = .{
+        .{ .name = "LEDR0", .pin = "LEDR[0]" },
+        .{ .name = "LEDR1", .pin = "LEDR[1]" },
+        .{ .name = "LEDR2", .pin = "LEDR[2]" },
+        .{ .name = "LEDR3", .pin = "LEDR[3]" },
+        .{ .name = "LEDR4", .pin = "LEDR[4]" },
+        .{ .name = "LEDR5", .pin = "LEDR[5]" },
+        .{ .name = "LEDR6", .pin = "LEDR[6]" },
+        .{ .name = "LEDR7", .pin = "LEDR[7]" },
+        .{ .name = "LEDR8", .pin = "LEDR[8]" },
+        .{ .name = "LEDR9", .pin = "LEDR[9]" },
+    },
+    .digits = .{
+        .{ .name = "HEX0", .pin = "HEX0", .active = .low },
+        .{ .name = "HEX1", .pin = "HEX1", .active = .low },
+        .{ .name = "HEX2", .pin = "HEX2", .active = .low },
+        .{ .name = "HEX3", .pin = "HEX3", .active = .low },
+        .{ .name = "HEX4", .pin = "HEX4", .active = .low },
+        .{ .name = "HEX5", .pin = "HEX5", .active = .low },
+    },
+    .screen = .{
+        .hsync = "VGA_HS",
+        .vsync = "VGA_VS",
+        .red = "VGA_R",
+        .green = "VGA_G",
+        .blue = "VGA_B",
+    },
+}

@@ -4,6 +4,7 @@
 #   2. simulates that same netlist file and compares it with GHDL on every clock,
 #   3. loads it with tishtrya and compares the report with tests/expected/,
 #   4. runs it in the engine, in every mode, and compares that with GHDL too.
+#   5. does that once more on a board, if the design has a pins file.
 # Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
@@ -54,6 +55,14 @@ check() {
             --outputs q --skip 4 --trace engine.trace $mode
         cmp vhdl.trace engine.trace
     done
+    # The same clock and reset, now through a board.
+    local pins="$root/bench/designs/$d.pins.zon" board="$root/boards/de0-cv.zon"
+    if [ -f "$pins" ]; then
+        "$root/zig-out/bin/tishtrya" board dut.json "$board" "$pins"
+        "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --board "$board" --pins "$pins" \
+            --press SW0@0-3 --outputs q --skip 4 --trace engine.trace --rewind 777
+        cmp vhdl.trace engine.trace
+    fi
 }
 
 check_cells() {

@@ -23,6 +23,8 @@ hardware (VGA, audio, buttons), then check it against a real board.
 clock by clock. The GPU engine, the virtual board window and the real board
 check are not there yet.
 
+[**How to use it**](doc/usage.md): run a design on a virtual board.
+
 ## Name
 
 Tishtrya (تیشتر) is the yazata of the star Sirius in the Avesta. He loses his
@@ -34,6 +36,14 @@ is honoured, and the rains return.
 - Make writing and debugging VHDL a better experience.
 - Grow an open community in a field dominated by closed tools.
 - Let AI agents observe everything a person can: signals, frames, audio, UI.
+
+## The guinea pig
+
+[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL) is the test
+subject of this project: a complete game in VHDL with a VGA screen, made for the
+Terasic DE0-CV board. New features are tried on it, and most speeds in the docs
+are measured with it. Tishtrya itself is general and contains nothing made only
+for this game.
 
 ## Planned stack
 

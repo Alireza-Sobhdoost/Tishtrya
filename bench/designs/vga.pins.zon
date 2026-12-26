@@ -1,0 +1,11 @@
+// Connects vga.vhd to a board with VGA and switches, such as boards/de0-cv.zon.
+// The reset is on a switch, because it is active high and RESET_N is not.
+.{
+    .{ .board = "CLOCK_50", .design = "clk" },
+    .{ .board = "SW[0]", .design = "rst" },
+    .{ .board = "VGA_HS", .design = "q[0]" },
+    .{ .board = "VGA_VS", .design = "q[1]" },
+    .{ .board = "VGA_R", .design = "q[15:12]" },
+    .{ .board = "VGA_G", .design = "q[11:8]" },
+    .{ .board = "VGA_B", .design = "q[7:4]" },
+}

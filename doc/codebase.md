@@ -13,7 +13,7 @@ Tishtrya/
 ├── CLAUDE.md             rules for working in this repository
 ├── assets/               logos
 ├── build.zig             builds and tests src/
-├── build.zig.zon         the Zig packages we use and the Zig version
+├── build.zig.zon         the Zig packages we use (none yet) and the Zig version
 ├── src/                  Phases 1 and 2: the tishtrya program
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
@@ -21,7 +21,9 @@ Tishtrya/
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
 │   ├── operations.zig    what every kind of cell calculates, for that code
+│   ├── board.zig         connects a board to a design
 │   └── run.zig           the run command: inputs, trace, speed
+├── boards/               board files, one per board, for every design
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
 ├── tests/
@@ -32,7 +34,9 @@ Tishtrya/
 │   ├── compare.awk       compares two traces
 │   └── expected/         the report expected for each design
 ├── doc/
+│   ├── usage.md          how to use Tishtrya
 │   ├── codebase.md       this file
+│   ├── roadmap.md        phases and key decisions
 │   ├── hybrid-mapping.md ideas for dividing work between CPU and GPU
 │   └── previous-work/    related papers and projects
 └── bench/                Phase 0: the speed to beat
@@ -70,6 +74,8 @@ Tishtrya/
        ▼
     Engine ◄── src/compile.zig      optional: the steps as machine code
        │
+       │ ◄──── src/board.zig        optional: a board and its pins
+       │
        └── src/run.zig ───────────────────► trace of the outputs, speed
 ```
 
@@ -81,8 +87,11 @@ Tishtrya/
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
+| `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/main.zig` | Zig | Command line; prints the report |
+| `boards/*.zon` | Zig data | One board each: its clocks, reset, buttons, lights and screen |
+| `bench/designs/*.pins.zon` | Zig data | Connects a design with other names to a board |
 | `build.zig` | Zig | Build instructions |
 | `build.zig.zon` | Zig data | Project name, Zig version, and the exact version and checksum of every package |
 
@@ -134,6 +143,20 @@ All values are in one array, so saving the whole design is one copy:
 | `changed` | Only steps with a changed input. A changed result wakes the steps that use it |
 | `compiled` | The same, in groups of up to 100 steps, as machine code, and without results that nobody takes. Needs the Zig compiler |
 
+### How `board.zig` connects a board
+
+```
+ boards/NAME.zon    KEY[0] is a button, active low      one per board
+        │
+        │   pins file: KEY[0] is "start" here           only if names differ
+        ▼
+ ports of the design
+```
+
+The board file knows nothing about a design, so every project can use it. Parts
+that a design does not use are left out. The formats are described in
+[usage.md](usage.md#3-connect-it-to-a-board).
+
 ### How `compile.zig` works
 
 This is not a VHDL compiler. GHDL and Yosys still read the VHDL; this step
@@ -183,6 +206,7 @@ For every design in `bench/designs`:
    ├────────────┼──────────► GHDL ──────────────┘
                 ├──► tishtrya report ──► equal to tests/expected/?
                 └──► tishtrya run ─────► equal to GHDL on every clock?
+                     (`vga` once more on the DE0-CV)
 ```
 
 Then every kind of cell, in odd widths up to 130 bits:

@@ -5,6 +5,7 @@ const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const Engine = @import("engine.zig").Engine;
 const compile = @import("compile.zig");
+const board = @import("board.zig");
 const Mode = @import("engine.zig").Mode;
 
 pub const usage =
@@ -13,6 +14,11 @@ pub const usage =
     \\Run a design.  Clocks are counted from 0.  In every clock the inputs change
     \\first, then the outputs are written to the trace, then the clock rises.
     \\
+    \\  --board FILE             use the clocks, reset and buttons of a board file
+    \\  --pins FILE              which port of the design is which pin of the board;
+    \\                           needed only if the names differ
+    \\  --press NAME             press a button or switch of the board
+    \\  --press NAME@A-B         the same, only in clocks A to B
     \\  --clock NAME             input that is the clock; may be repeated
     \\                           (default: every input that clocks a register)
     \\  --set NAME=VALUE         give an input a value
@@ -31,10 +37,14 @@ pub const usage =
     \\
 ;
 
-const Change = struct { input: u32, value: u64, first: u64 = 0, last: u64 = std.math.maxInt(u64) };
+/// Gives some bits of an input a value.
+const Change = struct { input: u32, mask: u64 = std.math.maxInt(u64), value: u64, first: u64 = 0, last: u64 = std.math.maxInt(u64) };
 
 const Options = struct {
     clocks: u64,
+    board: ?[]const u8 = null,
+    pins: ?[]const u8 = null,
+    presses: std.ArrayList([]const u8) = .empty,
     clock_names: std.ArrayList([]const u8) = .empty,
     changes: std.ArrayList([]const u8) = .empty,
     random: std.ArrayList([]const u8) = .empty,
@@ -53,8 +63,11 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
     var i: usize = 1;
     while (i + 1 < args.len) : (i += 2) {
         const value = args[i + 1];
-        const Name = enum { @"--clock", @"--set", @"--random", @"--trace", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--group" };
+        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--group" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return null) {
+            .@"--board" => o.board = value,
+            .@"--pins" => o.pins = value,
+            .@"--press" => try o.presses.append(arena, value),
             .@"--clock" => try o.clock_names.append(arena, value),
             .@"--set" => try o.changes.append(arena, value),
             .@"--random" => try o.random.append(arena, value),
@@ -66,6 +79,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
             .@"--rewind" => o.rewind = std.fmt.parseInt(u64, value, 10) catch return null,
         }
     }
+    if (o.board == null and (o.pins != null or o.presses.items.len != 0)) return null;
     return if (i == args.len) o else null;
 }
 
@@ -75,6 +89,10 @@ const Run = struct {
     changes: []const Change,
     random: []const u32,
     outputs: []const u32,
+    /// The value that each input should have.
+    levels: []u64,
+    /// The inputs that `random` and `changes` use.
+    used: []const u32,
     buffer: []u64,
     skip: u64,
     random_value: u32 = 1,
@@ -82,8 +100,11 @@ const Run = struct {
     /// Runs one clock and writes its line, unless `out` is null.
     fn clock(r: *Run, number: u64, out: ?*std.Io.Writer) !void {
         const e = &r.engine;
-        for (r.random) |input| e.set(input, r.random_value);
-        for (r.changes) |c| if (number >= c.first and number <= c.last) e.set(c.input, c.value);
+        for (r.random) |input| r.levels[input] = r.random_value;
+        for (r.changes) |c| if (number >= c.first and number <= c.last) {
+            r.levels[c.input] = (r.levels[c.input] & ~c.mask) | (c.value & c.mask);
+        };
+        for (r.used) |input| e.set(input, r.levels[input]);
         for (r.clocks) |c| e.set(c, 0);
         try e.settle();
         if (out) |w| if (number >= r.skip) {
@@ -107,7 +128,7 @@ const Run = struct {
 };
 
 pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !void {
-    var r = try prepare(arena, n, a, o, problem);
+    var r = try prepare(io, arena, n, a, o, problem);
     if (o.mode == .compiled) {
         const home = environ.get("HOME") orelse ".";
         var options: compile.Options = .{ .cache = if (environ.get("XDG_CACHE_HOME")) |d|
@@ -119,6 +140,7 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         try compile.apply(io, arena, &r.engine, &options, problem);
     }
     const saved = try arena.alloc(u64, r.engine.values.len);
+    const saved_levels = try arena.alloc(u64, r.levels.len);
 
     var buffer: [1 << 16]u8 = undefined;
     var file: ?std.Io.File = null;
@@ -135,9 +157,11 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         if (o.rewind != 0) {
             // Run ahead without writing, then go back and do it for real.
             r.engine.save(saved);
+            @memcpy(saved_levels, r.levels);
             const random_value = r.random_value;
             for (number..last) |i| try r.clock(i, null);
             r.engine.restore(saved);
+            @memcpy(r.levels, saved_levels);
             r.random_value = random_value;
         }
         while (number < last) : (number += 1) try r.clock(number, out);
@@ -157,19 +181,38 @@ fn fail(arena: std.mem.Allocator, problem: *nl.Problem, comptime fmt: []const u8
     return error.BadNetlist;
 }
 
-fn prepare(arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
+fn prepare(io: std.Io, arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const Options, problem: *nl.Problem) !Run {
     const e = try Engine.init(arena, n, a, if (o.mode == .compiled) .changed else o.mode, problem);
+
+    const b: ?board.Board = if (o.board) |path| try board.read(io, arena, path, o.pins, &e, problem) else null;
 
     var clocks: std.ArrayList(u32) = .empty;
     for (o.clock_names.items) |name| try clocks.append(arena, e.findInput(name) orelse
         return fail(arena, problem, "no input called {s}", .{name}));
-    if (o.clock_names.items.len == 0) for (a.clocks) |c| if (c.from_input) if (e.findInput(c.name)) |i| try clocks.append(arena, i);
+    if (o.clock_names.items.len == 0) if (b) |x| try clocks.appendSlice(arena, x.clocks) else for (a.clocks) |c| if (c.from_input) if (e.findInput(c.name)) |i| try clocks.append(arena, i);
 
     var random: std.ArrayList(u32) = .empty;
     for (o.random.items) |name| try random.append(arena, e.findInput(name) orelse
         return fail(arena, problem, "no input called {s}", .{name}));
 
     var changes: std.ArrayList(Change) = .empty;
+    if (b) |*x| {
+        for ([_][]const board.Part{ x.buttons, x.switches }) |list|
+            for (list) |*p| try changes.append(arena, .{ .input = p.pin.port, .mask = p.pin.mask(), .value = p.bits(false) });
+        if (x.reset) |*p| {
+            try changes.append(arena, .{ .input = p.pin.port, .mask = p.pin.mask(), .value = p.bits(false) });
+            if (x.reset_clocks != 0) try changes.append(arena, .{ .input = p.pin.port, .mask = p.pin.mask(), .value = p.bits(true), .last = x.reset_clocks - 1 });
+        }
+        for (o.presses.items) |text| {
+            const at = std.mem.indexOfScalar(u8, text, '@') orelse text.len;
+            const p = x.findControl(text[0..at]) orelse
+                return fail(arena, problem, "the board has no button or switch called {s} that the design uses", .{text[0..at]});
+            var c: Change = .{ .input = p.pin.port, .mask = p.pin.mask(), .value = p.bits(true) };
+            if (at != text.len and !parseTime(text[at + 1 ..], &c))
+                return fail(arena, problem, "cannot understand --press {s}", .{text});
+            try changes.append(arena, c);
+        }
+    }
     for (o.changes.items) |text| try changes.append(arena, parseChange(&e, text) orelse
         return fail(arena, problem, "cannot understand --set {s}", .{text}));
 
@@ -180,6 +223,12 @@ fn prepare(arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.An
             return fail(arena, problem, "no output called {s}", .{name}));
     } else for (0..e.outputs.len) |i| try outputs.append(arena, @intCast(i));
 
+    var used: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+    for (random.items) |i| try used.put(arena, i, {});
+    for (changes.items) |c| try used.put(arena, c.input, {});
+    const levels = try arena.alloc(u64, e.inputs.len);
+    @memset(levels, 0);
+
     var widest: usize = 64;
     for (e.outputs) |p| widest = @max(widest, p.value.width);
     return .{
@@ -188,6 +237,8 @@ fn prepare(arena: std.mem.Allocator, n: *const nl.Netlist, a: *const analysis.An
         .changes = changes.items,
         .random = random.items,
         .outputs = outputs.items,
+        .levels = levels,
+        .used = used.keys(),
         .buffer = try arena.alloc(u64, widest / 64 + 1),
         .skip = o.skip,
     };
@@ -201,10 +252,14 @@ fn parseChange(e: *const Engine, text: []const u8) ?Change {
         .input = e.findInput(text[0..equals]) orelse return null,
         .value = std.fmt.parseInt(u64, text[equals + 1 .. at orelse text.len], 0) catch return null,
     };
-    if (at) |i| {
-        const dash = std.mem.indexOfScalarPos(u8, text, i, '-') orelse return null;
-        c.first = std.fmt.parseInt(u64, text[i + 1 .. dash], 10) catch return null;
-        c.last = std.fmt.parseInt(u64, text[dash + 1 ..], 10) catch return null;
-    }
+    if (at) |i| if (!parseTime(text[i + 1 ..], &c)) return null;
     return c;
+}
+
+/// FIRST-LAST
+fn parseTime(text: []const u8, c: *Change) bool {
+    const dash = std.mem.indexOfScalar(u8, text, '-') orelse return false;
+    c.first = std.fmt.parseInt(u64, text[0..dash], 10) catch return false;
+    c.last = std.fmt.parseInt(u64, text[dash + 1 ..], 10) catch return false;
+    return c.first <= c.last;
 }
