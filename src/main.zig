@@ -122,6 +122,7 @@ test {
     _ = run;
     _ = board;
     _ = import;
+    _ = @import("screen.zig");
     _ = @import("pinfile.zig");
     _ = @import("operations.zig");
 }

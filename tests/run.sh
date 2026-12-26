@@ -4,7 +4,8 @@
 #   2. simulates that same netlist file and compares it with GHDL on every clock,
 #   3. loads it with tishtrya and compares the report with tests/expected/,
 #   4. runs it in the engine, in every mode, and compares that with GHDL too.
-#   5. does that once more on a board, if the design has a pins file.
+#   5. does that once more on a board, if the design has a pins file, and
+#      compares a picture of its screen with tests/expected/.
 # Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
@@ -65,6 +66,11 @@ check() {
         # A Quartus file must give the same connections as our own pins file.
         diff <("$root/zig-out/bin/tishtrya" board dut.json "$board" "$pins") \
             <("$root/zig-out/bin/tishtrya" board dut.json "$board" "$root/tests/$d.qsf")
+        # Its second picture.  The expected one was compared with vga_probe, a
+        # monitor written in VHDL, in GHDL.  Rewinding must not change it.
+        "$root/zig-out/bin/tishtrya" run dut.json 2500000 --board "$board" --pins "$pins" \
+            --press SW0@0-3 --mode compiled --rewind 500000 --picture picture.png
+        cmp picture.png "$root/tests/expected/$d.png"
     fi
 }
 

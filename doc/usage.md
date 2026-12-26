@@ -5,12 +5,12 @@ How to run a VHDL design on a virtual board. Every example uses
 that serves as Tishtrya's guinea pig. How Tishtrya works inside is in
 [codebase.md](codebase.md).
 
-There is no window yet, see the [roadmap](roadmap.md). For now the result is a
-text file with the outputs of every clock.
+There is no window yet, see the [roadmap](roadmap.md). For now you get pictures
+of the screen, or a text file with the outputs of every clock.
 
 ```
  your VHDL ──► netlist.sh ──► NETLIST.json ──┐
-                                             ├──► tishtrya run ──► outputs, speed
+                                             ├──► tishtrya run ──► pictures, outputs
  boards/de0-cv.zon ──────────────────────────┤
  your .qsf, only if your names differ ───────┘
 ```
@@ -105,12 +105,21 @@ Bits are counted from 0 at the right.
 
 ## 4. Run it
 
-This runs 900,000 clocks and holds a button down for a while:
+This presses the start button for one millisecond and saves the picture:
 
 ```sh
-tishtrya run game.json 900000 --board boards/de0-cv.zon \
-    --press KEY2@50000-99999 --mode compiled --trace out.txt
+tishtrya run game.json 2600000 --board boards/de0-cv.zon \
+    --press KEY2@50000-99999 --mode compiled --picture game.png
 ```
+
+```
+2600000 clocks in 1.84 s: 1413779 clocks per second, 1467 of 12053 steps per clock
+2 pictures of 640 x 480, 59.5 per second on the board
+note: the picture starts at column 112, line 12 after the syncs; 144 and 35 are standard
+```
+
+The note is about this game: its back and front porch are swapped. The virtual
+screen adjusts itself, like a real monitor.
 
 | Option | Meaning |
 | --- | --- |
@@ -119,11 +128,15 @@ tishtrya run game.json 900000 --board boards/de0-cv.zon \
 | `--press KEY2@A-B` | Hold a button, or switch on a switch, from clock A to B |
 | `--press SW0` | The same, all the time |
 | `--mode compiled` | Fastest. The first run of a design first builds it, which took 26 seconds for Butterfly-Escape |
+| `--picture FILE.png` | Save the last complete picture |
+| `--pictures FOLDER` | Save every picture: `0001.png`, `0002.png`, ... |
 | `--trace FILE` | Write the outputs in hex, one line per clock |
 | `--outputs A,B` | Only these outputs, in this order |
 
 `tishtrya` without arguments lists all options. Time is counted in clocks: at
-50 MHz, 50,000 clocks are one millisecond, and one VGA picture is 840,000.
+50 MHz, 50,000 clocks are one millisecond, and one VGA picture is 840,000. The
+first complete picture can take two of those, because it starts with a vsync.
+The screen shows 640 x 480 only, for now.
 
 ## Add your own board
 
@@ -176,10 +189,13 @@ or lit; without it, 1 is.
 
 | Message | What to do |
 | --- | --- |
+| `This GHDL is too old` | Install a newer GHDL, or put the right one first on `PATH` |
 | `the design uses no clock of this board` | Add the pin file of your project |
 | `the design has no input called ...` | A name in the pins file is wrong; the message lists the right ones |
 | `the board has no pin called ...` | Look at the names in the board file |
 | `the pin file is for chip ...` | The project was made for another board |
 | `they must be neighbouring bits` | The colours or segments are spread over your ports, which is not possible yet |
+| `no complete picture yet` | Run more clocks; the message says how many |
+| `the design uses no screen of this board` | Connect the VGA pins, for example with your `.qsf` file |
 | `two parts of the board drive the same input` | One port is connected twice |
 | `the design never settles` | A register triggers itself through its own clock or reset |

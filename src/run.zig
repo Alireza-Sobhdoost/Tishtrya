@@ -6,6 +6,8 @@ const analysis = @import("analysis.zig");
 const Engine = @import("engine.zig").Engine;
 const compile = @import("compile.zig");
 const board = @import("board.zig");
+const screen = @import("screen.zig");
+const png = @import("png.zig");
 const Mode = @import("engine.zig").Mode;
 
 pub const usage =
@@ -25,6 +27,8 @@ pub const usage =
     \\  --set NAME=VALUE         give an input a value
     \\  --set NAME=VALUE@A-B     the same, only in clocks A to B; later options win
     \\  --random NAME            new pseudo-random value every clock (xorshift32)
+    \\  --picture FILE.png       save the last picture of the screen
+    \\  --pictures FOLDER        save every picture: 0001.png, 0002.png, ...
     \\  --trace FILE             write the outputs in hex, one line per clock
     \\  --outputs A,B,...        only these outputs, in this order
     \\  --skip N                 leave the first N clocks out of the trace
@@ -50,6 +54,8 @@ const Options = struct {
     changes: std.ArrayList([]const u8) = .empty,
     random: std.ArrayList([]const u8) = .empty,
     trace: ?[]const u8 = null,
+    picture: ?[]const u8 = null,
+    pictures: ?[]const u8 = null,
     outputs: ?[]const u8 = null,
     skip: u64 = 0,
     mode: Mode = .changed,
@@ -64,7 +70,7 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
     var i: usize = 1;
     while (i + 1 < args.len) : (i += 2) {
         const value = args[i + 1];
-        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--group" };
+        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--group" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return null) {
             .@"--board" => o.board = value,
             .@"--pins" => o.pins = value,
@@ -73,6 +79,8 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
             .@"--set" => try o.changes.append(arena, value),
             .@"--random" => try o.random.append(arena, value),
             .@"--trace" => o.trace = value,
+            .@"--picture" => o.picture = value,
+            .@"--pictures" => o.pictures = value,
             .@"--outputs" => o.outputs = value,
             .@"--skip" => o.skip = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--mode" => o.mode = std.meta.stringToEnum(Mode, value) orelse return null,
@@ -80,12 +88,13 @@ pub fn parse(arena: std.mem.Allocator, args: []const [:0]const u8) !?Options {
             .@"--rewind" => o.rewind = std.fmt.parseInt(u64, value, 10) catch return null,
         }
     }
-    if (o.board == null and (o.pins != null or o.presses.items.len != 0)) return null;
+    if (o.board == null and (o.pins != null or o.presses.items.len != 0 or o.picture != null or o.pictures != null)) return null;
     return if (i == args.len) o else null;
 }
 
 const Run = struct {
     engine: Engine,
+    board: ?board.Board,
     clocks: []const u32,
     changes: []const Change,
     random: []const u32,
@@ -98,8 +107,9 @@ const Run = struct {
     skip: u64,
     random_value: u32 = 1,
 
-    /// Runs one clock and writes its line, unless `out` is null.
-    fn clock(r: *Run, number: u64, out: ?*std.Io.Writer) !void {
+    /// Runs one clock.  Writes its line to `out` and shows it to `monitor`, unless
+    /// they are null.  Returns true if the monitor has a new picture.
+    fn clock(r: *Run, number: u64, out: ?*std.Io.Writer, monitor: ?*screen.Monitor) !bool {
         const e = &r.engine;
         for (r.random) |input| r.levels[input] = r.random_value;
         for (r.changes) |c| if (number >= c.first and number <= c.last) {
@@ -120,11 +130,13 @@ const Run = struct {
             }
             try w.writeByte('\n');
         };
+        const new_picture = if (monitor) |m| m.tick(screen.Cable{ .engine = e, .pins = &r.board.?.screen.? }) else false;
         for (r.clocks) |c| e.set(c, 1);
         try e.settle();
         r.random_value ^= r.random_value << 13;
         r.random_value ^= r.random_value >> 17;
         r.random_value ^= r.random_value << 5;
+        return new_picture;
     }
 };
 
@@ -151,6 +163,14 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     var writer = if (file) |f| f.writer(io, &buffer) else null;
     const out: ?*std.Io.Writer = if (writer) |*w| &w.interface else null;
 
+    var monitor: ?screen.Monitor = null;
+    if (o.picture != null or o.pictures != null) {
+        if (r.board.?.screen == null) return fail(arena, problem, "the design uses no screen of this board", .{});
+        monitor = try .init(arena);
+    }
+    if (o.pictures) |path| std.Io.Dir.cwd().createDirPath(io, path) catch |e|
+        return fail(arena, problem, "cannot make the folder {s}: {s}", .{ path, @errorName(e) });
+
     const start = std.Io.Clock.awake.now(io);
     var number: u64 = 0;
     while (number < o.clocks) {
@@ -160,12 +180,18 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
             r.engine.save(saved);
             @memcpy(saved_levels, r.levels);
             const random_value = r.random_value;
-            for (number..last) |i| try r.clock(i, null);
+            for (number..last) |i| _ = try r.clock(i, null, null);
             r.engine.restore(saved);
             @memcpy(r.levels, saved_levels);
             r.random_value = random_value;
         }
-        while (number < last) : (number += 1) try r.clock(number, out);
+        while (number < last) : (number += 1) {
+            const new_picture = try r.clock(number, out, if (monitor) |*m| m else null);
+            if (new_picture) if (o.pictures) |folder| {
+                const path = try std.fmt.allocPrint(arena, "{s}/{d:0>4}.png", .{ folder, monitor.?.pictures });
+                try savePicture(io, arena, path, &monitor.?, problem);
+            };
+        }
     }
     if (out) |w| try w.flush();
     const seconds = @as(f64, @floatFromInt(start.untilNow(io, .awake).toNanoseconds())) / 1e9;
@@ -175,6 +201,29 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
         clocks / seconds,   @as(f64, @floatFromInt(r.engine.steps_done)) / @max(1, clocks),
         r.engine.steps.len,
     });
+    const m = if (monitor) |*m| m else return;
+    if (m.pictures == 0) {
+        if (o.picture != null) return fail(arena, problem, "no complete picture yet. The first one ends after about {d} clocks", .{
+            // It starts at the first vsync, which can be a whole frame away.
+            2 * r.board.?.hz / 59,
+        });
+        std.debug.print("no complete picture yet\n", .{});
+        return;
+    }
+    if (o.picture) |path| try savePicture(io, arena, path, m, problem);
+    std.debug.print("{d} pictures of {d} x {d}, {d:.1} per second on the board\n", .{
+        m.pictures, screen.width, screen.height, @as(f64, @floatFromInt(r.board.?.hz)) / @as(f64, @floatFromInt(m.frame_clocks)),
+    });
+    if (!m.isStandard()) std.debug.print("warning: {d} lines per picture instead of 525. Only 640 x 480 works for now\n", .{m.lines});
+    if (m.isMoved()) std.debug.print("note: the picture starts at column {d}, line {d} after the syncs; {d} and {d} are standard\n", .{ m.x0, m.y0, screen.standard_x, m.expected_y });
+}
+
+fn savePicture(io: std.Io, arena: std.mem.Allocator, path: []const u8, m: *const screen.Monitor, problem: *nl.Problem) !void {
+    const gpa = std.heap.smp_allocator;
+    const data = try png.encodeRgb(gpa, m.picture, screen.width, screen.height, 6);
+    defer gpa.free(data);
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data }) catch |e|
+        return fail(arena, problem, "cannot write {s}: {s}", .{ path, @errorName(e) });
 }
 
 fn fail(arena: std.mem.Allocator, problem: *nl.Problem, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
@@ -234,6 +283,7 @@ fn prepare(io: std.Io, arena: std.mem.Allocator, n: *const nl.Netlist, a: *const
     for (e.outputs) |p| widest = @max(widest, p.value.width);
     return .{
         .engine = e,
+        .board = b,
         .clocks = clocks.items,
         .changes = changes.items,
         .random = random.items,

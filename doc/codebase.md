@@ -24,7 +24,9 @@ Tishtrya/
 │   ├── board.zig         connects a board to a design
 │   ├── pinfile.zig       reads .qsf, .xdc, .lpf and .pcf files
 │   ├── import.zig        the import command: pin file to board file
-│   └── run.zig           the run command: inputs, trace, speed
+│   ├── screen.zig        virtual VGA monitor: signals to pictures
+│   ├── png.zig           writes PNG files
+│   └── run.zig           the run command: inputs, trace, pictures, speed
 ├── boards/               board files, one per board, for every design
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
@@ -92,6 +94,8 @@ Tishtrya/
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
 | `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, Lattice and iCE40 tools |
 | `src/import.zig` | Zig | `tishtrya import`: makes a board file, by recognising parts from their names |
+| `src/screen.zig` | Zig | Virtual VGA monitor: finds the syncs, reads every pixel in its middle, adjusts the position |
+| `src/png.zig` | Zig | Writes a picture as PNG |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `boards/*.zon` | Zig data | One board each: its clocks, reset, buttons, lights and screen |
@@ -165,6 +169,25 @@ The board file knows nothing about a design, so every project can use it. Parts
 that a design does not use are left out. The formats are described in
 [usage.md](usage.md#3-connect-it-to-a-board).
 
+### How `screen.zig` makes a picture
+
+```
+ once per clock:  hsync, vsync, colours
+        │
+        │  hsync begins: new line. Clocks since the last one / 800 = one pixel
+        │  vsync begins: new frame
+        ▼
+ raster, 800 x 525   every pixel read in its middle, also the invisible ones
+        │
+        │  frame complete: where is something visible?
+        │  outside the standard window: move the window there
+        ▼
+ picture, 640 x 480 ──► png.zig
+```
+
+It sees only the pins, so it works for every design and does not need to know
+how the design makes its pixel clock.
+
 ### How `compile.zig` works
 
 This is not a VHDL compiler. GHDL and Yosys still read the VHDL; this step
@@ -214,7 +237,8 @@ For every design in `bench/designs`:
    ├────────────┼──────────► GHDL ──────────────┘
                 ├──► tishtrya report ──► equal to tests/expected/?
                 └──► tishtrya run ─────► equal to GHDL on every clock?
-                     (`vga` once more on the DE0-CV)
+                     (`vga` once more on the DE0-CV,
+                      with a picture of its screen)
 ```
 
 Then every kind of cell, in odd widths up to 130 bits:
@@ -232,6 +256,7 @@ Then every kind of cell, in odd widths up to 130 bits:
 | `vga.qsf` | Pins of `vga`, as Quartus writes them |
 | `cells.sh` | Writes about 650 random cells and memories; the same ones for the same seed |
 | `cells_tb.sh` | Writes the test bench for them |
+| `expected/` | Reports, and a picture that was compared with a monitor written in VHDL |
 | `compare.awk` | Compares two traces; an undefined digit matches anything |
 
 ## `bench/run.sh`: GHDL against Verilator

@@ -20,7 +20,17 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 ghdl -i "${flags[@]}" "${files[@]}"
 ghdl -m "${flags[@]}" "$top" > ghdl.log 2>&1 || { cat ghdl.log >&2; exit 1; }
-ghdl --synth "${flags[@]}" --out=verilog "$top" > top.v 2> ghdl.log || { cat ghdl.log >&2; exit 1; }
+ghdl --synth "${flags[@]}" --out=verilog "$top" > top.v 2> ghdl.log || {
+    if grep -q INTEGER_ABSOLUTE ghdl.log; then
+        echo "This GHDL is too old: it cannot synthesize abs()." >&2
+        echo "  used: $(command -v ghdl), $(ghdl --version | head -n 1)" >&2
+        echo "Put a GHDL from 2026-12-25 or later first on PATH." >&2
+    else
+        # Every error once, without the notes
+        grep -A 2 ':error:' ghdl.log | awk '!seen[$0]++' >&2 || cat ghdl.log >&2
+    fi
+    exit 1
+}
 
 # Whole adders, multipliers and memories are kept.  memory_collect leaves read
 # registers outside the memory, so the memory itself only has unclocked reads.
