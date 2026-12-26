@@ -4,6 +4,7 @@
 #      `tishtrya serve`, which must end with exactly the same picture,
 #   2. runs on a slower board, which must give that board's real speed,
 #   3. runs without a board, and with a file that is not a netlist.
+# The first one also on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
 #
 # Needs zig (or ZIG=/path/to/zig), ghdl and yosys on PATH.  To keep the pictures
 # of the window: app/tests/run.sh FOLDER
@@ -35,11 +36,19 @@ window() { # NAME SCRIPT ARGUMENTS
     fi
 }
 
-window play "$root/app/tests/play.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode compiled
-(cd play && { cat recording-*.jsonl; echo '{"do":"picture","file":"again.png"}'; } |
-    "$work/root/bin/tishtrya" serve "$work/vga.json" --board "$board" --pins "$pins" --mode compiled > answers &&
-    ! grep -v '"ok":true' answers && cmp picture-*.png again.png)
-echo "play: serve gives the same picture"
+modes=(compiled)
+if nvidia-smi -L > /dev/null 2>&1 && command -v "${NVCC:-nvcc}" > /dev/null; then
+    modes+=(gpu)
+else
+    echo "GPU: SKIPPED, no NVIDIA GPU or no nvcc here"
+fi
+for mode in "${modes[@]}"; do
+    window "play_$mode" "$root/app/tests/play.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode "$mode"
+    (cd "play_$mode" && { cat recording-*.jsonl; echo '{"do":"picture","file":"again.png"}'; } |
+        "$work/root/bin/tishtrya" serve "$work/vga.json" --board "$board" --pins "$pins" --mode compiled > answers &&
+        ! grep -v '"ok":true' answers && cmp picture-*.png again.png)
+    echo "play_$mode: serve gives the same picture"
+done
 
 sed 's/50000000/5000000/' "$board" > slow.zon
 ! cmp -s "$board" slow.zon
@@ -52,4 +61,4 @@ printf 'expect failed\nshot window.png\n' > broken.txt
 window broken "$work/broken.txt" "$root/app/tests/play.txt" --mode compiled & pids+=($!)
 for p in "${pids[@]}"; do wait "$p"; done
 
-[ $# -eq 0 ] || for d in play slow no_board broken; do cp $d/window.png "$1/$d.png"; done
+[ $# -eq 0 ] || for d in play_compiled slow no_board broken; do cp $d/window.png "$1/$d.png"; done

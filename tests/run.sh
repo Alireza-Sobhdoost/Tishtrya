@@ -42,7 +42,7 @@ fi
 # checks that the GPU really had something to do.
 on_gpu() {
     "$root/zig-out/bin/tishtrya" run "$@" --mode gpu 2> gpu.txt || { cat gpu.txt; return 1; }
-    grep '^GPU: [1-9][0-9]* pieces of' gpu.txt || { cat gpu.txt; return 1; }
+    grep '^GPU: [1-9][0-9]* pieces in' gpu.txt || { cat gpu.txt; return 1; }
 }
 
 check() {
@@ -132,7 +132,7 @@ check() {
         # A recording, played twice in one go, must give the same answers and
         # picture both times, in every mode, and with many pieces at once.
         local mode play="$root/tests/play.jsonl"
-        for mode in everything changed "compiled --threads 1" "compiled --threads 4 --piece 3000"; do
+        for mode in everything changed "compiled --threads 1" "compiled --threads 4 --piece 3000" ${gpu:+gpu}; do
             # shellcheck disable=SC2086
             { cat "$play"; echo '{"do":"load","name":"start"}'; tail -n +5 "$play"; } |
                 "$root/zig-out/bin/tishtrya" serve dut.json --board "$board" --pins "$pins" --mode $mode > "$mode.answers"
@@ -142,13 +142,13 @@ check() {
             cmp everything.answers "$mode.answers"
         done
         # Buttons pressed and released, and a jump back, while many pieces run.
-        for mode in "--threads 1" "--threads 4 --piece 3000"; do
+        for mode in "compiled --threads 1" "compiled --threads 4 --piece 3000" ${gpu:+gpu}; do
             # shellcheck disable=SC2086
-            "$root/zig-out/bin/tishtrya" serve dut.json --board "$board" --pins "$pins" --mode compiled $mode \
+            "$root/zig-out/bin/tishtrya" serve dut.json --board "$board" --pins "$pins" --mode $mode \
                 < "$root/tests/buttons.jsonl" > "buttons $mode.answers"
+            cmp "buttons compiled --threads 1.answers" "buttons $mode.answers"
         done
-        cmp "buttons --threads 1.answers" "buttons --threads 4 --piece 3000.answers"
-        [ "$(grep -c '"ok":true' "buttons --threads 1.answers")" -eq "$(wc -l < "$root/tests/buttons.jsonl")" ]
+        [ "$(grep -c '"ok":true' "buttons compiled --threads 1.answers")" -eq "$(wc -l < "$root/tests/buttons.jsonl")" ]
     fi
 }
 

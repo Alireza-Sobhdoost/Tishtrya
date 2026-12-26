@@ -8,6 +8,9 @@
 //!   expect NAME on|off         a light, button or switch, by its name
 //!   expect paused|running|failed
 //!   expect speed N             million clocks per second, 3% more or less
+//!   expect gap MS              no picture came later than this after the one before,
+//!                              since the last `expect gap` or `forget gap`
+//!   forget gap                 begin to measure that
 //!   shot FILE.png              picture of the window
 //!
 //!   SDL_VIDEODRIVER=offscreen check SCRIPT WIDTH HEIGHT NETLIST.json [options]
@@ -55,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
     while (lines.next()) |line| {
         errdefer std.debug.print("failed at: {s}\n", .{line});
         var words = std.mem.tokenizeScalar(u8, line, ' ');
-        const Word = enum { wait, click, down, up, key, expect, shot };
+        const Word = enum { wait, click, down, up, key, expect, forget, shot };
         const word = std.meta.stringToEnum(Word, words.next().?).?;
         const name = words.next().?;
         switch (word) {
@@ -75,7 +78,14 @@ pub fn main(init: std.process.Init) !void {
                 t.key(if (std.mem.eql(u8, name, "space")) ' ' else name[0], false);
                 try t.frame(null);
             },
-            .expect => {
+            .forget => t.gap = 0,
+            .expect => if (std.mem.eql(u8, name, "gap")) {
+                const most = try std.fmt.parseFloat(f64, words.next().?);
+                const gap = @as(f64, @floatFromInt(t.gap)) / 1e6;
+                std.debug.print("longest time between two pictures: {d:.0} ms\n", .{gap});
+                if (gap > most) return error.NotAsExpected;
+                t.gap = 0;
+            } else {
                 // The player answers from its own thread, so give it a moment.
                 var tries: u32 = 0;
                 while (!(try holds(&ui, name, words.peek()))) : (tries += 1) {
@@ -112,11 +122,21 @@ const Test = struct {
     backend: *Backend,
     win: *dvui.Window,
     ui: *main_window.Ui,
+    /// The last picture and when it came, and the longest time between two.
+    pictures: u64 = 0,
+    came: i96 = 0,
+    gap: i96 = 0,
 
     fn frame(t: *Test, shot: ?[]const u8) !void {
         try t.win.begin(t.win.beginWait(false));
         try t.backend.addAllEvents(t.win);
         try t.ui.frame(t.gpa);
+        const now = std.Io.Clock.awake.now(t.io).toNanoseconds();
+        if (t.ui.view.pictures != t.pictures) {
+            if (t.came != 0) t.gap = @max(t.gap, now - t.came);
+            t.pictures = t.ui.view.pictures;
+            t.came = now;
+        }
         _ = try t.win.end(.{ .manage_backend = shot == null });
         if (shot) |path| {
             try t.save(path);

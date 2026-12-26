@@ -6,6 +6,7 @@ const analysis = @import("analysis.zig");
 const Engine = @import("engine.zig").Engine;
 const compile = @import("compile.zig");
 const cuts = @import("cuts.zig");
+const Ahead = @import("ahead.zig").Ahead;
 const gpu = @import("gpu.zig");
 const board = @import("board.zig");
 const screen = @import("screen.zig");
@@ -47,7 +48,7 @@ pub const usage =
     \\                           (default: 2 less than the processor can, and none
     \\                           while that is not faster); 1 is none.  In gpu mode:
     \\                           the most pieces in a batch (default: 16384)
-    \\  --piece N                clocks in one piece (default: 20000, in gpu mode 800)
+    \\  --piece N                clocks in one piece (default: 20000, in gpu mode 400)
     \\  --rewind N               test save and restore: go back every N clocks and
     \\                           run them again
     \\  --predict N              predict the state N clocks ahead, again and again, and
@@ -127,6 +128,8 @@ pub const Run = struct {
     /// How many pieces of time to run at once.  Less than 2: none.
     threads: u32 = 1,
     piece: u64 = 0,
+    /// The most pieces in a batch on the GPU.
+    batch: u32 = 0,
     always_pieces: bool = false,
     gpu: ?*gpu.Gpu = null,
     board: ?board.Board,
@@ -228,7 +231,8 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         // One thread predicts, and one takes over the pieces.
         const processors: u32 = @intCast(std.Thread.getCpuCount() catch 1);
         r.threads = @min(256, o.threads orelse processors -| 2);
-        r.piece = o.piece orelse 20_000;
+        r.piece = o.piece orelse if (o.mode == .gpu) 400 else 20_000;
+        r.batch = o.threads orelse 16384;
         r.always_pieces = o.threads != null;
     }
     return r;
@@ -262,8 +266,8 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     var number: u64 = 0;
     const many: ?*pieces.Pieces = if (r.gpu == null and r.threads > 1 and o.rewind == 0 and guesses == null) try .create(io, &r, r.threads, r.piece) else null;
     defer if (many) |p| p.destroy();
-    const batches: ?*gpu.Batches = if (r.gpu) |g|
-        try .create(io, g, &r, o.threads orelse 16384, @intCast(o.piece orelse 800), .{ .text = out != null, .samples = monitor != null })
+    const batches: ?*Ahead = if (r.gpu != null)
+        try .create(io, &r, r.batch, @intCast(r.piece), .{ .text = out != null, .samples = monitor != null })
     else
         null;
     defer if (batches) |b| b.destroy();
@@ -308,9 +312,12 @@ pub fn run(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Env
     if (many) |p| if (p.statistics.pieces != 0) std.debug.print("{d} pieces of {d} clocks on {d} threads, {d} wrong predictions\n", .{
         p.statistics.pieces, p.length, r.threads, p.statistics.wrong,
     });
-    if (batches) |b| std.debug.print("GPU: {d} pieces of {d} clocks in {d} batches of up to {d}, {d} wrong predictions. {d:.2} s predicting, {d:.2} s on the GPU, {d:.2} s taking the results\n", .{
-        b.statistics.pieces, b.length, b.statistics.batches, b.count, b.statistics.wrong, inSeconds(b.statistics.predict), inSeconds(b.statistics.gpu), inSeconds(b.statistics.take),
-    });
+    if (batches) |b| {
+        const x = &b.batches.statistics;
+        std.debug.print("GPU: {d} pieces in {d} batches, {d} wrong predictions. {d:.2} s predicting, {d:.2} s on the GPU, {d:.2} s taking the results\n", .{
+            x.pieces, x.batches, x.wrong, inSeconds(x.predict), inSeconds(x.gpu), inSeconds(b.taking),
+        });
+    }
     const m = if (monitor) |*m| m else return;
     if (m.pictures == 0) {
         if (o.picture != null) return fail(arena, problem, "no complete picture yet. The first one ends after about {d} clocks", .{

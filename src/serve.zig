@@ -15,6 +15,7 @@ const png = @import("png.zig");
 const screen = @import("screen.zig");
 const run = @import("run.zig");
 const pieces = @import("pieces.zig");
+const Ahead = @import("ahead.zig").Ahead;
 const Allocator = std.mem.Allocator;
 const Json = std.json.Stringify;
 
@@ -93,6 +94,8 @@ pub const Session = struct {
     problem: *nl.Problem,
     /// Made when it is needed for the first time.
     many: ?*pieces.Pieces = null,
+    /// The same in gpu mode.
+    on_gpu: ?*Ahead = null,
 
     fn fail(s: *Session, scratch: Allocator, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
         s.problem.text = try std.fmt.allocPrint(scratch, fmt, args);
@@ -301,6 +304,13 @@ pub const Session = struct {
 
     /// Runs some clocks, many at once if that helps.  `to` needs no monitor.
     pub fn advance(s: *Session, to: pieces.Goal) !void {
+        if (s.r.gpu != null) {
+            if (s.on_gpu == null) s.on_gpu = try .create(s.io, &s.r, s.r.batch, @intCast(s.r.piece), .{ .text = false, .samples = s.monitor != null });
+            var goal = to;
+            if (s.monitor) |*m| goal.monitor = m;
+            s.clock = try s.on_gpu.?.next(&s.r, s.clock, &goal);
+            return;
+        }
         if (s.r.threads < 2) {
             // Not too long, because the window waits for it.
             for (0..1000) |_| {
@@ -318,11 +328,16 @@ pub const Session = struct {
     pub fn close(s: *Session) void {
         if (s.many) |p| p.destroy();
         s.many = null;
+        if (s.on_gpu) |a| a.destroy();
+        s.on_gpu = null;
+        if (s.r.gpu) |g| g.close();
+        s.r.gpu = null;
     }
 
     pub fn load(s: *Session, scratch: Allocator, name: []const u8) !void {
         const from = s.states.getPtr(name) orelse return s.fail(scratch, "nothing was saved as {s}", .{name});
         if (s.many) |p| p.forget();
+        if (s.on_gpu) |a| a.forget();
         s.r.engine.restore(from.values);
         @memcpy(s.r.levels, from.levels);
         s.r.random_value = from.random_value;
@@ -363,10 +378,6 @@ fn copyMonitor(to: *screen.Monitor, from: *const screen.Monitor) void {
 
 /// Makes a design ready for commands.
 pub fn open(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const run.Options, problem: *nl.Problem) !Session {
-    if (o.mode == .gpu) {
-        problem.text = "--mode gpu is only for tishtrya run; use --mode compiled here";
-        return error.BadNetlist;
-    }
     var r = try run.load(io, arena, environ, n, a, o, problem);
     // What always holds goes into the levels, so that commands can change it.
     // Only the reset at the start has a time.

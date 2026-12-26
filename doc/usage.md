@@ -307,10 +307,15 @@ Butterfly-Escape. The result is always the same as without a GPU.
 | Option | Meaning |
 | --- | --- |
 | `--threads N` | The most pieces in a batch, 16384 if you leave it out. Fewer if the GPU has too little memory |
-| `--piece N` | Clocks in one piece, 800 if you leave it out |
+| `--piece N` | Clocks in one piece, 400 if you leave it out |
 
 The GPU pays for long runs of a large design that can be predicted. For a short run, or a
-small design, `--mode compiled` is faster. Only `run` can use the GPU so far.
+small design, `--mode compiled` is faster.
+
+`serve` and the window take the same option. The GPU then runs ahead while nobody touches
+the board. When you press a button, it goes back and calculates again, so the picture
+stands still for a moment. That happens less when you play longer, because Tishtrya learns
+which registers it must predict.
 
 ## How predictable is your design?
 

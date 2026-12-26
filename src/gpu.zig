@@ -1,12 +1,12 @@
-//! Runs many pieces of time at once on an NVIDIA GPU, one on every GPU thread.
+//! Runs a batch of pieces of time at once on an NVIDIA GPU, one on every GPU thread.
 //!
-//!   predict.zig    predicts where each piece of a batch starts
+//!   predict.zig    predicts where each piece of the batch starts
 //!   the GPU        runs all pieces, records what comes out, and compares the start
 //!                  of each piece with the end of the one before it
-//!   the caller     takes the pieces up to the first wrong start, and goes on there
+//!   here           only the pieces up to the first wrong start count
 //!
 //! As in pieces.zig, a wrong prediction costs time but never changes the result.
-//! The code for the design comes from cuda.zig and is built by nvcc, once.  The CUDA
+//! ahead.zig decides when to run which batch, and hands out the results.  The code for the design comes from cuda.zig and is built by nvcc, once.  The CUDA
 //! driver is loaded when it is needed, so tishtrya also runs without one.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -15,9 +15,7 @@ const cuda = @import("cuda.zig");
 const cuts = @import("cuts.zig");
 const engine = @import("engine.zig");
 const nl = @import("netlist.zig");
-const pieces = @import("pieces.zig");
 const predict = @import("predict.zig");
-const Goal = pieces.Goal;
 const Run = @import("run.zig").Run;
 
 const Handle = ?*anyopaque;
@@ -31,12 +29,15 @@ const Driver = struct {
     cuGetErrorName: *const fn (c_int, *?[*:0]const u8) callconv(.c) c_int,
     cuCtxCreate_v2: *const fn (*Handle, c_uint, c_int) callconv(.c) c_int,
     cuCtxDestroy_v2: *const fn (Handle) callconv(.c) c_int,
+    cuCtxSetCurrent: *const fn (Handle) callconv(.c) c_int,
     cuCtxSynchronize: *const fn () callconv(.c) c_int,
     cuModuleLoadData: *const fn (*Handle, [*]const u8) callconv(.c) c_int,
     cuModuleGetFunction: *const fn (*Handle, Handle, [*:0]const u8) callconv(.c) c_int,
     cuMemGetInfo_v2: *const fn (*usize, *usize) callconv(.c) c_int,
     cuMemAlloc_v2: *const fn (*Pointer, usize) callconv(.c) c_int,
     cuMemFree_v2: *const fn (Pointer) callconv(.c) c_int,
+    cuMemHostAlloc: *const fn (*?*anyopaque, usize, c_uint) callconv(.c) c_int,
+    cuMemHostGetDevicePointer_v2: *const fn (*Pointer, *anyopaque, c_uint) callconv(.c) c_int,
     cuMemcpyHtoD_v2: *const fn (Pointer, *const anyopaque, usize) callconv(.c) c_int,
     cuMemcpyDtoH_v2: *const fn (*anyopaque, Pointer, usize) callconv(.c) c_int,
     cuMemsetD8_v2: *const fn (Pointer, u8, usize) callconv(.c) c_int,
@@ -46,6 +47,8 @@ const major_version = 75;
 const minor_version = 76;
 /// Sleep instead of spinning while the GPU works.
 const blocking = 4;
+/// Memory of the computer that the GPU can read.
+const device_map = 2;
 
 const Change = extern struct { mask: u64, value: u64, first: u64, last: u64, input: u32, unused: u32 = 0 };
 
@@ -67,9 +70,11 @@ const Job = extern struct {
     samples: Pointer = 0,
     text: Pointer = 0,
     answer: Pointer = 0,
+    cancel: Pointer = 0,
+    stop: Pointer = 0,
     first_clock: u64 = 0,
     length: u32 = 0,
-    warm_up: u32 = predict.warm_up,
+    warm_up: u32 = first_warm_up,
     value_bytes: u32 = 0,
     pending_bytes: u32 = 0,
     state_count: u32 = 0,
@@ -88,7 +93,7 @@ pub const Gpu = struct {
     context: Handle,
     run_pieces: Handle,
     compare_pieces: Handle,
-    copy_piece: Handle,
+    copy_pieces: Handle,
     design: cuda.Design,
     problem: *nl.Problem,
     arena: Allocator,
@@ -124,12 +129,17 @@ pub const Gpu = struct {
         try g.check(d.cuModuleLoadData(&module, code.ptr));
         try g.check(d.cuModuleGetFunction(&g.run_pieces, module, "runPieces"));
         try g.check(d.cuModuleGetFunction(&g.compare_pieces, module, "comparePieces"));
-        try g.check(d.cuModuleGetFunction(&g.copy_piece, module, "copyPiece"));
+        try g.check(d.cuModuleGetFunction(&g.copy_pieces, module, "copyPieces"));
         return g;
     }
 
     pub fn close(g: *Gpu) void {
         _ = g.driver.cuCtxDestroy_v2(g.context);
+    }
+
+    /// Every thread that uses the GPU must call this first.
+    pub fn use(g: *const Gpu) !void {
+        try g.check(g.driver.cuCtxSetCurrent(g.context));
     }
 
     fn check(g: *const Gpu, result: c_int) !void {
@@ -143,6 +153,14 @@ pub const Gpu = struct {
         var p: Pointer = 0;
         try g.check(g.driver.cuMemAlloc_v2(&p, @max(size, 8)));
         return p;
+    }
+
+    /// Memory of the computer to which the GPU can copy twice as fast.  It goes away
+    /// with the Gpu.
+    fn hostMemory(g: *const Gpu, words: usize) ![]u32 {
+        var p: ?*anyopaque = null;
+        try g.check(g.driver.cuMemHostAlloc(&p, words * 4, 0));
+        return @as([*]u32, @ptrCast(@alignCast(p.?)))[0..words];
     }
 
     fn upload(g: *const Gpu, to: Pointer, from: []const u8) !void {
@@ -202,17 +220,55 @@ fn build(io: std.Io, arena: Allocator, source: []const u8, arch: []const u8, nvc
     return cwd.readFileAllocOptions(io, path, arena, most, .@"8", null) catch |e| fail(arena, problem, "cannot read {s}: {s}", .{ path, @errorName(e) });
 }
 
+/// What came out of a batch.
+pub const Batch = struct {
+    first_clock: u64 = 0,
+    /// Clocks in a piece
+    length: u32 = 0,
+    /// Pieces that count.  0: the design does not settle here, or the batch was cancelled.
+    good: u32 = 0,
+    /// The state is kept after every `step` pieces, and after the last one.
+    step: u32 = 0,
+    states: []u64,
+    samples: []u32,
+    text: []u32,
+
+    pub fn end(b: *const Batch) u64 {
+        return b.first_clock + @as(u64, b.good) * b.length;
+    }
+};
+
+/// So many states are kept of a batch.
+const most_states = 128;
+/// Clocks that every piece runs before it counts.  Doubled when that is not enough.
+const first_warm_up = 16;
+/// The most bytes that a batch records.  They go through the computer's memory.
+const most_recorded = 1 << 27;
+
 pub const Batches = struct {
     io: std.Io,
     gpu: *Gpu,
     arena: std.heap.ArenaAllocator,
     predictor: predict.Predictor,
-    /// Until the first runners are known.
-    watch: ?predict.Watch,
-    /// Pieces in a batch, and clocks in a piece
+    /// The state where the next batch starts.
+    front: Run,
+    clock: u64 = 0,
+    /// The most pieces in a batch, and clocks in a piece
     count: u32,
     length: u32,
     job: Job,
+    least_warm_up: u32 = first_warm_up,
+    /// Batches in a row in which no prediction was right, and batches since the warm-up
+    /// changed in which some were.
+    none_right: u32 = 0,
+    all_right: u32 = 0,
+    shortened: bool = false,
+    builder: ?Builder = null,
+    /// Memory for the next small copy and the one in use, in turns.
+    spare: [2]std.heap.ArenaAllocator,
+    spares: usize = 0,
+    /// Set it to make the GPU give up the batch.
+    cancel: *std.atomic.Value(u32),
     /// What is different at the start of each piece: words of the value array.
     given_words: std.ArrayList(u32) = .empty,
     given_room: usize = 0,
@@ -220,65 +276,94 @@ pub const Batches = struct {
     levels: []u64,
     random: []u32,
     failed: []u32,
-    answer: []u64,
-    samples: []u32,
-    text: []u32,
+    base: []u64,
     /// The start that was predicted wrongly, for learning
     wrong: []u64,
     statistics: Statistics = .{},
 
-    pub const Statistics = struct { batches: u64 = 0, pieces: u64 = 0, wrong: u64 = 0, predict: i96 = 0, gpu: i96 = 0, take: i96 = 0 };
+    /// Makes the next small copy, while the old one is still used.
+    const Builder = struct {
+        predictor: predict.Predictor,
+        run: Run,
+        clock: u64,
+        thread: std.Thread,
+        problem: nl.Problem = .{},
+        done: std.atomic.Value(bool) = .init(false),
+        failed: bool = false,
+
+        /// Clocks to learn formulas from.  Enough for a picture or two.
+        const practice = 1 << 21;
+
+        fn work(x: *Builder) void {
+            x.make() catch {
+                x.failed = true;
+            };
+            x.done.store(true, .release);
+        }
+
+        fn make(x: *Builder) !void {
+            try x.predictor.build(&x.run);
+            try x.predictor.practise(&x.run, x.clock, practice);
+        }
+    };
+
+    pub const Statistics = struct { batches: u64 = 0, pieces: u64 = 0, wrong: u64 = 0, predict: i96 = 0, gpu: i96 = 0 };
+    pub const Record = struct { text: bool, samples: bool };
 
     /// `r` must stay where it is.
-    pub fn create(io: std.Io, g: *Gpu, r: *const Run, wanted: u32, length: u32, record: struct { text: bool, samples: bool }) !*Batches {
+    pub fn create(io: std.Io, g: *Gpu, r: *const Run, wanted: u32, length: u32, record: Record) !*Batches {
         const gpa = std.heap.smp_allocator;
         const b = try gpa.create(Batches);
+        errdefer gpa.destroy(b);
+        b.arena = .init(gpa);
+        errdefer b.arena.deinit();
+        const arena = b.arena.allocator();
+        const d = &g.design;
+        const inputs: u32 = @intCast(r.levels.len);
+        try g.use();
+
+        // As many as fit.  A bundle of 32 shares a block of memory.
+        const clocks = @max(length, 1);
+        var free: usize = 0;
+        var total: usize = 0;
+        try g.check(g.driver.cuMemGetInfo_v2(&free, &total));
+        const recorded: usize = @as(usize, clocks) * 4 * (@as(usize, if (record.text) d.text_words else 0) + @intFromBool(record.samples));
+        const each: usize = 2 * @as(usize, d.value_bytes) + d.pending_bytes + 8 * (inputs + d.words.len) + recorded + 64;
+        const room = @min(free / 10 * 8 / each, if (recorded == 0) std.math.maxInt(usize) else most_recorded / recorded);
+        const count: u32 = @intCast(@min(wanted, room) / 32 * 32);
+        if (count == 0) return fail(g.arena, g.problem, "this design with pieces of {d} clocks does not fit in the memory of the GPU", .{clocks});
+        const n: usize = count;
+
+        var cancel: ?*anyopaque = null;
+        try g.check(g.driver.cuMemHostAlloc(&cancel, 64, device_map));
         b.* = .{
             .io = io,
             .gpu = g,
-            .arena = .init(gpa),
+            .arena = b.arena,
             .predictor = undefined,
-            .watch = undefined,
-            .count = 0,
-            .length = @max(length, 2 * predict.warm_up),
+            .front = undefined,
+            .count = count,
+            .length = clocks,
             .job = undefined,
+            .cancel = @ptrCast(@alignCast(cancel.?)),
+            .spare = .{ .init(gpa), .init(gpa) },
             .given = &.{},
             .levels = undefined,
             .random = undefined,
             .failed = undefined,
-            .answer = undefined,
-            .samples = &.{},
-            .text = &.{},
+            .base = undefined,
             .wrong = undefined,
         };
-        errdefer {
-            b.arena.deinit();
-            gpa.destroy(b);
-        }
-        const arena = b.arena.allocator();
-        const d = &g.design;
-        const inputs: u32 = @intCast(r.levels.len);
-        b.predictor = try .init(io, arena, r, r.compiled, g.problem);
-        b.watch = try .init(arena, r, r.feedback);
-
-        // As many as fit.  A bundle of 32 shares a block of memory.
-        var free: usize = 0;
-        var total: usize = 0;
-        try g.check(g.driver.cuMemGetInfo_v2(&free, &total));
-        const recorded: usize = @as(usize, b.length) * 4 * (@as(usize, if (record.text) d.text_words else 0) + @intFromBool(record.samples));
-        const each: usize = 2 * @as(usize, d.value_bytes) + d.pending_bytes + 8 * (inputs + d.words.len) + recorded + 64;
-        const room = @min(free / 10 * 8 / each, if (recorded == 0) std.math.maxInt(usize) else most_recorded / recorded);
-        b.count = @intCast(@min(wanted, room) / 32 * 32);
-        if (b.count == 0) return fail(g.arena, g.problem, "this design with pieces of {d} clocks does not fit in the memory of the GPU", .{b.length});
-        const n: usize = b.count;
-
+        // Only now: the lines above copy the arena.
         b.levels = try arena.alloc(u64, n * inputs);
         b.random = try arena.alloc(u32, n);
         b.failed = try arena.alloc(u32, n);
-        b.answer = try arena.alloc(u64, d.words.len + inputs);
+        b.base = try arena.alloc(u64, d.words.len);
         b.wrong = try arena.alloc(u64, r.engine.values.len);
-        if (record.samples) b.samples = try arena.alloc(u32, n * b.length);
-        if (record.text) b.text = try arena.alloc(u32, n * b.length * d.text_words);
+        b.cancel.* = .init(0);
+        b.front = try r.clone(arena);
+        b.predictor = try .init(io, arena, r, r.compiled, g.problem);
+        errdefer b.predictor.deinit();
 
         const changes = try arena.alloc(Change, r.changes.len);
         for (changes, r.changes) |*to, from| to.* = .{ .mask = from.mask, .value = from.value, .first = from.first, .last = from.last, .input = from.input };
@@ -294,10 +379,10 @@ pub const Batches = struct {
             .changes = try b.table(std.mem.sliceAsBytes(changes)),
             .random_inputs = try b.table(std.mem.sliceAsBytes(r.random)),
             .used_inputs = try b.table(std.mem.sliceAsBytes(r.used)),
-            .samples = if (record.samples) try g.allocate(b.samples.len * 4) else 0,
-            .text = if (record.text) try g.allocate(b.text.len * 4) else 0,
-            .answer = try g.allocate(b.answer.len * 8),
-            .length = b.length,
+            .samples = if (record.samples) try g.allocate(n * clocks * 4) else 0,
+            .text = if (record.text) try g.allocate(n * clocks * d.text_words * 4) else 0,
+            .answer = try g.allocate(b.stateSize() * most_states * 8),
+            .stop = try g.allocate(4),
             .value_bytes = d.value_bytes,
             .pending_bytes = d.pending_bytes,
             .state_count = @intCast(d.words.len),
@@ -307,18 +392,31 @@ pub const Batches = struct {
             .used_count = @intCast(r.used.len),
             .input_count = inputs,
         };
+        try g.check(g.driver.cuMemHostGetDevicePointer_v2(&b.job.cancel, cancel.?, 0));
         try g.check(g.driver.cuMemsetD8_v2(b.job.pending, 0, n * d.pending_bytes));
         return b;
     }
 
-    /// The most bytes that a batch records.  They go through the computer's memory.
-    const most_recorded = 1 << 29;
-
     /// The memory on the GPU goes away with the Gpu.
     pub fn destroy(b: *Batches) void {
+        if (b.builder) |*x| {
+            x.thread.join();
+            x.predictor.deinit();
+        }
         b.predictor.deinit();
+        for (&b.spare) |*x| x.deinit();
         b.arena.deinit();
         std.heap.smp_allocator.destroy(b);
+    }
+
+    /// Room for the results of one batch
+    pub fn newBatch(b: *const Batches, arena: Allocator) !Batch {
+        const clocks = @as(usize, b.count) * b.length;
+        return .{
+            .states = try arena.alloc(u64, b.stateSize() * most_states),
+            .samples = if (b.job.samples != 0) try b.gpu.hostMemory(clocks) else &.{},
+            .text = if (b.job.text != 0) try b.gpu.hostMemory(clocks * b.gpu.design.text_words) else &.{},
+        };
     }
 
     fn table(b: *Batches, bytes: []const u8) !Pointer {
@@ -327,77 +425,163 @@ pub const Batches = struct {
         return p;
     }
 
-    /// Runs some clocks of `r`, which has run all before `clock`.  Returns the next
-    /// clock.  Afterwards `r` is in the same state as after running them one by one.
-    pub fn next(b: *Batches, r: *Run, clock: u64, goal: *const Goal) !u64 {
-        const left = goal.limit - clock;
-        if (b.watch) |*w| {
-            const after = try oneByOne(r, clock, goal, @min(left, predict.Watch.clocks), w);
-            w.finish(&b.predictor);
-            b.watch = null;
-            return after;
-        }
-        const count: u32 = @intCast(@min(b.count, left / b.length));
-        if (count < 2) return oneByOne(r, clock, goal, left, null);
-        const begin = b.time();
-        const predicted = try b.predictStarts(r, clock, count);
-        const middle = b.time();
-        b.statistics.predict += middle - begin;
-        try b.runBatch(r, clock, predicted);
-        const good = b.countGood(predicted);
-        b.statistics.gpu += b.time() - middle;
-        // Then the design itself does not settle.  Let that happen for real.
-        if (good == 0) return oneByOne(r, clock, goal, b.length, null);
-        const taking = b.time();
-        try b.take(r, clock, good, goal);
-        if (good < count) {
-            b.statistics.wrong += 1;
-            if (good < predicted and b.failed[good] & 1 == 0) try b.learn(r, good);
-        }
-        b.statistics.batches += 1;
-        b.statistics.pieces += good;
-        if (b.statistics.batches % 16 == 0) b.predictor.forgive();
-        b.statistics.take += b.time() - taking;
-        return clock + @as(u64, good) * b.length;
+    /// Words of a kept state: the design, the levels of the inputs, the random value.
+    fn stateSize(b: *const Batches) usize {
+        return b.gpu.design.words.len + b.front.levels.len + 1;
     }
 
     fn time(b: *const Batches) i96 {
         return std.Io.Clock.awake.now(b.io).toNanoseconds();
     }
 
-    fn oneByOne(r: *Run, clock: u64, goal: *const Goal, count: u64, watch: ?*predict.Watch) !u64 {
-        for (clock..clock + count) |c| {
-            if (try r.clock(c, goal.out, goal.monitor)) if (goal.on_picture) |f| try f(goal.context);
-            if (watch) |w| w.look(&r.engine);
+    /// Runs the clocks after `front`, and moves `front` to the end of those that count.
+    pub fn compute(b: *Batches, count: u32, length: u32, to: *Batch) !void {
+        const g = b.gpu;
+        to.first_clock = b.clock;
+        to.length = length;
+        to.good = 0;
+        b.job.length = length;
+        const begin = b.time();
+        const predicted = try b.predictStarts(count);
+        if (predicted == 0) return;
+        const middle = b.time();
+        b.statistics.predict += middle - begin;
+        try b.runPieces(predicted);
+        if (b.cancel.load(.monotonic) != 0) return;
+        var good = predicted;
+        for (b.failed[0..predicted], 0..) |f, n| if (f != 0) {
+            good = @intCast(n);
+            break;
+        };
+        if (good != 0) {
+            const lanes = std.mem.alignForward(usize, good, 32) * length;
+            if (b.job.samples != 0) try g.download(std.mem.sliceAsBytes(to.samples[0..lanes]), b.job.samples);
+            if (b.job.text != 0) try g.download(std.mem.sliceAsBytes(to.text[0 .. lanes * g.design.text_words]), b.job.text);
+            to.step = (good + most_states - 1) / most_states;
+            const states = (good + to.step - 1) / to.step;
+            try b.fetch(to.states, to.step - 1, to.step, good - 1, states, false);
+            if (good < predicted and b.failed[good] & 1 == 0) try b.learn(to, good);
+            if (predicted > 1) b.chooseWarmUp(good);
+            b.apply(to, good, &b.front);
+            b.clock += @as(u64, good) * length;
+            b.statistics.batches += 1;
+            b.statistics.pieces += good;
+            if (good < count) b.statistics.wrong += 1;
+            if (b.statistics.batches % 16 == 0) b.predictor.forgive();
         }
-        return clock + count;
+        b.statistics.gpu += b.time() - middle;
+        to.good = good;
+    }
+
+    /// If not even one start is right, long pipelines may need more clocks to fill.  But
+    /// it can also be that something new happened in the design just then.  So a shorter
+    /// warm-up gets another chance later.
+    fn chooseWarmUp(b: *Batches, good: u32) void {
+        if (good > 1) {
+            b.none_right = 0;
+            b.shortened = false;
+            b.all_right += 1;
+            if (b.all_right < 8 or b.job.warm_up <= b.least_warm_up) return;
+            b.job.warm_up /= 2;
+            b.shortened = true;
+            b.all_right = 0;
+            return;
+        }
+        b.none_right += 1;
+        if (b.none_right < 2) return;
+        b.none_right = 0;
+        if (b.job.warm_up >= predict.warm_up) return;
+        // Right after it became shorter: that was the reason.
+        if (b.shortened) b.least_warm_up = b.job.warm_up * 2;
+        b.shortened = false;
+        b.all_right = 0;
+        b.job.warm_up *= 2;
+    }
+
+    /// Brings `r` to the state after so many pieces: a multiple of `step`, or all.
+    pub fn apply(b: *const Batches, from: *const Batch, pieces: u32, r: *Run) void {
+        const words = b.gpu.design.words;
+        const state = from.states[(pieces - 1) / from.step * b.stateSize() ..][0..b.stateSize()];
+        for (words, state[0..words.len]) |word, value| r.engine.values[word] = value;
+        @memcpy(r.levels, state[words.len..][0..r.levels.len]);
+        r.random_value = @intCast(state[state.len - 1]);
+        r.engine.wakeAll();
     }
 
     /// Returns for how many pieces there is a start.
-    fn predictStarts(b: *Batches, r: *const Run, clock: u64, count: u32) !u32 {
+    fn predictStarts(b: *Batches, count: u32) !u32 {
         const p = &b.predictor;
         if (p.copy == null) {
-            try p.build(r);
+            try p.build(&b.front);
+            try p.practise(&b.front, b.clock, Builder.practice);
             try b.chooseGiven();
-        }
-        p.start(r, clock);
+            p.last();
+        } else if (p.outdated) try b.renew();
+        p.start(&b.front, b.clock);
         const small = &p.copy.?;
         const width = b.given_words.items.len;
         const inputs = b.job.input_count;
-        for (0..count) |n| {
+        for (0..count + 1) |n| {
+            // The first piece is not predicted.  One more than needed: so close, the
+            // small copy can go on learning in the next batch.
             if (n != 0) {
-                const goal = clock + n * b.length - predict.warm_up;
+                const goal = (b.clock + n * b.job.length) -| b.job.warm_up;
                 // A state that can never happen may not settle.
-                while (p.clock < goal) p.advance(goal) catch return @intCast(n);
+                while (p.clock < goal) {
+                    if (b.cancel.load(.monotonic) != 0) return 0;
+                    p.advance(goal) catch return @intCast(n);
+                }
             }
+            if (n == count) break;
             for (b.given[n * width ..][0..width], b.given_words.items) |*to, word| to.* = small.engine.values[word];
             for (small.levels, 0..) |level, i| b.levels[(n / 32 * inputs + i) * 32 + n % 32] = level;
             b.random[n] = small.random_value;
         }
-        // Close enough to go on learning in the next batch
-        const goal = clock + @as(u64, count) * b.length - predict.warm_up;
-        while (p.clock < goal) p.advance(goal) catch break;
         return count;
+    }
+
+    /// Changes to a small copy with all runners, as soon as there is one.
+    fn renew(b: *Batches) !void {
+        const p = &b.predictor;
+        if (b.builder == null) {
+            // Of the two, one still belongs to the small copy in use.
+            const spare = &b.spare[b.spares % 2];
+            _ = spare.reset(.retain_capacity);
+            const arena = spare.allocator();
+            b.builder = .{
+                .predictor = undefined,
+                .run = try b.front.clone(arena),
+                .clock = b.clock,
+                .thread = undefined,
+            };
+            const x = &b.builder.?;
+            x.predictor = try .init(b.io, arena, &b.front, b.front.compiled, &x.problem);
+            @memcpy(x.predictor.runners, p.runners);
+            x.thread = try std.Thread.spawn(.{}, Builder.work, .{x});
+            return;
+        }
+        const x = &b.builder.?;
+        if (!x.done.load(.acquire)) return;
+        x.thread.join();
+        defer b.builder = null;
+        if (x.failed) {
+            // Perhaps it did not settle.  It is tried again with the next runner.
+            x.predictor.deinit();
+            p.outdated = false;
+            return;
+        }
+        @memcpy(x.predictor.misses, p.misses);
+        @memcpy(x.predictor.recent, p.recent);
+        x.predictor.last();
+        // Others may have been found meanwhile.
+        for (p.runners, 0..) |runs, i| {
+            if (runs) x.predictor.addRunner(i);
+        }
+        x.predictor.problem = b.gpu.problem;
+        p.deinit();
+        b.predictor = x.predictor;
+        b.spares += 1;
+        try b.chooseGiven();
     }
 
     /// The registers that the small copy predicts, and the clocks.
@@ -424,75 +608,40 @@ pub const Batches = struct {
         b.job.given_count = @intCast(width);
     }
 
-    fn runBatch(b: *Batches, r: *const Run, clock: u64, count: u32) !void {
+    fn runPieces(b: *Batches, count: u32) !void {
         const g = b.gpu;
-        const d = &g.design;
-        const base = b.answer[0..d.words.len];
-        for (base, d.words) |*to, word| to.* = r.engine.values[word];
-        try g.upload(b.job.base, std.mem.sliceAsBytes(base));
+        for (b.base, g.design.words) |*to, word| to.* = b.front.engine.values[word];
+        try g.upload(b.job.base, std.mem.sliceAsBytes(b.base));
         try g.upload(b.job.given, std.mem.sliceAsBytes(b.given[0 .. count * b.given_words.items.len]));
         try g.upload(b.job.levels, std.mem.sliceAsBytes(b.levels[0 .. std.mem.alignForward(usize, count, 32) * b.job.input_count]));
         try g.upload(b.job.random, std.mem.sliceAsBytes(b.random[0..count]));
-        b.job.first_clock = clock;
+        b.job.first_clock = b.clock;
         b.job.count = count;
+        try g.check(g.driver.cuMemsetD8_v2(b.job.stop, 0, 4));
         try g.launch(g.run_pieces, count, &.{&b.job});
+        if (b.cancel.load(.monotonic) != 0) return;
         try g.launch(g.compare_pieces, count, &.{&b.job});
         try g.download(std.mem.sliceAsBytes(b.failed[0..count]), b.job.failed);
     }
 
-    fn countGood(b: *const Batches, count: u32) u32 {
-        for (b.failed[0..count], 0..) |f, n| if (f != 0) return @intCast(n);
-        return count;
-    }
-
-    /// Writes down what the first `good` pieces recorded, and brings `r` to their end.
-    fn take(b: *Batches, r: *Run, clock: u64, good: u32, goal: *const Goal) !void {
-        const g = b.gpu;
-        const lanes = std.mem.alignForward(usize, good, 32);
-        const words = g.design.text_words;
-        if (goal.out) |w| {
-            try g.download(std.mem.sliceAsBytes(b.text[0 .. lanes * b.length * words]), b.job.text);
-            for (0..good) |n| for (0..b.length) |i| if (clock + n * b.length + i >= r.skip) {
-                var at = (n / 32 * b.length + i) * 32 * words + n % 32;
-                for (r.outputs, 0..) |o, number| {
-                    if (number != 0) try w.writeByte(' ');
-                    const width = r.engine.outputs[o].value.width;
-                    var digit = (width + 3) / 4;
-                    while (digit > 0) {
-                        digit -= 1;
-                        try w.writeByte("0123456789ABCDEF"[b.text[at + digit / 8 * 32] >> @intCast(digit % 8 * 4) & 15]);
-                    }
-                    at += (width + 31) / 32 * 32;
-                }
-                try w.writeByte('\n');
-            };
-        }
-        if (goal.monitor) |m| {
-            try g.download(std.mem.sliceAsBytes(b.samples[0 .. lanes * b.length]), b.job.samples);
-            for (0..good) |n| for (0..b.length) |i| {
-                const sample: pieces.Sample = @bitCast(b.samples[(n / 32 * b.length + i) * 32 + n % 32]);
-                if (m.tick(sample)) if (goal.on_picture) |f| try f(goal.context);
-            };
-        }
-        try b.copy(good - 1, false);
-        for (g.design.words, b.answer[0..g.design.words.len]) |word, value| r.engine.values[word] = value;
-        @memcpy(r.levels, b.answer[g.design.words.len..]);
-        r.engine.wakeAll();
-        try g.download(std.mem.asBytes(&r.random_value), b.job.random + 4 * @as(u64, good - 1));
-    }
-
-    fn learn(b: *Batches, r: *const Run, n: u32) !void {
-        try b.copy(n, true);
-        const d = &b.gpu.design;
-        @memcpy(b.wrong, r.engine.values);
-        for (d.words[0..d.compared], b.answer[0..d.compared]) |word, value| b.wrong[word] = value;
-        _ = b.predictor.check(r.engine.values, b.wrong);
-    }
-
-    /// Fetches the state at the end of a piece, or at its start.
-    fn copy(b: *Batches, n: u32, start: bool) !void {
+    /// Fetches the states of pieces first, first + step, ..., but at most last.
+    fn fetch(b: *Batches, to: []u64, first: u32, step: u32, last: u32, pieces: u32, start: bool) !void {
         const which: u32 = @intFromBool(start);
-        try b.gpu.launch(b.gpu.copy_piece, @min(1 << 14, b.answer.len), &.{ &b.job, &n, &which });
-        try b.gpu.download(std.mem.sliceAsBytes(b.answer), b.job.answer);
+        const words = pieces * b.stateSize();
+        try b.gpu.launch(b.gpu.copy_pieces, @min(1 << 14, words), &.{ &b.job, &first, &step, &last, &pieces, &which });
+        try b.gpu.download(std.mem.sliceAsBytes(to[0..words]), b.job.answer);
+    }
+
+    /// Piece `n` began in a wrong state.
+    fn learn(b: *Batches, batch: *const Batch, n: u32) !void {
+        const d = &b.gpu.design;
+        const start = b.wrong;
+        const state = try std.heap.smp_allocator.alloc(u64, b.stateSize());
+        defer std.heap.smp_allocator.free(state);
+        try b.fetch(state, n, 0, n, 1, true);
+        @memcpy(start, b.front.engine.values);
+        for (d.words[0..d.compared], state[0..d.compared]) |word, value| start[word] = value;
+        b.apply(batch, n, &b.front);
+        _ = b.predictor.check(b.front.engine.values, start);
     }
 };

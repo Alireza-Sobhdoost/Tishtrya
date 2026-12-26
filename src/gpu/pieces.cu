@@ -24,6 +24,8 @@ struct Job {
     u32* samples;  // what the monitor sees in every clock, or null
     u32* text;     // the outputs in every clock, or null
     u64* answer;
+    const volatile u32* cancel; // in the memory of the computer: 1 to give up
+    volatile u32* stop;         // the same on the GPU, where reading is quick
     u64 first_clock;
     u32 length, warm_up;
     u32 value_bytes, pending_bytes;
@@ -94,6 +96,7 @@ struct Piece {
 extern "C" __global__ void runPieces(const Job job) {
     const u32 n = blockIdx.x * blockDim.x + threadIdx.x;
     if (n >= job.count) return; // blocks are full, so there may be more threads than pieces
+    if (*job.stop) return;
     Piece p = {job, pieceOf(job.values, job.value_bytes, n), pieceOf(job.pending, job.pending_bytes, n),
         job.levels + (size_t)(n / 32) * job.input_count * 32 + n % 32, n, job.random[n], 0, {}};
     for (u32 i = 0; i < job.state_count; ++i) writePlace(p.v, job.state[i], job.base[i]);
@@ -109,6 +112,11 @@ extern "C" __global__ void runPieces(const Job job) {
     for (u32 i = 0; i < job.compared; ++i) writePlace(start, job.state[i], readPlace(p.v, job.state[i]));
 
     for (u32 i = 0; i < job.length && stable; ++i) {
+        if (i % 8 == 0) {
+            // Not all pieces fit on the GPU at once, so some of each wave must look.
+            if (n % 1024 == 0 && *job.cancel) *job.stop = 1;
+            if (*job.stop) break;
+        }
         stable = p.low(begin + i);
         const size_t row = ((size_t)(n / 32) * job.length + i) * 32 + n % 32;
         if (job.samples) job.samples[row] = sample(p.v);
@@ -131,11 +139,20 @@ extern "C" __global__ void comparePieces(const Job job) {
         }
 }
 
-// Copies the state of one piece into `answer`: its end, or how it began.
-extern "C" __global__ void copyPiece(const Job job, const u32 n, const u32 start) {
-    const Values v = pieceOf(start ? job.starts : job.values, job.value_bytes, n);
-    const u32 count = start ? job.compared : job.state_count;
-    for (u32 i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += gridDim.x * blockDim.x) job.answer[i] = readPlace(v, job.state[i]);
-    if (blockIdx.x == 0 && threadIdx.x == 0)
-        for (u32 i = 0; i < job.input_count; ++i) job.answer[job.state_count + i] = job.levels[((size_t)(n / 32) * job.input_count + i) * 32 + n % 32];
+// Copies the states of some pieces into `answer`, one after the other: how they ended,
+// or how they began.  After each state come the levels of the inputs and the random
+// value.
+extern "C" __global__ void copyPieces(const Job job, const u32 first, const u32 step, const u32 last, const u32 pieces, const u32 starts) {
+    const u32 each = job.state_count + job.input_count + 1;
+    for (u32 i = blockIdx.x * blockDim.x + threadIdx.x; i < pieces * each; i += gridDim.x * blockDim.x) {
+        const u32 number = i / each, word = i % each;
+        const u32 n = first + number * step < last ? first + number * step : last;
+        if (word < job.state_count) {
+            // Of the start, only registers and memories are kept.
+            if (starts && word >= job.compared) continue;
+            job.answer[i] = readPlace(pieceOf(starts ? job.starts : job.values, job.value_bytes, n), job.state[word]);
+        } else if (word < each - 1) {
+            job.answer[i] = job.levels[((size_t)(n / 32) * job.input_count + word - job.state_count) * 32 + n % 32];
+        } else job.answer[i] = job.random[n];
+    }
 }

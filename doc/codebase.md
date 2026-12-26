@@ -27,6 +27,7 @@ Tishtrya/
 │   ├── pieces.zig        runs many pieces of time at once
 │   ├── cuda.zig          turns a design into CUDA code
 │   ├── gpu.zig           runs many pieces of time at once on the GPU
+│   ├── ahead.zig         lets the GPU run ahead of run, serve and the window
 │   ├── gpu/
 │   │   ├── operations.cu what every kind of cell calculates, on the GPU
 │   │   └── pieces.cu     the program of every GPU thread
@@ -122,9 +123,10 @@ Tishtrya/
 | `src/formulas.zig` | Zig | Finds a formula for each register that `predict.zig` runs: counters, periods, random generators. Then a prediction jumps instead of running every clock |
 | `src/pieces.zig` | Zig | Runs many pieces of time at once on all processor cores, from predicted starts, and keeps only what is right. Used by `run`, `serve` and the window |
 | `src/cuda.zig` | Zig | Writes the design as CUDA code, with the steps, order and groups of `compile.zig`, and gives every value its place in GPU memory |
-| `src/gpu.zig` | Zig | Loads the CUDA driver, builds that code with nvcc, and runs batches of pieces from predicted starts. Used by `run --mode gpu` |
+| `src/gpu.zig` | Zig | Loads the CUDA driver, builds that code with nvcc, and runs batches of pieces from predicted starts. Used by `ahead.zig` |
+| `src/ahead.zig` | Zig | A thread that keeps the GPU busy, batch after batch. `run`, `serve` and the window take the results in order. After a pressed button it starts again |
 | `src/gpu/operations.cu` | CUDA | The same operations as `operations.zig`, and reading and writing values |
-| `src/gpu/pieces.cu` | CUDA | The kernels: run a piece and record it, compare each start with the end before it, fetch the state of one piece |
+| `src/gpu/pieces.cu` | CUDA | The kernels: run a piece and record it, compare each start with the end before it, fetch the states of some pieces |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
 | `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, Lattice and iCE40 tools |
@@ -366,7 +368,8 @@ both set and reset, and divisions wider than 64 bits are refused.
   outputs. `compile.zig` leaves out every step that nobody needs, so little code is
   left.
 - **Which registers run?** First those that others wait for and that change more than
-  once in 4,096 clocks. Later also every register that was wrong three times.
+  once in 4,096 clocks. Later also every register that was wrong three times. With it
+  come the single bits it listens to, often pulses of one clock.
 - A wrong choice changes the speed, never the result, because every prediction is
   checked.
 
@@ -395,6 +398,7 @@ watches it run, finds formulas, and then jumps.
  always the same difference?                          ──► counter
  one matrix explains the last 160 states?             ──► shuffle
  none of these ──► no formula: the small copy runs every clock, as before
+                   (on the GPU: held, see `ahead.zig`)
 ```
 
 - **A counter must stop in time.** `timer >= 833333` does something new at 833,333. The
@@ -447,8 +451,8 @@ watches it run, finds formulas, and then jumps.
                                           next run)
 
  one batch:
-   CPU   predict the starts of up to 16,384 pieces of 800 clocks
-   GPU   one thread per piece: 64 warm-up clocks, keep the start, run, record
+   CPU   predict the starts of up to 16,384 pieces of 400 clocks
+   GPU   one thread per piece: 16 warm-up clocks, keep the start, run, record
    GPU   does every piece begin exactly where the one before ended?
    CPU   take all pieces up to the first wrong one, and go on from there
 ```
@@ -462,7 +466,36 @@ watches it run, finds formulas, and then jumps.
   with a screen. A batch is smaller if the recording would take more than 512 MB.
 - **The driver is loaded at run time**, so Tishtrya builds and runs without a GPU.
 - The first 4,096 clocks, and what is left at the end, run on the CPU.
-- `serve` and the window cannot use the GPU yet.
+- **The warm-up** starts with 16 clocks. If twice in a row no prediction was right, it
+  doubles, up to 64. Later a shorter one gets another chance.
+- **A new small copy** is made in the background, with its formulas already learned,
+  while the old one is still used.
+
+### How `ahead.zig` works
+
+```
+ GPU thread                          caller (run, serve, window)
+ ──────────                          ───────────────────────────
+ batch 1 ─► buffer 1 ──────────────► takes them in order, as fast as it wants
+ batch 2 ─► buffer 2                 (the window: at the speed of the board)
+ batch 3 ─► buffer 3
+ batch 4 ─► buffer 4
+ all full: waits
+            ◄─────────────────────── an input changed, or a jump: start again from here
+ gives up its batch in about 2 ms
+ short batches first: 64, 96, 128 clocks per piece, later up to 400
+```
+
+- **Up to 128 states of each batch are kept.** The caller can stop at each of them. In
+  between, for example at the end of a picture, it runs the last clocks on the CPU.
+- **In the window, a batch must be done before the caller gets there.** So its length
+  follows the measured speed of the GPU and the time that is left.
+- **Nobody waits for a formula that takes long to learn.** That register is held: a jump
+  leaves it as it is. If this is wrong three times, the next small copy learns it in the
+  background.
+- **When it does not pay**: after every 6 batches their speed is compared with the CPU. If
+  the GPU was slower, it rests for a quarter of a second, then for half a second, up to a
+  minute, and the CPU goes on. With `--threads N` it never rests, so tests always use it.
 
 ### `tests/run.sh`
 

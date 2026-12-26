@@ -146,8 +146,8 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | 4.4 | The same steps as a CUDA kernel, one piece per GPU thread | In parts, see [the plan](#plan-the-gpu) |
 | 4.4a | Record which gates change together, and cut the groups where it costs least | Done, see [below](#measured-cutting-where-it-costs-least) |
 | 4.4b | Write the design as CUDA, for `run` | Done, see [below](#measured-the-gpu): same as GHDL on every clock |
-| 4.4c | Formulas on the GPU: every thread finds its own start | Maybe not needed: predicting takes only 3% of the time now |
-| 4.4d | The window: run ahead, show at the speed of the board | Real speed. A button press shows within 2 pictures |
+| 4.4c | Formulas on the GPU: every thread finds its own start | Postponed: predicting takes only 3% of the time now. Again if short batches in 4.4d, or other designs, need it |
+| 4.4d | The window: run ahead, show at the speed of the board | Real speed: done. A button press shows within 2 pictures: nearly, usually 3, see [below](#measured-the-gpu-in-the-window) |
 | 4.5 | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | Faster than either one alone, or we keep the fastest one |
 
 ### Plan: the GPU
@@ -280,6 +280,46 @@ program, with predictions, warm-up and wrong pieces thrown away:
 - A wrong prediction, about every 19 million clocks, throws away the rest of its batch.
   Together that is 17% of all pieces. The warm-up takes about 7%.
 - Building the CUDA code takes 21 seconds, once.
+
+### Measured: the GPU in the window
+
+Butterfly-Escape, RTX 4060 Laptop, plugged in. A test presses the start button, waits,
+then turns and shoots eight times, one press every 0.4 seconds:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Speed while playing | 50 million | 50 million, the speed of the board |
+| Longest time between two pictures, nobody presses | 22 to 155 ms | 22 ms |
+| The same after a press, usually | 150 to 250 ms | 39 to 56 ms |
+| The same, when the predictor meets something new | up to 290 ms | 73 to 125 ms |
+| The longest one in ten random games of 30 seconds, all buttons | seconds, and one crash | 280 to 360 ms, mostly just after the start |
+| `run`, 1 billion clocks | 55 million | 62 million |
+| `run`, 450 million clocks with 15 presses | not measured | 45 million |
+
+"Before" is the first version that worked in the window, partly measured on battery.
+
+What helped:
+
+- **The warm-up was too long.** It had grown from 16 to 64 clocks because of events in the
+  game, and stayed there. For short pieces that was a quarter of the work.
+- **Learning a formula made everything wait**, up to 0.6 seconds. Now it happens in the
+  background.
+- **Giving up a batch** worked only in its first third.
+- **A press waited for a whole batch**, only to last its millisecond of board time. With
+  many quick presses the game was 600 times too slow. Now later presses wait in a queue.
+- **After a reset, the line counter of the screen was never learned again**, because
+  practising stopped at the first register without a formula.
+- **Runners were missing the pulses** that they listen to, so they stood still.
+
+What is left:
+
+- The GPU is only 1.1 to 1.3 times faster than this board, so after many presses in a row
+  it needs a second or more to be ahead again. In 2 of 6 tests the speed was more than 3% away
+  from 50 million just after the last press. On battery the GPU is slower still.
+- Random games were recorded, with the picture at the end. Eight were played again on the
+  CPU, and one on the GPU with `serve`: every picture was the same.
+- The first shots cost more than later ones, because their registers are not known yet.
+  Keeping what was learned for the next start would help. That belongs to 4.5.
 
 ### Measured: formulas
 

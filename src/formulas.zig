@@ -27,6 +27,10 @@ const most_registers = 256;
 const most_changes = 1 << 16;
 /// After so many clocks without a period, look for another formula.
 const patience = 1 << 22;
+/// A register that changed and then stayed the same for so long does not come back.
+const quiet_clocks = 1 << 16;
+/// Learning may take so many clocks while somebody waits.
+const short_learning = 1 << 17;
 const longest_period = 1 << 24;
 const most_ticks = 16;
 /// Samples to learn a matrix from: 64 for the matrix, the others to check it.
@@ -40,6 +44,8 @@ const Kind = union(enum) {
     /// Must be run clock by clock.
     none,
     still,
+    /// Changes in a way that is not known, but nobody can wait for that.
+    held,
     periodic,
     counter: i64, // change in one period of the groups before it
     shuffle: []const Matrix, // for 1, 2, 4, 8, ... ticks
@@ -107,6 +113,8 @@ const Group = struct {
     until_sample: u64 = 0,
     samples: [sample_count]u64 = undefined,
     sampled: u64 = 0,
+    /// When it changed for the last time, in clocks since `origin`.
+    changed: u64 = 0,
     /// So many samples in a row changed by the same amount.
     same: u64 = 0,
     tries: u32 = 0,
@@ -125,6 +133,10 @@ pub const Formulas = struct {
     /// Set when all groups are known, or one can never be.
     ready: bool = false,
     hopeless: bool = false,
+    /// Groups without a formula are held, so that the others can have theirs.
+    holds: bool = false,
+    /// The same for groups that take long to learn.
+    hurried: bool = false,
     /// Step this many clocks before the next jump.
     walk: u64 = 0,
     jumps: u64 = 0,
@@ -517,6 +529,29 @@ pub const Formulas = struct {
         };
     }
 
+    /// From now on somebody waits for every clock.  A group that takes long to learn is
+    /// held instead: a jump leaves it as it is, like a register that is not predicted.
+    pub fn hurry(f: *Formulas) void {
+        f.hurried = true;
+        f.hold();
+    }
+
+    /// From now on a group without a formula does not stop the others.
+    pub fn hold(f: *Formulas) void {
+        f.holds = true;
+        for (f.groups) |*g| if (g.kind == .none) {
+            g.kind = .held;
+        };
+        f.hopeless = false;
+        f.ready = false;
+    }
+
+    /// Whether this register, by its place in the values, is held.
+    pub fn isHeld(f: *const Formulas, word: u32) bool {
+        for (f.logic.registers, f.group_of) |*r, number| if (r.q == word) return f.groups[number].kind == .held;
+        return false;
+    }
+
     /// Call it now and then: what went wrong long ago may work now.
     pub fn forgive(f: *Formulas) void {
         for (f.groups, 0..) |*g, i| {
@@ -538,6 +573,7 @@ pub const Formulas = struct {
                 .shuffle => std.debug.print("  {s}: xor of bits, every {d} clocks\n", .{ name, g.step }),
                 .rare => std.debug.print("  {s}: changes at most {d} times in {d} clocks\n", .{ name, g.tick_count, g.step }),
                 .still => std.debug.print("  {s}: waits for another one\n", .{name}),
+                .held => std.debug.print("  {s}: takes long to learn\n", .{name}),
                 .none => std.debug.print("  {s}: no formula\n", .{name}),
                 .unknown => std.debug.print("  {s}: not known yet\n", .{name}),
             }
@@ -552,6 +588,8 @@ pub const Formulas = struct {
         if (f.ready or f.hopeless) return;
         var all = true;
         next: for (f.groups) |*g| {
+            // forget() may have been called for another group.
+            if (g.kind == .none) f.hopeless = true;
             if (g.kind != .unknown) continue;
             all = false;
             if (!g.learning) {
@@ -561,21 +599,29 @@ pub const Formulas = struct {
                     .unknown => continue :next,
                     .none => g.kind = .none,
                     .periodic => g.step = @min(longest_period + 1, g.step / std.math.gcd(g.step, f.groups[i].period) * f.groups[i].period),
-                    .still, .counter, .shuffle, .rare => waits = true,
+                    .still, .held, .counter, .shuffle, .rare => waits = true,
                 };
                 if (g.width > 64 or g.step > longest_period or g.wrong >= wrong_limit) g.kind = .none;
                 if (g.kind == .none) {
-                    f.hopeless = true;
+                    if (f.holds) g.kind = .held else f.hopeless = true;
                     continue;
                 }
                 if (waits) {
                     g.kind = .still;
                     continue;
                 }
+                if (f.hurried and g.step >= quiet_clocks) {
+                    g.kind = .held;
+                    continue;
+                }
                 try f.startLearning(g, pack(g, e), clock);
                 continue;
             }
             try f.learn(g, pack(g, e), clock);
+            if ((f.holds and g.kind == .none) or (f.hurried and g.kind == .unknown and clock - g.origin > short_learning)) {
+                g.kind = .held;
+                g.learning = false;
+            }
             if (g.kind == .none) f.hopeless = true;
         }
         // Nobody looks from now on, so what was half learned is of no use.
@@ -597,6 +643,7 @@ pub const Formulas = struct {
         g.samples[0] = state;
         g.sampled = 1;
         g.same = 0;
+        g.changed = 0;
     }
 
     fn learn(f: *Formulas, g: *Group, state: u64, clock: u64) !void {
@@ -610,6 +657,7 @@ pub const Formulas = struct {
             };
             g.new_tick_count += 1;
             g.last = state;
+            g.changed = offset;
         }
         g.until_sample -= 1;
         if (g.until_sample != 0) return;
@@ -631,6 +679,7 @@ pub const Formulas = struct {
             g.kind = .periodic;
             return;
         }
+        if (g.changed != 0 and offset - g.changed > @max(quiet_clocks, 2 * g.step)) return f.startLearning(g, state, clock);
         if (g.changes.items.len < most_changes and offset < patience) return;
         if (g.sampled < 5) return;
         if (findTicks(g)) {
@@ -763,7 +812,7 @@ pub const Formulas = struct {
         for (f.groups) |*g| {
             const now = pack(g, e);
             const then = switch (g.kind) {
-                .still, .rare => continue,
+                .still, .held, .rare => continue,
                 .periodic => stateAt(g, end),
                 .counter => |change| count: {
                     const whole = clocks / g.step;

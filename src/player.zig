@@ -158,7 +158,7 @@ pub const Player = struct {
             while (true) {
                 p.lock.lockUncancelable(p.io);
                 while (paused and p.actions.items.len == 0) p.wake.waitUncancelable(p.io, &p.lock);
-                const action = if (p.actions.items.len != 0) p.actions.orderedRemove(0) else null;
+                const action = if (p.actions.items.len != 0 and (paused or !p.tooSoon(p.actions.items[0], hz))) p.actions.orderedRemove(0) else null;
                 p.lock.unlock(p.io);
                 const a = action orelse break;
                 if (a == .quit) return;
@@ -169,7 +169,7 @@ pub const Player = struct {
                         p.to_next_picture = true;
                         paused = false;
                     },
-                    else => try p.act(a, paused, hz),
+                    else => try p.act(a),
                 }
                 if (a == .pause) p.to_next_picture = false;
                 if (was_paused != paused or a == .load) {
@@ -275,18 +275,22 @@ pub const Player = struct {
         p.view = view;
     }
 
-    fn act(p: *Player, action: Action, paused: bool, hz: u64) !void {
+    /// A quick click can be shorter than one step of a slow design, and a real press is
+    /// never that short.  So every change lasts at least a millisecond of the board's
+    /// time, and everything after it waits.
+    fn tooSoon(p: *const Player, action: Action, hz: u64) bool {
+        const x = switch (action) {
+            .set => |x| x,
+            else => return false,
+        };
+        return p.changed[x.control] != 0 and p.session.clock < p.changed[x.control] + hz / 1000;
+    }
+
+    fn act(p: *Player, action: Action) !void {
         const s = &p.session;
         const name = "window";
         switch (action) {
             .set => |x| {
-                // A quick click can be shorter than one step of a slow design, and
-                // a real press is never that short.  So every change lasts at least
-                // a millisecond of the board's time.
-                if (!paused and p.changed[x.control] != 0) {
-                    const until = p.changed[x.control] + hz / 1000;
-                    while (s.clock < until) try s.advance(.{ .limit = until });
-                }
                 p.changed[x.control] = s.clock;
                 const part = p.controls[x.control];
                 s.setPart(part, x.on);
@@ -409,16 +413,18 @@ test "a recording plays back exactly the same" {
     try p.connect(n.top);
     const s = &p.session;
     for (0..5) |_| _ = try s.step();
-    try p.act(.{ .set = .{ .control = 0, .on = true } }, false, b.hz);
+    try p.act(.{ .set = .{ .control = 0, .on = true } });
     // Released at once, but it must last one millisecond: 10 clocks.
-    try p.act(.{ .set = .{ .control = 0, .on = false } }, false, b.hz);
+    const release: Action = .{ .set = .{ .control = 0, .on = false } };
+    while (p.tooSoon(release, b.hz)) _ = try s.step();
+    try p.act(release);
     try std.testing.expectEqual(15, s.clock);
     try std.testing.expectEqual(10 % 4, s.r.engine.get(0));
-    try p.act(.save, false, b.hz);
-    try p.act(.{ .set = .{ .control = 0, .on = true } }, false, b.hz);
+    try p.act(.save);
+    try p.act(.{ .set = .{ .control = 0, .on = true } });
     for (0..7) |_| _ = try s.step();
-    try p.act(.load, false, b.hz);
-    try p.act(.{ .set = .{ .control = 0, .on = true } }, false, b.hz);
+    try p.act(.load);
+    try p.act(.{ .set = .{ .control = 0, .on = true } });
     _ = try s.step();
     try p.record("", .{});
     try std.testing.expectEqual(3, s.r.engine.get(0));

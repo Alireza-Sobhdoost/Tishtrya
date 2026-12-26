@@ -10,7 +10,9 @@
 //!      only feed outputs, such as the colour of the pixel, fill themselves.
 //!
 //! A prediction can be wrong, so it must always be compared with the real state,
-//! see `compare`.  A register that is wrong several times becomes a runner.
+//! see `compare`.  A register that is wrong several times becomes a runner, together
+//! with the single bits that it listens to.  Those are often pulses of one clock.
+//! Nobody would ever see them wrong, but without them the runner would stand still.
 //! Which registers are runners changes the speed, never the result.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -43,6 +45,10 @@ pub const Predictor = struct {
     copy: ?Run = null,
     clock: u64 = 0,
     levels: []u64,
+    /// Somebody else makes the next small copy, and this one is used until then.
+    lasting: bool = false,
+    /// The small copy has not all runners.
+    outdated: bool = false,
     /// To jump instead of running the small copy, or null if that cannot work.
     formulas: ?*Formulas = null,
     /// Set until the inputs have reached the small copy.
@@ -84,7 +90,40 @@ pub const Predictor = struct {
     pub fn addRunner(p: *Predictor, register: usize) void {
         if (p.runners[register]) return;
         p.runners[register] = true;
-        p.copy = null;
+        if (p.lasting and p.copy != null) p.outdated = true else p.copy = null;
+    }
+
+    /// Adds the registers of one bit that decide what this one does next.
+    fn addPulses(p: *Predictor, register: usize) void {
+        const gpa = std.heap.smp_allocator;
+        const e = p.plain;
+        // Without memory it only stays slower.
+        const register_of = gpa.alloc(u32, e.values.len) catch return;
+        defer gpa.free(register_of);
+        @memset(register_of, nothing);
+        for (e.registers, 0..) |*x, i| @memset(register_of[x.q..][0..engine.wordsFor(x.d.width)], @intCast(i));
+        const wanted = gpa.alloc(bool, e.values.len) catch return;
+        defer gpa.free(wanted);
+        @memset(wanted, false);
+        const r = &e.registers[register];
+        want(wanted, &r.d);
+        for ([_]*const ?engine.Level{ &r.enable, &r.sync_reset, &r.async_reset }) |level| if (level.*) |*l| want(wanted, &l.from);
+        // Steps come after everything they need.
+        var i = e.steps.len;
+        while (i > 0) {
+            i -= 1;
+            const s = &e.steps[i];
+            if (std.mem.indexOfScalar(bool, wanted[s.y..][0..engine.wordsFor(s.y_width)], true) == null) continue;
+            for ([_]*const engine.Operand{ &s.a, &s.b, &s.s }) |o| want(wanted, o);
+            for (s.choices) |*o| want(wanted, o);
+        }
+        for (wanted, register_of) |on, source| if (on and source != nothing and e.registers[source].d.width == 1) p.addRunner(source);
+    }
+
+    const nothing = std.math.maxInt(u32);
+
+    fn want(wanted: []bool, o: *const engine.Operand) void {
+        for (o.pieces) |x| wanted[x.word] = true;
     }
 
     /// Makes the small copy, unless there is one.  Of `r` it needs only what never
@@ -102,6 +141,21 @@ pub const Predictor = struct {
         if (r.random.len == 0) p.formulas = try .init(std.heap.smp_allocator, &copy.engine);
         if (p.options) |*o| try compile.apply(p.io, arena, &copy.engine, null, o, p.problem);
         p.copy = copy;
+    }
+
+    /// Learns the formulas now, by running from the state of `r`.  Otherwise the first
+    /// predictions would be slow.
+    pub fn practise(p: *Predictor, r: *const Run, clock: u64, clocks: u64) !void {
+        p.start(r, clock);
+        const f = p.formulas orelse return;
+        f.hold();
+        while (!f.ready and !f.hopeless and p.clock < clock + clocks) try p.advance(p.clock + 1000);
+    }
+
+    /// Keeps the small copy from now on, and never waits long for a formula.
+    pub fn last(p: *Predictor) void {
+        p.lasting = true;
+        if (p.formulas) |f| f.hurry();
     }
 
     /// Starts from the state of `r`, which has run all clocks before `clock`.
@@ -192,8 +246,19 @@ pub const Predictor = struct {
             equal = false;
             misses.* += 1;
             recent.* += 1;
-            if (p.formulas) |f| f.wasWrong(r.q);
-            if (recent.* >= patience) p.addRunner(i);
+            if (p.formulas) |f| {
+                if (f.isHeld(r.q)) {
+                    // A new small copy can learn it while this one is used.
+                    if (recent.* < patience) continue;
+                    recent.* = 0;
+                    p.outdated = true;
+                    continue;
+                }
+                f.wasWrong(r.q);
+            }
+            if (recent.* < patience) continue;
+            p.addRunner(i);
+            p.addPulses(i);
         }
         return equal and sameMemories(p.plain, real, predicted);
     }
@@ -384,4 +449,15 @@ test "a counter on a clock made by a register" {
         clock += 1;
         try std.testing.expect(same(&r.engine, r.engine.values, piece.engine.values));
     }
+
+    // One group has no formula, and another one is forgotten: it must not jump.
+    const f = p.formulas.?;
+    const slow = f.group_of[1];
+    f.groups[f.group_of[0]].kind = .none;
+    f.groups[slow].kind = .still;
+    f.wasWrong(f.logic.registers[1].q);
+    const jumps = f.jumps;
+    const goal = p.clock + 1000;
+    while (p.clock < goal) try p.advance(goal);
+    try std.testing.expectEqual(jumps, f.jumps);
 }

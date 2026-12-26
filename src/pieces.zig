@@ -66,7 +66,7 @@ pub const Goal = struct {
     context: ?*anyopaque = null,
     on_picture: ?*const fn (?*anyopaque) anyerror!void = null,
 
-    fn picture(g: *const Goal) !bool {
+    pub fn picture(g: *const Goal) !bool {
         if (g.on_picture) |f| try f(g.context);
         return if (g.pictures) |n| g.monitor.?.pictures >= n else false;
     }
@@ -83,6 +83,12 @@ const Slot = struct {
     recorder: Recorder,
     text: std.Io.Writer.Allocating,
 };
+
+pub fn copyState(to: *Run, from: *const Run) void {
+    to.engine.restore(from.engine.values);
+    @memcpy(to.levels, from.levels);
+    to.random_value = from.random_value;
+}
 
 pub const Pieces = struct {
     io: std.Io,
@@ -349,12 +355,6 @@ pub const Pieces = struct {
         p.lock.unlock(p.io);
         p.for_predictor.signal(p.io);
         return clock + p.length;
-    }
-
-    fn copyState(to: *Run, from: *const Run) void {
-        to.engine.restore(from.engine.values);
-        @memcpy(to.levels, from.levels);
-        to.random_value = from.random_value;
     }
 
     fn time(p: *const Pieces) i96 {
