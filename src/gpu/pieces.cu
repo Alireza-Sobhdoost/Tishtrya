@@ -100,12 +100,13 @@ extern "C" __global__ void runPieces(const Job job) {
     Piece p = {job, pieceOf(job.values, job.value_bytes, n), pieceOf(job.pending, job.pending_bytes, n),
         job.levels + (size_t)(n / 32) * job.input_count * 32 + n % 32, n, job.random[n], 0, {}};
     for (u32 i = 0; i < job.state_count; ++i) writePlace(p.v, job.state[i], job.base[i]);
-    for (u32 i = 0; i < job.given_count; ++i) writePlace(p.v, job.given_places[i], job.given[(size_t)n * job.given_count + i]);
+    // The first piece begins in the real state.
+    if (n != 0)
+        for (u32 i = 0; i < job.given_count; ++i) writePlace(p.v, job.given_places[i], job.given[(size_t)n * job.given_count + i]);
     for (int i = 0; i < ACTIVE_WORDS; ++i) p.a.w[i] = ~0ull;
 
     const u64 begin = job.first_clock + (u64)n * job.length;
     bool stable = true;
-    // The first piece begins in the real state.
     if (n != 0)
         for (u64 clock = begin - job.warm_up; clock < begin && stable; ++clock) stable = p.low(clock) && p.high();
     const Values start = pieceOf(job.starts, job.value_bytes, n);

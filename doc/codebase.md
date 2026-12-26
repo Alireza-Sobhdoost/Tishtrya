@@ -471,7 +471,7 @@ watches it run, finds formulas, and then jumps.
   so one memory access gets all of them.
 - **Groups** have up to 400 steps, on the CPU 100: the GPU has more registers.
 - **What a piece records**: the outputs, only for `--trace`, and what the screen gets, only
-  with a screen. A batch is smaller if the recording would take more than 512 MB.
+  with a screen. A batch is smaller if the recording would take more than 128 MB.
 - **Pieces run in waves.** Only so many threads fit on a GPU at once, and a wave that is
   not full takes as long as a full one. `gpu.zig` asks the driver how many registers a
   thread needs, and makes batches of full waves. On an RTX 4060 Laptop with
@@ -482,6 +482,24 @@ watches it run, finds formulas, and then jumps.
   doubles, up to 64. Later a shorter one gets another chance.
 - **A new small copy** is made in the background, with its formulas already learned,
   while the old one is still used.
+
+**The GPU does not wait for the CPU.** While one batch runs, the next one is prepared:
+
+```
+ GPU   │ batch 1            │ batch 2                       │ batch 3 ...
+ CPU   │ predict batch 2    │ fetch batch 1, predict batch 3 │ fetch batch 2 ...
+                            ▲
+                            every start of batch 1 right?  yes: batch 2 starts at once
+                                                           no:  what was prepared is thrown
+                                                                away, predict again
+```
+
+- Batch 2 is predicted as if it were more pieces of batch 1. Only its first piece needs
+  something from the GPU: the real state where batch 1 ended.
+- Kernels and copies have a stream each, so data moves while the pieces run. After each
+  copy `gpu.zig` waits for its stream. Otherwise a kernel could start before its data is there.
+- What two batches cannot share exists twice: predicted starts, inputs, random values and
+  recorded outputs.
 
 ### How `ahead.zig` works
 
@@ -503,6 +521,9 @@ watches it run, finds formulas, and then jumps.
 - **In the window, a batch must be done long before it is shown.** So its length follows
   the measured speed of the GPU and the time that is left, with enough for a second batch
   if a prediction was wrong. It is at least 10 times the warm-up, if the longest allows it.
+- **After a press or a wrong prediction the first batch is short**, 64 clocks per piece.
+  Its predictions are wrong most often, and this way that is known after about 9 ms
+  instead of 25.
 - **Nobody waits for a formula that takes long to learn.** That register is held: a jump
   leaves it as it is. If this is wrong three times, the next small copy learns it in the
   background.

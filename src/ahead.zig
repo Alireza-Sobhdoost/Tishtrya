@@ -296,20 +296,25 @@ pub const Ahead = struct {
                 continue;
             }
             if (started != a.start) {
+                if (b.busy()) {
+                    // The caller must not wait for this.
+                    a.lock.unlock(a.io);
+                    const done = b.abandon();
+                    a.lock.lockUncancelable(a.io);
+                    done catch |e| return a.fail(e);
+                    continue;
+                }
                 started = a.start;
                 pieces.copyState(&b.front, &a.base);
                 b.clock = a.base_clock;
                 b.cancel.store(0, .monotonic);
             }
             const batch = &a.slots[(a.head + a.ready) % buffers];
-            const length = if (a.steady) a.windowLength() else b.length;
+            const steady = a.steady;
             a.building = b.predictor.copy == null;
             a.lock.unlock(a.io);
-            const before = b.statistics.gpu;
             const begun = a.time();
-            // One wave for a window: done soon, and the GPU is still full.
-            const result = b.compute(if (a.steady) @min(b.count, b.gpu.wave) else b.count, @min(length, b.length), batch);
-            if (batch.good != 0) a.pace = @as(f64, @floatFromInt(b.statistics.gpu - before)) / @as(f64, @floatFromInt(batch.length + b.job.warm_up));
+            const result = a.compute(batch, steady);
             a.lock.lockUncancelable(a.io);
             a.building = false;
             result catch |e| return a.fail(e);
@@ -319,6 +324,18 @@ pub const Ahead = struct {
             if (batch.good == 0) a.phase = .stuck else a.ready += 1;
             a.for_caller.signal(a.io);
         }
+    }
+
+    /// Brings the next batch, and leaves the GPU busy with the one after it.
+    fn compute(a: *Ahead, batch: *gpu.Batch, steady: bool) !void {
+        const b = a.batches;
+        // One wave for a window: done soon, and the GPU is still full.
+        const count = if (steady) @min(b.count, b.gpu.wave) else b.count;
+        if (!b.busy()) try b.begin(count, if (steady) a.shortLength() else b.length);
+        const clocks: f64 = @floatFromInt((b.end() - b.clock) / count + b.warm_up);
+        try b.prepare(count, if (steady) a.windowLength(a.pace * clocks) else b.length);
+        try b.finish(batch);
+        if (batch.good != 0 and b.lap != 0) a.pace = @as(f64, @floatFromInt(b.lap)) / @as(f64, @floatFromInt(batch.length + b.warm_up));
     }
 
     /// Lets the GPU rest if it was slower than the CPU: for a design, or a moment, that
@@ -341,18 +358,27 @@ pub const Ahead = struct {
         }
     }
 
+    /// For a batch that starts afresh, after a press or a wrong prediction.  Its starts are
+    /// wrong more often than others, and this way that is known soon.
+    fn shortLength(a: *const Ahead) u32 {
+        const b = a.batches;
+        for (window_lengths) |x| if (x >= 4 * b.warm_up) return @min(x, b.length);
+        return b.length;
+    }
+
     /// The longest pieces that are done long before anybody waits for them.  There must
-    /// be time for another batch, if a prediction is wrong.
-    fn windowLength(a: *const Ahead) u32 {
+    /// be time for another batch, if a prediction is wrong.  The batch in question starts
+    /// after the running one, in so many nanoseconds.
+    fn windowLength(a: *const Ahead, later: f64) u32 {
         const b = a.batches;
         const hz: f64 = @floatFromInt(if (b.front.board) |x| x.hz else return b.length);
-        const left = @as(f64, @floatFromInt(b.clock -| a.shown.load(.monotonic))) / hz * 1e9 +
+        const left = @as(f64, @floatFromInt(b.end() -| a.shown.load(.monotonic))) / hz * 1e9 - later +
             @as(f64, @floatFromInt(a.reserve.load(.monotonic)));
         // Much shorter than this, too much of the work would be the warm-up.
-        const shortest = @min(10 * b.job.warm_up, window_lengths[window_lengths.len - 1]);
+        const shortest = @min(10 * b.warm_up, window_lengths[window_lengths.len - 1]);
         var length: u32 = 0;
         for (window_lengths) |x| {
-            if (length != 0 and a.pace * @as(f64, @floatFromInt(x + b.job.warm_up)) * 1.6 > left) break;
+            if (length != 0 and a.pace * @as(f64, @floatFromInt(x + b.warm_up)) * 1.6 > left) break;
             if (x >= shortest) length = x;
         }
         return @min(length, b.length);

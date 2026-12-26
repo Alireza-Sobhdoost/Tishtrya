@@ -151,7 +151,8 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | 4.5 | **Steady time.** The speed of the board if possible, otherwise a constant slower one | In parts: |
 | 4.5a | A press takes effect a fixed time later, and the design is shown at one constant speed | Ten random games: no standstill over 33 ms, speed within 2%. Built, but not reached yet, see [below](#measured-steady-time) |
 | 4.5b | Keep what was learned for the next start | The first shots are as smooth as later ones. Done, except for the very first press, see [below](#measured-remembering-what-was-learned) |
-| 4.5c | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | More reserve than with either one alone, or we keep the fastest one |
+| 4.5c | More reserve: the GPU never waits for the CPU. Done, see [below](#measured-the-gpu-never-waits) | All ten games stay at 50 million |
+| Later | Divide the pieces between CPU and GPU by measured speed, if we need still more. Here learning may help: how long a piece should be, and who runs it | More reserve than with either one alone, or we keep the fastest one |
 
 ### Plan: the GPU
 
@@ -382,6 +383,39 @@ Step 4.5b. The same ten games, with a list learned from other games before:
   wrong predictions the jumps stop.
 
 What is left needs more reserve, so 4.5c.
+
+### Measured: the GPU never waits
+
+Step 4.5c. The plan was to share the pieces between CPU and GPU. We measured first, with
+both running at the same time, in millions of clocks per second:
+
+| CPU threads | GPU | CPU | Together | Gain |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 56.8 | | 56.8 | |
+| 4 | 55.2 | 6.8 | 62.1 | 9% |
+| 8 | 52.1 | 11.1 | 63.2 | 11% |
+| 12 | 52.1 | 13.3 | 65.4 | 15% |
+| 17 | 44.4 | 14.2 | 58.6 | 3% |
+
+But of the 25.9 ms of a batch, the GPU itself worked only 21.9. The rest was predicting
+and copying. So now the CPU prepares the next batch meanwhile. That gives as much, with one
+thread instead of twelve:
+
+| | 4.5b | 4.5c | Goal |
+| --- | ---: | ---: | ---: |
+| `run`, pieces of 256 clocks | 53.0 million | 61.9 million | |
+| `run`, pieces of 400 clocks | 56.1 million | 63.3 million | |
+| Games that stay at 50 million | 7 of 10 | **10 of 10** | 10 |
+| The longest gap at the first press | 56 to 108 ms | 61 to 90 ms | 33 ms |
+| The longest gap later | 39 to 142 ms | 30 to 87 ms | 33 ms |
+| Presses with a longer gap than 33 ms | 98 of 658 | 96 of 658 | 0 |
+
+- **The speed is now constant** in all ten games.
+- **A short first batch after a press** helps too: a wrong prediction is known after 9 ms
+  instead of 25.
+- **Short gaps remain** at about every seventh press: mostly something new happens
+  there, so the first prediction is wrong. On the title screen a batch still takes 34 ms
+  for 31 ms of the board, so there is no reserve at the first press.
 
 ### Measured: formulas
 
