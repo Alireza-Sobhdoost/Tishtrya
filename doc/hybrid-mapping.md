@@ -63,7 +63,8 @@ A frame then takes as long as the slower side, not the sum of both.
 For parts that do depend on earlier clocks, the GPU can start from a guess,
 such as "no button changes in the next 1,000 clocks". The CPU checks the guess
 later. A wrong guess is thrown away and calculated again, so results stay
-correct. This is harder to build and comes last.
+correct. We first wanted to do this last, but measurements put it first: see
+[Phase 4](roadmap.md#phase-4-many-pieces-of-time-at-once).
 
 ## Idea 4: learn the mapping
 

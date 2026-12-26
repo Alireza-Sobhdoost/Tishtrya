@@ -85,18 +85,68 @@ that the other cannot. Sound follows after the window.
 | Time | Counted in clocks, never in seconds | The same input gives the same result at any speed |
 | Slow designs | Slow motion, with the real speed shown | Never skip clocks silently |
 
-## Phase 4, as it looks now
+## Phase 4: many pieces of time at once
+
+### Measured: the game almost never does anything
+
+Butterfly-Escape, 230 million clocks (4.6 seconds of play, with the first ball):
+
+| In how many clocks does this change? | Clocks |
+| --- | ---: |
+| Counters, random generator, 25 MHz clock | every clock, or every second one |
+| Line and picture position, and what follows from them | 145,000 |
+| **Everything else in the game** | **128** |
+
+The first two rows can be predicted: a counter goes up by one, and the random
+generator always follows the same formula. So the state of the game a million clocks
+from now is nearly always known without calculating the clocks in between. The test
+had few button presses and no ball was hit; a busy moment has more such clocks.
+
+### The idea (*proposed*)
 
 ```
- CPU:  game, picture 2 ─────► game, picture 3 ─────►
-          │ state               │ state
-          ▼                     ▼
- GPU:     all pixels of 2       all pixels of 3
+ one after the other:   piece 1 ──► piece 2 ──► piece 3 ──► piece 4
+
+ at once:               predict the start of every piece, then
+                        piece 1 ──►┐
+                        piece 2 ──►┤ does each one end exactly where
+                        piece 3 ──►┤ the next one started?
+                        piece 4 ──►┘
+                          yes: all are right
+                          no:  keep those before the wrong start, go on from there
 ```
 
-It needs three things: proof that the pixels never reach the game (done, from
-the netlist), a check that the state stays fixed during a picture, and the
-CPU engine as a fallback for pictures where it does not.
+A wrong guess costs time, but never gives a wrong result. This is "guess and check"
+from [hybrid-mapping.md](hybrid-mapping.md#idea-3-guess-and-check). It moves the game
+**and** the pixels, not only the pixels, and it gives a GPU what it is good at: many
+independent copies of the same work.
+
+### Measured: how much it can give on the CPU
+
+20 million clocks in pieces of 200,000. The starts were **not predicted yet**, but
+taken from a normal run, so this is the best case:
+
+| Pieces at once | Clocks per second | Faster |
+| ---: | ---: | ---: |
+| 1 | 1.6 million | |
+| 4 | 5.9 million | 3.8 times |
+| 6 | 8.6 million | 5.4 times |
+| 12 | 12.1 million | 7.7 times |
+| 20 | 13.5 million | 8.5 times |
+
+All 500 pieces ended in the right state. The real board runs at 50 million.
+
+### Steps (*proposed*)
+
+| Step | What | Done when |
+| --- | --- | --- |
+| 4.1 | Predict the state some clocks ahead, for every design, by finding its counters and similar registers | Predictions are right except where the game does something, and every wrong one is noticed |
+| 4.2 | Pieces at once on all CPU cores, in `run`, `serve` and the window | Same outputs and pictures as one after the other, also with button presses |
+| 4.3 | The same steps as a CUDA kernel, one piece per GPU thread | Same as GHDL on every clock. Speed measured |
+| 4.4 | Divide the pieces between CPU and GPU by measured speed | Faster than either one alone, or we keep the fastest one |
+
+Not known yet: how fast one GPU thread runs a design this large, and how well other
+designs can be predicted. A processor that computes all the time has few quiet clocks.
 
 After Phase 4 comes a **test of shooting** in Butterfly-Escape: hits, explosions and
 special balls, compared with GHDL. A shot at an empty field is already equal, in all
