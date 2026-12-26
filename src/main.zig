@@ -1,12 +1,14 @@
 //! tishtrya: command line.
 //!   tishtrya report NETLIST.json
-//!   tishtrya board NETLIST.json BOARD.zon [PINS.zon]
+//!   tishtrya import PINFILE BOARD.zon [options]
+//!   tishtrya board NETLIST.json BOARD.zon [PINS]
 //!   tishtrya run NETLIST.json CLOCKS [options]
 const std = @import("std");
 const netlist = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const run = @import("run.zig");
 const board = @import("board.zig");
+const import = @import("import.zig");
 const Engine = @import("engine.zig").Engine;
 
 const usage =
@@ -15,18 +17,31 @@ const usage =
     \\Check a netlist made by scripts/netlist.sh and show how its work could be
     \\divided between CPU and GPU.
     \\
-    \\       tishtrya board NETLIST.json BOARD.zon [PINS.zon]
+    \\       tishtrya board NETLIST.json BOARD.zon [PINS]
     \\
     \\Connect a design to a board and show what is connected to what.
     \\
+    \\
+++ import.usage ++
     \\
 ++ run.usage;
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    const Command = enum { report, board, run };
+    const Command = enum { report, board, run, import };
     const command = if (args.len < 3) null else std.meta.stringToEnum(Command, args[1]);
+    var problem: netlist.Problem = .{};
+    if (command == .import) {
+        const understood = import.run(init.io, arena, args[2..], &problem) catch |e| {
+            if (e != error.BadNetlist) return e;
+            std.debug.print("tishtrya: {s}\n", .{problem.text});
+            return 1;
+        };
+        if (understood) return 0;
+        std.debug.print("{s}", .{usage});
+        return 2;
+    }
     const options = if (command == .run) try run.parse(arena, args[3..]) else null;
     if (command == null or (command == .report and args.len != 3) or (command == .board and args.len != 4 and args.len != 5) or (command == .run and options == null)) {
         std.debug.print("{s}", .{usage});
@@ -37,7 +52,6 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("tishtrya: cannot read {s}: {s}\n", .{ path, @errorName(e) });
         return 1;
     };
-    var problem: netlist.Problem = .{};
     execute(init.io, arena, init.environ_map, text, if (options) |*o| o else null, if (command == .board) args[3..] else null, &problem) catch |e| {
         if (e == error.Unstable) problem.text = "the design never settles: a register keeps triggering itself";
         if (e != error.BadNetlist and e != error.Unstable) return e;
@@ -107,5 +121,7 @@ test {
     _ = analysis;
     _ = run;
     _ = board;
+    _ = import;
+    _ = @import("pinfile.zig");
     _ = @import("operations.zig");
 }

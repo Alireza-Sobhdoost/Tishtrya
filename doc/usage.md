@@ -12,7 +12,7 @@ text file with the outputs of every clock.
  your VHDL ──► netlist.sh ──► NETLIST.json ──┐
                                              ├──► tishtrya run ──► outputs, speed
  boards/de0-cv.zon ──────────────────────────┤
- pins file, only if your names differ ───────┘
+ your .qsf, only if your names differ ───────┘
 ```
 
 ## 1. Build Tishtrya
@@ -71,9 +71,26 @@ Upper and lower case are the same, as in VHDL.
 
 ### If your names are different
 
-Write a pins file with one line for every pin whose name differs. It has the job
-of the pin assignments in Quartus or of an `.lpf` file. This is a part of
-[`bench/designs/vga.pins.zon`](../bench/designs/vga.pins.zon):
+Give Tishtrya the pin file that your project already has. You do not have to
+write anything:
+
+```sh
+tishtrya board game.json boards/de0-cv.zon Butterfly_Escape.qsf
+```
+
+| File | From |
+| --- | --- |
+| `.qsf` | Quartus |
+| `.xdc` | Vivado |
+| `.lpf` | Lattice tools, nextpnr-ecp5 |
+| `.pcf` | iCE40 tools |
+
+The file says that your port `fire` is at pin U7 of the chip, and the board file
+says that the button `KEY[0]` is at pin U7. So `fire` is that button, whatever
+its name is.
+
+No such file yet? Then write a small pins file, with one line for every name
+that differs, like [`vga.pins.zon`](../bench/designs/vga.pins.zon):
 
 ```zig
 .{
@@ -81,10 +98,6 @@ of the pin assignments in Quartus or of an `.lpf` file. This is a part of
     .{ .board = "SW[0]", .design = "rst" },
     .{ .board = "VGA_R", .design = "q[15:12]" },
 }
-```
-
-```sh
-tishtrya board vga.json boards/de0-cv.zon bench/designs/vga.pins.zon
 ```
 
 A pin is a whole port (`VGA_HS`), one bit (`KEY[0]`) or several (`q[15:12]`).
@@ -102,7 +115,7 @@ tishtrya run game.json 900000 --board boards/de0-cv.zon \
 | Option | Meaning |
 | --- | --- |
 | `--board FILE` | The board |
-| `--pins FILE` | The pins file, if you need one |
+| `--pins FILE` | Your `.qsf`, `.xdc`, `.lpf` or `.pcf` file, or a pins file, if your names differ |
 | `--press KEY2@A-B` | Hold a button, or switch on a switch, from clock A to B |
 | `--press SW0` | The same, all the time |
 | `--mode compiled` | Fastest. The first run of a design first builds it, which took 26 seconds for Butterfly-Escape |
@@ -112,28 +125,49 @@ tishtrya run game.json 900000 --board boards/de0-cv.zon \
 `tishtrya` without arguments lists all options. Time is counted in clocks: at
 50 MHz, 50,000 clocks are one millisecond, and one VGA picture is 840,000.
 
-## Describe your own board
+## Add your own board
 
-Copy `boards/de0-cv.zon` and change it. This is a complete small one:
+Make the board file from a pin file of that board. The makers of most boards
+offer one, or take it from any project that runs on it:
 
-```zig
-.{
-    .name = "My board",
-    .clocks = .{.{ .pin = "CLK", .hz = 25_000_000 }},
-    .reset = .{ .pin = "RESET_N", .active = .low, .clocks = 4 },
-    .buttons = .{.{ .name = "FIRE", .pin = "BTN[0]", .active = .low }},
-    .leds = .{.{ .name = "LED0", .pin = "LED[0]" }},
-}
+```sh
+tishtrya import Butterfly_Escape.qsf boards/my-board.zon --name "My board"
 ```
+
+```
+206 pins, chip 5CEBA4F23C7
+  clock     CLOCK_50      50000000 Hz
+  reset     RESET_N       active low
+  button    KEY           4, active low
+  switch    SW            10, active high
+  ...
+Left out: DRAM_ADDR, DRAM_BA, ...
+```
+
+Parts are recognised by their names, such as `KEY`, `btnC`, `SW`, `LEDR`, `HEX0`
+and `VGA_R`. **Check the active levels**, because a pin file does not contain
+them. If something is wrong, delete the file and run it again with:
+
+| Option | Meaning |
+| --- | --- |
+| `--low KEY,LEDR` | These are pressed or lit when they are 0 |
+| `--high KEY` | These when they are 1 |
+| `--mhz 25` | Speed of the clocks, if the file does not say it |
+
+If the maker's file has a `#` in front of every line, remove it from the lines
+of the parts you want.
+
+You can also change the board file by hand:
 
 | Field | Contains |
 | --- | --- |
-| `name` | Name of the board |
+| `name`, `chip` | Name of the board, and its FPGA |
 | `clocks` | Pin and speed. A design can use several, but only of one speed for now |
 | `reset` | Pin, and how many clocks it is active at the start |
 | `buttons`, `switches` | Name for `--press`, and pin |
 | `leds`, `digits` | Name and pin. A digit has 7 or 8 bits, and segment a (top) is bit 0 |
 | `screen` | VGA pins: `hsync`, `vsync`, `red`, `green`, `blue` |
+| `locations` | Where every pin is on the chip. Needed to use a `.qsf` or similar file |
 
 Only `name` and `clocks` are required. `active = .low` means that 0 is pressed
 or lit; without it, 1 is.
@@ -142,8 +176,10 @@ or lit; without it, 1 is.
 
 | Message | What to do |
 | --- | --- |
-| `the design uses no clock of this board` | Connect your clock in a pins file |
+| `the design uses no clock of this board` | Add the pin file of your project |
 | `the design has no input called ...` | A name in the pins file is wrong; the message lists the right ones |
 | `the board has no pin called ...` | Look at the names in the board file |
+| `the pin file is for chip ...` | The project was made for another board |
+| `they must be neighbouring bits` | The colours or segments are spread over your ports, which is not possible yet |
 | `two parts of the board drive the same input` | One port is connected twice |
 | `the design never settles` | A register triggers itself through its own clock or reset |

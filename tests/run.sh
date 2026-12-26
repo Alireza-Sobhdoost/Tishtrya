@@ -62,6 +62,9 @@ check() {
         "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --board "$board" --pins "$pins" \
             --press SW0@0-3 --outputs q --skip 4 --trace engine.trace --rewind 777
         cmp vhdl.trace engine.trace
+        # A Quartus file must give the same connections as our own pins file.
+        diff <("$root/zig-out/bin/tishtrya" board dut.json "$board" "$pins") \
+            <("$root/zig-out/bin/tishtrya" board dut.json "$board" "$root/tests/$d.qsf")
     fi
 }
 

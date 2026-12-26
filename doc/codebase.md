@@ -22,6 +22,8 @@ Tishtrya/
 │   ├── compile.zig       turns a design into machine code
 │   ├── operations.zig    what every kind of cell calculates, for that code
 │   ├── board.zig         connects a board to a design
+│   ├── pinfile.zig       reads .qsf, .xdc, .lpf and .pcf files
+│   ├── import.zig        the import command: pin file to board file
 │   └── run.zig           the run command: inputs, trace, speed
 ├── boards/               board files, one per board, for every design
 ├── scripts/
@@ -88,6 +90,8 @@ Tishtrya/
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
+| `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, Lattice and iCE40 tools |
+| `src/import.zig` | Zig | `tishtrya import`: makes a board file, by recognising parts from their names |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/main.zig` | Zig | Command line; prints the report |
 | `boards/*.zon` | Zig data | One board each: its clocks, reset, buttons, lights and screen |
@@ -146,12 +150,16 @@ All values are in one array, so saving the whole design is one copy:
 ### How `board.zig` connects a board
 
 ```
- boards/NAME.zon    KEY[0] is a button, active low      one per board
+ boards/NAME.zon     KEY[0] is a button, active low, at pin U7
         │
-        │   pins file: KEY[0] is "start" here           only if names differ
+        │   by name           KEY[0] of the design
+        │   or a .qsf ...     "fire" is at pin U7        (pinfile.zig)
+        │   or our own .zon   KEY[0] is "fire"
         ▼
  ports of the design
 ```
+
+`import.zig` makes the board file from a `.qsf` or similar file.
 
 The board file knows nothing about a design, so every project can use it. Parts
 that a design does not use are left out. The formats are described in
@@ -221,6 +229,7 @@ Then every kind of cell, in odd widths up to 130 bits:
 | --- | --- |
 | `run.sh` | Runs all tests |
 | `netlist_tb.v` | Test bench for a netlist written back as Verilog |
+| `vga.qsf` | Pins of `vga`, as Quartus writes them |
 | `cells.sh` | Writes about 650 random cells and memories; the same ones for the same seed |
 | `cells_tb.sh` | Writes the test bench for them |
 | `compare.awk` | Compares two traces; an undefined digit matches anything |

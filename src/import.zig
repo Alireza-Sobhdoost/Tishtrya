@@ -1,0 +1,344 @@
+//! `tishtrya import`: makes a board file from the pin file of another tool.
+//!
+//! A pin file only has names and pins, so what a part is comes from its name:
+//! KEY[0] is a button and LEDR[3] a light.  What the file does not say (the active
+//! level, sometimes the clock speed) is guessed too, and the user is told.
+const std = @import("std");
+const nl = @import("netlist.zig");
+const pinfile = @import("pinfile.zig");
+const board = @import("board.zig");
+const Allocator = std.mem.Allocator;
+const Active = board.Active;
+
+pub const usage =
+    \\       tishtrya import PINFILE BOARD.zon [options]
+    \\
+    \\Make a board file from a .qsf, .xdc, .lpf or .pcf file.
+    \\
+    \\  --name TEXT              name of the board
+    \\  --mhz N                  speed of the clocks, if the file does not say it
+    \\  --low A,B,...            these ports are on when they are 0
+    \\  --high A,B,...           these ports are on when they are 1
+    \\
+    \\
+;
+
+const Options = struct { name: ?[]const u8 = null, mhz: ?u64 = null, low: []const u8 = "", high: []const u8 = "" };
+
+const Kind = enum { clock, reset, button, @"switch", led, digit, hsync, vsync, red, green, blue, other };
+
+/// A port with all its bits, in order.
+const Port = struct {
+    name: []const u8,
+    kind: Kind = .other,
+    bits: std.ArrayList(Bit) = .empty,
+
+    const Bit = struct { index: ?u32, name: []const u8, at: []const u8 };
+    fn earlier(_: void, a: Bit, b: Bit) bool {
+        return (a.index orelse 0) < (b.index orelse 0);
+    }
+};
+
+/// Returns false if the arguments are wrong.
+pub fn run(io: std.Io, arena: Allocator, args: []const [:0]const u8, problem: *nl.Problem) !bool {
+    if (args.len < 2 or args.len % 2 != 0) return false;
+    var o: Options = .{};
+    var i: usize = 2;
+    while (i < args.len) : (i += 2) {
+        const Name = enum { @"--name", @"--mhz", @"--low", @"--high" };
+        switch (std.meta.stringToEnum(Name, args[i]) orelse return false) {
+            .@"--name" => o.name = args[i + 1],
+            .@"--mhz" => o.mhz = std.fmt.parseInt(u64, args[i + 1], 10) catch return false,
+            .@"--low" => o.low = args[i + 1],
+            .@"--high" => o.high = args[i + 1],
+        }
+    }
+    const from = args[0];
+    const to = args[1];
+    const format = pinfile.formatOf(from) orelse return fail(arena, problem, "{s} is not a .qsf, .xdc, .lpf or .pcf file", .{from});
+    const text = std.Io.Dir.cwd().readFileAlloc(io, from, arena, .limited(1 << 26)) catch |e|
+        return fail(arena, problem, "cannot read {s}: {s}", .{ from, @errorName(e) });
+    const pins = try pinfile.parse(arena, format, text);
+    if (o.name == null) o.name = std.fs.path.stem(to);
+
+    var written: std.Io.Writer.Allocating = .init(arena);
+    var report: std.Io.Writer.Allocating = .init(arena);
+    try convert(arena, &pins, &o, &written.writer, &report.writer, problem);
+
+    const file = std.Io.Dir.cwd().createFile(io, to, .{ .exclusive = true }) catch |e| return if (e == error.PathAlreadyExists)
+        fail(arena, problem, "{s} already exists", .{to})
+    else
+        fail(arena, problem, "cannot write {s}: {s}", .{ to, @errorName(e) });
+    defer file.close(io);
+    try file.writeStreamingAll(io, written.written());
+    try std.Io.File.stdout().writeStreamingAll(io, report.written());
+    return true;
+}
+
+fn fail(arena: Allocator, problem: *nl.Problem, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
+    problem.text = try std.fmt.allocPrint(arena, fmt, args);
+    return error.BadNetlist;
+}
+
+fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w: *std.Io.Writer, report: *std.Io.Writer, problem: *nl.Problem) !void {
+    if (pins.locations.len == 0) return fail(arena, problem, "the file connects no ports to pins; maybe its lines are still commented out", .{});
+    const ports = try collect(arena, pins);
+    for ([_][]const u8{ o.low, o.high }) |list| {
+        var names = std.mem.tokenizeScalar(u8, list, ',');
+        while (names.next()) |name| {
+            for (ports) |*p| {
+                if (std.ascii.eqlIgnoreCase(p.name, name)) break;
+            } else return fail(arena, problem, "the file has no port called {s}", .{name});
+        }
+    }
+
+    try report.print("{d} pins", .{pins.locations.len});
+    if (pins.chip) |chip| try report.print(", chip {s}", .{chip});
+    try report.writeAll("\n");
+
+    try w.print(".{{\n    .name = \"{f}\",\n", .{std.zig.fmtString(o.name.?)});
+    if (pins.chip) |chip| try w.print("    .chip = \"{f}\",\n", .{std.zig.fmtString(chip)});
+
+    // Clocks
+    var clocks: usize = 0;
+    var guessed_speed = false;
+    try w.writeAll("    .clocks = .{\n");
+    for (ports) |*p| if (p.kind == .clock) for (p.bits.items) |b| {
+        const told = pins.speedOf(b.name);
+        const hz = told orelse if (o.mhz) |mhz| mhz * 1_000_000 else (mhzInName(p.name) orelse
+            return fail(arena, problem, "the file does not say how fast {s} is; add --mhz", .{b.name})) * 1_000_000;
+        if (told == null and o.mhz == null) guessed_speed = true;
+        try w.print("        .{{ .pin = \"{f}\", .hz = {d} }},\n", .{ std.zig.fmtString(b.name), hz });
+        try report.print("  {s:<10}{s:<14}{d} Hz\n", .{ "clock", b.name, hz });
+        clocks += 1;
+    };
+    if (clocks == 0) return fail(arena, problem, "no port looks like a clock (CLOCK_50, clk, ...)", .{});
+    try w.writeAll("    },\n");
+
+    // Digits that share their wires need the engine to follow the scanning.
+    const scanned = for (ports) |*p| {
+        if (one(try std.ascii.allocLowerString(arena, p.name), &.{ "an", "anode", "anodes", "dig", "digit_sel" })) break true;
+    } else false;
+    var left_digits = false;
+    if (scanned) for (ports) |*p| if (p.kind == .digit) {
+        p.kind = .other;
+        left_digits = true;
+    };
+
+    // Only one reset: the first.
+    var reset: ?*Port = null;
+    for (ports) |*p| if (p.kind == .reset) {
+        if (reset != null or p.bits.items.len != 1) p.kind = .other else reset = p;
+    };
+    if (reset) |p| {
+        const active = levelOf(o, p);
+        try w.print("    .reset = .{{ .pin = \"{f}\", .active = .{s}, .clocks = 4 }},\n", .{ std.zig.fmtString(p.bits.items[0].name), @tagName(active) });
+        try report.print("  {s:<10}{s:<14}active {s}\n", .{ "reset", p.name, @tagName(active) });
+    }
+
+    inline for (.{ .{ Kind.button, "buttons" }, .{ Kind.@"switch", "switches" }, .{ Kind.led, "leds" }, .{ Kind.digit, "digits" } }) |list| {
+        var any = false;
+        for (ports) |*p| if (p.kind == list[0]) {
+            if (!any) try w.writeAll("    ." ++ list[1] ++ " = .{\n");
+            any = true;
+            const active = levelOf(o, p);
+            // A digit is a whole port, everything else is one bit.
+            const count = if (p.kind == .digit) 1 else p.bits.items.len;
+            for (p.bits.items[0..count]) |b| {
+                try w.writeAll("        .{ .name = \"");
+                if (p.kind == .digit) {
+                    try w.print("{f}\", .pin = \"{f}", .{ std.zig.fmtString(p.name), std.zig.fmtString(p.name) });
+                } else {
+                    try w.print("{f}", .{std.zig.fmtString(p.name)});
+                    if (b.index) |index| try w.print("{d}", .{index});
+                    try w.print("\", .pin = \"{f}", .{std.zig.fmtString(b.name)});
+                }
+                try w.writeAll("\"");
+                if (active == .low) try w.writeAll(", .active = .low");
+                try w.writeAll(" },\n");
+            }
+            try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ @tagName(p.kind), p.name, count, @tagName(active) });
+        };
+        if (any) try w.writeAll("    },\n");
+    }
+
+    // A screen needs all five.
+    const roles = [_]Kind{ .hsync, .vsync, .red, .green, .blue };
+    var screen: [roles.len]?*Port = @splat(null);
+    for (ports) |*p| if (std.mem.indexOfScalar(Kind, &roles, p.kind)) |role| {
+        if (screen[role] == null) screen[role] = p else p.kind = .other;
+    };
+    if (std.mem.indexOfScalar(?*Port, &screen, null) == null) {
+        try w.writeAll("    .screen = .{\n");
+        for (screen, roles) |p, role| {
+            try w.print("        .{s} = \"{f}\",\n", .{ @tagName(role), std.zig.fmtString(p.?.name) });
+            try report.print("  {s:<10}{s:<14}{s}\n", .{ "screen", p.?.name, @tagName(role) });
+        }
+        try w.writeAll("    },\n");
+    } else for (screen) |port| if (port) |p| {
+        p.kind = .other;
+    };
+
+    try w.writeAll("    .locations = .{\n");
+    for (ports) |*p| if (p.kind != .other) for (p.bits.items) |b|
+        try w.print("        .{{ .pin = \"{f}\", .at = \"{f}\" }},\n", .{ std.zig.fmtString(b.name), std.zig.fmtString(b.at) });
+    try w.writeAll("    },\n}\n");
+
+    var skipped = false;
+    for (ports) |*p| if (p.kind == .other) {
+        try report.print("{s}{s}", .{ if (skipped) ", " else "\nLeft out: ", p.name });
+        skipped = true;
+    };
+    if (skipped) try report.writeAll("\n");
+    if (left_digits) try report.writeAll("The digits share their wires, which is not possible yet.\n");
+    try report.writeAll("\nPlease check the active levels: a pin file does not contain them.\nIf one is wrong, run this again with --low or --high.\n");
+    if (guessed_speed) try report.writeAll("The clock speeds come from the names. If one is wrong, use --mhz.\n");
+}
+
+fn collect(arena: Allocator, pins: *const pinfile.PinFile) ![]Port {
+    var ports: std.StringArrayHashMapUnmanaged(Port) = .empty;
+    for (pins.locations) |l| {
+        const open = std.mem.indexOfScalar(u8, l.port, '[');
+        const name = l.port[0 .. open orelse l.port.len];
+        const index = if (open) |start| std.fmt.parseInt(u32, std.mem.trimEnd(u8, l.port[start + 1 ..], "]"), 10) catch continue else null;
+        const port = try ports.getOrPut(arena, name);
+        if (!port.found_existing) port.value_ptr.* = .{ .name = name };
+        try port.value_ptr.bits.append(arena, .{ .index = index, .name = l.port, .at = l.at });
+    }
+    for (ports.values()) |*p| {
+        std.mem.sort(Port.Bit, p.bits.items, {}, Port.earlier);
+        p.kind = try kindOf(arena, p);
+    }
+    return ports.values();
+}
+
+fn kindOf(arena: Allocator, p: *const Port) !Kind {
+    const lower = try std.ascii.allocLowerString(arena, p.name);
+    // led_n, KEY0 and btn_1 are the same as led, KEY and btn.
+    var word: []const u8 = lower;
+    for ([_][]const u8{ "_n", "_i", "_o" }) |end| if (std.mem.endsWith(u8, word, end)) {
+        word = word[0 .. word.len - 2];
+    };
+    word = std.mem.trimEnd(u8, word, "0123456789_");
+    const bits = p.bits.items.len;
+
+    if (starts(word, &.{ "clk", "clock", "sysclk", "sys_clk", "osc" })) return .clock;
+    if (one(word, &.{ "reset", "resetn", "nreset", "rst", "rstn", "nrst", "sys_rst", "sys_reset", "cpu_reset", "cpu_resetn", "ext_rst" })) return .reset;
+    if (one(word, &.{ "key", "keys", "pb", "push_button" }) or starts(word, &.{ "btn", "button" })) return .button;
+    if (one(word, &.{ "sw", "switch", "switches", "dip", "dip_sw", "dipsw" })) return .@"switch";
+    if (starts(word, &.{"led"})) return .led;
+    if (one(word, &.{ "hex", "seg", "sseg", "seven_seg" }) and (bits == 7 or bits == 8)) return .digit;
+
+    const signal = std.mem.trimStart(u8, if (std.mem.startsWith(u8, lower, "vga")) lower[3..] else lower, "_");
+    if (one(signal, &.{ "hs", "hsync", "h_sync" })) return .hsync;
+    if (one(signal, &.{ "vs", "vsync", "v_sync" })) return .vsync;
+    if (signal.len != lower.len) {
+        if (one(signal, &.{ "r", "red" })) return .red;
+        if (one(signal, &.{ "g", "green" })) return .green;
+        if (one(signal, &.{ "b", "blue" })) return .blue;
+    }
+    return .other;
+}
+
+fn one(word: []const u8, list: []const []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, word, x)) return true;
+    return false;
+}
+fn starts(word: []const u8, list: []const []const u8) bool {
+    for (list) |x| if (std.mem.startsWith(u8, word, x)) return true;
+    return false;
+}
+
+fn levelOf(o: *const Options, p: *const Port) Active {
+    if (contains(o.low, p.name)) return .low;
+    if (contains(o.high, p.name)) return .high;
+    if (std.ascii.endsWithIgnoreCase(p.name, "_n")) return .low;
+    return switch (p.kind) {
+        .reset => if (std.ascii.endsWithIgnoreCase(p.name, "n") or std.ascii.startsWithIgnoreCase(p.name, "n")) .low else .high,
+        // Terasic's names for parts that are on at 0.
+        .button => if (std.ascii.startsWithIgnoreCase(p.name, "key")) .low else .high,
+        .digit => .low,
+        else => .high,
+    };
+}
+
+fn contains(list: []const u8, name: []const u8) bool {
+    var names = std.mem.tokenizeScalar(u8, list, ',');
+    while (names.next()) |n| if (std.ascii.eqlIgnoreCase(n, name)) return true;
+    return false;
+}
+
+/// CLOCK2_50 and clk50mhz are 50 MHz, clk1 says nothing.
+fn mhzInName(name: []const u8) ?u64 {
+    var end = name.len;
+    while (end > 0 and !std.ascii.isDigit(name[end - 1])) end -= 1;
+    var start = end;
+    while (start > 0 and std.ascii.isDigit(name[start - 1])) start -= 1;
+    const mhz = std.fmt.parseInt(u64, name[start..end], 10) catch return null;
+    if (mhz == 0 or mhz > 500) return null;
+    if (end - start < 2 and !std.ascii.startsWithIgnoreCase(name[end..], "mhz")) return null;
+    return mhz;
+}
+
+test "recognises parts by their names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_]struct { []const u8, Kind, Active }{
+        .{ "CLOCK2_50", .clock, .high }, .{ "clk_i", .clock, .high },
+        .{ "PS2_CLK", .other, .high },   .{ "DRAM_CLK", .other, .high },
+        .{ "RESET_N", .reset, .low },    .{ "rst", .reset, .high },
+        .{ "CPU_RESETN", .reset, .low }, .{ "KEY", .button, .low },
+        .{ "btnC", .button, .high },     .{ "btn_n", .button, .low },
+        .{ "SW", .@"switch", .high },    .{ "LEDR", .led, .high },
+        .{ "led_n", .led, .low },        .{ "VGA_HS", .hsync, .high },
+        .{ "Vsync", .vsync, .high },     .{ "vgaRed", .red, .high },
+        .{ "VGA_B", .blue, .high },      .{ "b", .other, .high },
+        .{ "GPIO_0", .other, .high },    .{ "HEX0", .other, .low },
+    };
+    for (cases) |c| {
+        var p: Port = .{ .name = c[0] };
+        try p.bits.append(arena.allocator(), .{ .index = null, .name = c[0], .at = "A1" });
+        p.kind = try kindOf(arena.allocator(), &p);
+        try std.testing.expectEqual(c[1], p.kind);
+        if (p.kind != .other) try std.testing.expectEqual(c[2], levelOf(&.{}, &p));
+    }
+    try std.testing.expectEqual(50, mhzInName("CLOCK2_50").?);
+    try std.testing.expectEqual(100, mhzInName("CLK100MHZ").?);
+    try std.testing.expectEqual(null, mhzInName("clk1"));
+}
+
+test "a pin file becomes a board file that can be read" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pins = try pinfile.parse(a, .pcf,
+        \\set_io clk M9
+        \\set_io seg[1] B1
+        \\set_io seg[0] B0
+        \\set_io seg[2] B2
+        \\set_io seg[3] B3
+        \\set_io seg[4] B4
+        \\set_io seg[5] B5
+        \\set_io seg[6] B6
+        \\set_io led[1] C1
+        \\set_io led[0] C0
+        \\set_io hsync D1
+        \\set_io uart_tx E1
+    );
+    var problem: nl.Problem = .{};
+    var text: std.Io.Writer.Allocating = .init(a);
+    var report: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectError(error.BadNetlist, convert(a, &pins, &.{ .name = "x" }, &text.writer, &report.writer, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem.text, "--mhz") != null);
+    text.clearRetainingCapacity();
+    report.clearRetainingCapacity();
+    try convert(a, &pins, &.{ .name = "x", .mhz = 12, .low = "led" }, &text.writer, &report.writer, &problem);
+    const f = try board.parseFile(a, text.written(), &problem);
+    try std.testing.expectEqual(12_000_000, f.clocks[0].hz);
+    try std.testing.expectEqualStrings("led0", f.leds[0].name);
+    try std.testing.expectEqual(Active.low, f.leds[0].active);
+    try std.testing.expectEqualStrings("seg", f.digits[0].pin);
+    try std.testing.expectEqual(null, f.screen);
+    try std.testing.expectEqual(10, f.locations.len);
+    try std.testing.expect(std.mem.indexOf(u8, report.written(), "Left out: hsync, uart_tx") != null);
+}

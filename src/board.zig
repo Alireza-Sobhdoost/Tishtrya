@@ -4,13 +4,16 @@
 //! buttons, lights and screen, with the names that its maker gave the pins.  It
 //! knows nothing about any design.  A design that uses the same names is connected
 //! by itself; upper and lower case are the same, as in VHDL.  For other names a
-//! pins file says which port belongs to which pin of the board.
+//! pins file says which port belongs to which pin of the board.  That can be the
+//! file the user already has for Quartus, Vivado or nextpnr (see pinfile.zig): then
+//! ports and board meet at the pins of the chip.
 //!
-//! Both are in ZON, Zig's own data format.  Pins and ports are written as
+//! Board files and our own pins files are in ZON, Zig's own data format.  Pins and ports are written as
 //! "VGA_HS", "KEY[0]" or "q[15:12]", with the bits counted from 0 at the right.
 const std = @import("std");
 const nl = @import("netlist.zig");
 const Engine = @import("engine.zig").Engine;
+const pinfile = @import("pinfile.zig");
 const Allocator = std.mem.Allocator;
 
 /// The level at which something is on, pressed or lit.
@@ -19,6 +22,7 @@ pub const Active = enum { low, high };
 /// What a board file can contain.
 pub const File = struct {
     name: []const u8,
+    chip: ?[]const u8 = null,
     clocks: []const Clock,
     reset: ?Reset = null,
     buttons: []const Named = &.{},
@@ -28,7 +32,10 @@ pub const File = struct {
     /// eighth bit is the point.
     digits: []const Named = &.{},
     screen: ?Monitor = null,
+    /// Where the pins are on the chip, bit by bit.
+    locations: []const Location = &.{},
 
+    pub const Location = struct { pin: []const u8, at: []const u8 };
     pub const Clock = struct { pin: []const u8, hz: u64 };
     /// Active during the first `clocks` clocks.
     pub const Reset = struct { pin: []const u8, active: Active = .high, clocks: u64 = 4 };
@@ -92,15 +99,90 @@ pub const Board = struct {
 /// Without a pins file, `pins` is null.
 pub fn read(io: std.Io, arena: Allocator, path: []const u8, pins: ?[]const u8, e: *const Engine, problem: *nl.Problem) !Board {
     const file = try readZon(File, io, arena, path, problem);
-    const connections = if (pins) |p| try readZon([]const Connection, io, arena, p, problem) else &.{};
-    return connect(arena, &file, connections, e, problem);
+    const p = pins orelse return connect(arena, &file, &.{}, true, e, problem);
+    const format = pinfile.formatOf(p) orelse
+        return connect(arena, &file, try readZon([]const Connection, io, arena, p, problem), true, e, problem);
+    const text = try readText(io, arena, p, problem);
+    const connections = try locate(arena, &file, &try pinfile.parse(arena, format, text), e, problem);
+    return connect(arena, &file, connections, false, e, problem);
+}
+
+fn readText(io: std.Io, arena: Allocator, path: []const u8, problem: *nl.Problem) ![]const u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 26)) catch |err|
+        explain(arena, problem, "cannot read {s}: {s}", .{ path, @errorName(err) });
+}
+
+fn explain(arena: Allocator, problem: *nl.Problem, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
+    problem.text = try std.fmt.allocPrint(arena, fmt, args);
+    return error.BadNetlist;
+}
+
+pub fn parseFile(arena: Allocator, text: []const u8, problem: *nl.Problem) !File {
+    return parse(File, arena, text, problem);
+}
+
+/// Connects the pins of the board to the ports that a pin file puts at the same
+/// place on the chip.
+fn locate(arena: Allocator, f: *const File, p: *const pinfile.PinFile, e: *const Engine, problem: *nl.Problem) ![]const Connection {
+    if (f.locations.len == 0) return explain(arena, problem, "this board file does not say where the pins of the chip are", .{});
+    if (f.chip) |ours| if (p.chip) |theirs| {
+        // One of them may have extra letters for the speed or the package.
+        const n = @min(ours.len, theirs.len);
+        if (!same(ours[0..n], theirs[0..n])) return explain(arena, problem, "the pin file is for chip {s}, but this board has {s}", .{ theirs, ours });
+    };
+    var pins: std.ArrayList([]const u8) = .empty;
+    for (f.clocks) |c| try pins.append(arena, c.pin);
+    if (f.reset) |x| try pins.append(arena, x.pin);
+    for ([_][]const File.Named{ f.buttons, f.switches, f.leds, f.digits }) |list| for (list) |x| try pins.append(arena, x.pin);
+    if (f.screen) |s| try pins.appendSlice(arena, &.{ s.hsync, s.vsync, s.red, s.green, s.blue });
+
+    var list: std.ArrayList(Connection) = .empty;
+    for (pins.items) |pin| {
+        const base, const range = split(pin);
+        const high, const low = parseRange(range, 64) orelse .{ 63, 0 };
+        var first: ?[]const u8 = null;
+        var last: u32 = 0;
+        var count: u32 = 0;
+        for (low..high + 1) |bit| {
+            const at = for (f.locations) |l| {
+                const l_base, const l_range = split(l.pin);
+                if (!same(l_base, base)) continue;
+                const l_bit = if (l_range.len == 0) 0 else (parseRange(l_range, 1) orelse continue)[0];
+                if (l_bit == bit) break l.at;
+            } else continue;
+            const port = for (p.locations) |l| {
+                if (!same(l.at, at)) continue;
+                // Pin files often list the whole board, not only this design.
+                const name = split(l.port)[0];
+                if (hasPort(e, name)) break l.port;
+            } else continue;
+            const name, const port_range = split(port);
+            const index = if (port_range.len == 0) 0 else (parseRange(port_range, 1) orelse return explain(arena, problem, "cannot understand {s}", .{port}))[0];
+            if (first) |x| {
+                if (!same(split(x)[0], name) or index != last + 1)
+                    return explain(arena, problem, "{s} of the board is connected to {s} and {s}; they must be neighbouring bits of one port", .{ pin, x, port });
+            } else first = port;
+            last = index;
+            count += 1;
+        }
+        const start = first orelse continue;
+        const name, const port_range = split(start);
+        try list.append(arena, .{ .board = pin, .design = if (port_range.len == 0)
+            name
+        else
+            try std.fmt.allocPrint(arena, "{s}[{d}:{d}]", .{ name, last, last + 1 - count }) });
+    }
+    return list.items;
+}
+
+fn hasPort(e: *const Engine, name: []const u8) bool {
+    for (e.inputs) |p| if (same(p.name, name)) return true;
+    for (e.outputs) |p| if (same(p.name, name)) return true;
+    return false;
 }
 
 fn readZon(T: type, io: std.Io, arena: Allocator, path: []const u8, problem: *nl.Problem) !T {
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| {
-        problem.text = try std.fmt.allocPrint(arena, "cannot read {s}: {s}", .{ path, @errorName(err) });
-        return error.BadNetlist;
-    };
+    const text = try readText(io, arena, path, problem);
     return parse(T, arena, text, problem) catch |err| {
         if (err == error.BadNetlist) problem.text = try std.fmt.allocPrint(arena, "{s}:{s}", .{ path, problem.text });
         return err;
@@ -120,13 +202,15 @@ fn parse(T: type, arena: Allocator, text: []const u8, problem: *nl.Problem) !T {
     };
 }
 
-/// Everything returned lives in `arena`.  Errors are explained in `problem`.
-pub fn connect(arena: Allocator, f: *const File, connections: []const Connection, e: *const Engine, problem: *nl.Problem) !Board {
+/// With `by_name`, ports that are not in `connections` belong to the pin with the
+/// same name.  Everything returned lives in `arena`.
+pub fn connect(arena: Allocator, f: *const File, connections: []const Connection, by_name: bool, e: *const Engine, problem: *nl.Problem) !Board {
     var r: Reader = .{
         .arena = arena,
         .e = e,
         .problem = problem,
         .connections = connections,
+        .by_name = by_name,
         .connected = try arena.alloc(bool, connections.len),
         .driven = try arena.alloc(u64, e.inputs.len),
     };
@@ -188,6 +272,7 @@ const Reader = struct {
     e: *const Engine,
     problem: *nl.Problem,
     connections: []const Connection,
+    by_name: bool,
     /// Which of them were used.
     connected: []bool,
     missing: std.ArrayList([]const u8) = .empty,
@@ -196,8 +281,7 @@ const Reader = struct {
     names: std.StringHashMapUnmanaged(void) = .empty,
 
     fn fail(r: *Reader, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
-        r.problem.text = try std.fmt.allocPrint(r.arena, fmt, args);
-        return error.BadNetlist;
+        return explain(r.arena, r.problem, fmt, args);
     }
 
     fn parts(r: *Reader, from: []const File.Named, inputs: bool, least: u32, most: u32) ![]const Part {
@@ -248,6 +332,7 @@ const Reader = struct {
             explicit = true;
             if (same(c.board, pin)) break; // one bit wins over the whole
         }
+        if (!explicit and !r.by_name) return null;
 
         const ports = if (is_input) r.e.inputs else r.e.outputs;
         const name, const range = split(text);
@@ -370,7 +455,7 @@ fn testConnect(arena: Allocator, text: []const u8, pins: []const u8, problem: *n
     const a = try @import("analysis.zig").analyse(arena, &n, problem);
     const e = try Engine.init(arena, &n, &a, .changed, problem);
     const file = try parse(File, arena, text, problem);
-    return connect(arena, &file, try parse([]const Connection, arena, pins, problem), &e, problem);
+    return connect(arena, &file, try parse([]const Connection, arena, pins, problem), true, &e, problem);
 }
 
 const test_board =
@@ -405,6 +490,47 @@ test "a pins file connects other names" {
     try std.testing.expectEqual(1, b.findControl("KEY2").?.pin.mask());
     try std.testing.expectEqual(8, b.reset.?.pin.mask());
     try std.testing.expectEqual(0xfe, b.digits[0].pin.mask());
+}
+
+test "a pin file of another tool connects by place" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problem: nl.Problem = .{};
+    const n = try nl.load(a, test_design, &problem);
+    const analysis = try @import("analysis.zig").analyse(a, &n, &problem);
+    const e = try Engine.init(a, &n, &analysis, .changed, &problem);
+    const f = try parse(File, a,
+        \\.{ .name = "t", .chip = "5CEBA4F23C7", .clocks = .{.{ .pin = "CLOCK", .hz = 50 }},
+        \\   .buttons = .{ .{ .name = "A", .pin = "key[0]" }, .{ .name = "B", .pin = "key[1]" } },
+        \\   .screen = .{ .hsync = "HS", .vsync = "VS", .red = "R", .green = "G", .blue = "B" },
+        \\   .locations = .{ .{ .pin = "CLOCK", .at = "M9" }, .{ .pin = "key[0]", .at = "U7" }, .{ .pin = "HS", .at = "H1" },
+        \\     .{ .pin = "VS", .at = "V1" }, .{ .pin = "R[0]", .at = "R0" }, .{ .pin = "R[1]", .at = "R1" }, .{ .pin = "G[0]", .at = "G0" },
+        \\     .{ .pin = "B[0]", .at = "B0" } } }
+    , &problem);
+    const start =
+        \\set_global_assignment -name DEVICE 5CEBA4F23C7N
+        \\set_location_assignment PIN_m9 -to CLK
+        \\set_location_assignment PIN_U7 -to key[3]
+        \\set_location_assignment PIN_X1 -to DRAM_CLK
+        \\set_location_assignment PIN_H1 -to q[0]
+        \\set_location_assignment PIN_V1 -to q[1]
+        \\set_location_assignment PIN_G0 -to q[2]
+        \\set_location_assignment PIN_B0 -to q[3]
+        \\set_location_assignment PIN_R0 -to q[6]
+        \\
+    ;
+    const good = try pinfile.parse(a, .qsf, start ++ "set_location_assignment PIN_R1 -to q[7]");
+    const b = try connect(a, &f, try locate(a, &f, &good, &e, &problem), false, &e, &problem);
+    try std.testing.expectEqual(8, b.findControl("A").?.pin.mask());
+    try std.testing.expectEqual(null, b.findControl("B")); // the same name is not enough
+    try std.testing.expectEqual(0xc0, b.screen.?.red.mask());
+
+    const swapped = try pinfile.parse(a, .qsf, start ++ "set_location_assignment PIN_R1 -to q[5]");
+    try std.testing.expectError(error.BadNetlist, locate(a, &f, &swapped, &e, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem.text, "neighbouring") != null);
+    try std.testing.expectError(error.BadNetlist, locate(a, &f, &.{ .chip = "10M50DAF484C7G" }, &e, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem.text, "this board has 5CEBA4F23C7") != null);
 }
 
 test "explains mistakes in board and pins files" {
