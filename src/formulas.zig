@@ -546,6 +546,17 @@ pub const Formulas = struct {
         f.ready = false;
     }
 
+    /// This register changes too often to be held.  So every clock must be run.
+    pub fn release(f: *Formulas, word: u32) void {
+        f.holds = false;
+        for (f.logic.registers, f.group_of) |*r, number| if (r.q == word) {
+            f.groups[number].kind = .none;
+            // forgive() lets it try again, but not soon.
+            f.groups[number].wrong = 2 * wrong_limit;
+        };
+        f.hopeless = true;
+    }
+
     /// Whether this register, by its place in the values, is held.
     pub fn isHeld(f: *const Formulas, word: u32) bool {
         for (f.logic.registers, f.group_of) |*r, number| if (r.q == word) return f.groups[number].kind == .held;

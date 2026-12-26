@@ -23,6 +23,7 @@ Tishtrya/
 │   ├── compile.zig       turns a design into machine code
 │   ├── cuts.zig          decides where that code is cut into groups
 │   ├── predict.zig       predicts the state many clocks ahead
+│   ├── learned.zig       keeps for the next start which registers to predict
 │   ├── formulas.zig      jumps over clocks, so that predicting is quick
 │   ├── pieces.zig        runs many pieces of time at once
 │   ├── cuda.zig          turns a design into CUDA code
@@ -61,6 +62,7 @@ Tishtrya/
 │   ├── compare.awk       compares two traces
 │   ├── play.jsonl        a recording for the serve command
 │   ├── formulas.vhd      a design with a register for every kind of formula
+│   ├── chaos.vhd         a design with a register that has no formula
 │   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
 │   └── expected/         the report expected for each design
 ├── doc/
@@ -120,6 +122,7 @@ Tishtrya/
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
 | `src/cuts.zig` | Zig | Records at which moments each step runs, and finds the cheapest places to cut the steps into groups. Used by `compile.zig` |
 | `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. |
+| `src/learned.zig` | Zig | Writes the runners of `predict.zig` to a file in the cache folder, and reads them at the next start. Used by `pieces.zig` and `gpu.zig` |
 | `src/formulas.zig` | Zig | Finds a formula for each register that `predict.zig` runs: counters, periods, random generators. Then a prediction jumps instead of running every clock |
 | `src/pieces.zig` | Zig | Runs many pieces of time at once on all processor cores, from predicted starts, and keeps only what is right. Used by `run`, `serve` and the window |
 | `src/cuda.zig` | Zig | Writes the design as CUDA code, with the steps, order and groups of `compile.zig`, and gives every value its place in GPU memory |
@@ -372,6 +375,10 @@ both set and reset, and divisions wider than 64 bits are refused.
   come the single bits it listens to, often pulses of one clock.
 - A wrong choice changes the speed, never the result, because every prediction is
   checked.
+- **At the end, `learned.zig` writes the runners down**, up to 256 of them, in
+  `~/.cache/tishtrya/learned`. The next start reads them, so it need not learn them again.
+  The CPU and the GPU share the list. The file is named after the logic, so a changed
+  design begins afresh. Formulas are not kept: they are found again in the first moments.
 
 ### How `formulas.zig` works
 
@@ -397,8 +404,9 @@ watches it run, finds formulas, and then jumps.
  few changes, always at the same time of the period?  ──► rare
  always the same difference?                          ──► counter
  one matrix explains the last 160 states?             ──► shuffle
- none of these ──► no formula: the small copy runs every clock, as before
-                   (on the GPU: held, see `ahead.zig`)
+ none of these ──► held: a jump leaves it as it is, and the others can still jump
+                   wrong three times on the CPU: the small copy runs every clock
+                   (on the GPU: see `ahead.zig`)
 ```
 
 - **A counter must stop in time.** `timer >= 833333` does something new at 833,333. The
@@ -539,6 +547,7 @@ For every design in `bench/designs`:
                      then on the GPU, if there is one, still equal?
 
  formulas.vhd ──► one formula of every kind found? every prediction right?
+ chaos.vhd ─────► no formula: still equal? few wrong predictions?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 

@@ -9,7 +9,7 @@
 #   5. does that once more on a board, if the design has a pins file, and
 #      compares a picture of its screen with tests/expected/.  Then a recording
 #      is played twice.
-# It also tests the formulas of tests/formulas.vhd.
+# It also tests the formulas of tests/formulas.vhd, and a design without one.
 # Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
@@ -175,6 +175,22 @@ check_cells() {
     fi
 }
 
+# A register without a formula: nothing may go wrong, and predicting must stop to jump.
+# What was learned must be used by the second run.
+check_chaos() {
+    mkdir "$work/chaos" && cd "$work/chaos"
+    "$root/scripts/netlist.sh" dut dut.json "$root/tests/chaos.vhd"
+    local i
+    "$root/zig-out/bin/tishtrya" run dut.json 1000000 --clock clk --mode compiled --threads 1 --trace one.trace
+    for i in 1 2; do
+        "$root/zig-out/bin/tishtrya" run dut.json 1000000 --clock clk --mode compiled --threads 4 --piece 5000 \
+            --trace many.trace 2> many.txt
+        cmp one.trace many.trace
+        grep '^[1-9][0-9]* pieces of .*, [0-9] wrong' many.txt || { cat many.txt; return 1; }
+        ls "$XDG_CACHE_HOME"/tishtrya/learned/* > /dev/null
+    done
+}
+
 # Jumps with formulas must end exactly where running every clock ends.  Its design
 # has one register for every kind of formula.
 check_formulas() {
@@ -217,6 +233,8 @@ for f in bench/designs/*.vhd; do
 done
 ( set -e; check_formulas ) > "$work/formulas.log" 2>&1 &
 formulas=$!
+( set -e; check_chaos ) > "$work/chaos.log" 2>&1 &
+chaos=$!
 cell_pids=()
 for seed in 1 2 3; do
     ( set -e; check_cells $seed ) > "$work/cells$seed.log" 2>&1 &
@@ -237,6 +255,14 @@ if wait $formulas; then
 else
     echo "formulas: FAILED"
     sed 's/^/    /' "$work/formulas.log" | tail -20
+    failed=1
+fi
+
+if wait $chaos; then
+    echo "chaos: what has no formula is noticed"
+else
+    echo "chaos: FAILED"
+    sed 's/^/    /' "$work/chaos.log" | tail -20
     failed=1
 fi
 

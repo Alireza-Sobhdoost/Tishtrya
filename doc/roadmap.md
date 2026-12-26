@@ -150,7 +150,7 @@ All 500 pieces ended in the right state. The real board runs at 50 million.
 | 4.4d | The window: run ahead, show at the speed of the board | Real speed: done. A button press shows within 2 pictures: nearly, usually 3, see [below](#measured-the-gpu-in-the-window) |
 | 4.5 | **Steady time.** The speed of the board if possible, otherwise a constant slower one | In parts: |
 | 4.5a | A press takes effect a fixed time later, and the design is shown at one constant speed | Ten random games: no standstill over 33 ms, speed within 2%. Built, but not reached yet, see [below](#measured-steady-time) |
-| 4.5b | Keep what was learned for the next start | The first shots are as smooth as later ones |
+| 4.5b | Keep what was learned for the next start | The first shots are as smooth as later ones. Done, except for the very first press, see [below](#measured-remembering-what-was-learned) |
 | 4.5c | Divide the pieces between CPU and GPU by measured speed. Here learning may help: how long a piece should be, and who runs it | More reserve than with either one alone, or we keep the fastest one |
 
 ### Plan: the GPU
@@ -353,11 +353,35 @@ What helped, besides the queue:
 What is left:
 
 - The first shots still stop the picture, because their registers are not known yet.
-  That is 4.5b.
+  4.5b, below, solves most of that.
 - With many quick presses the GPU has almost no time left. In 3 games the speed fell to
   about 42 million for some seconds. That needs more reserve: 4.5b, then 4.5c.
 - While another program uses the GPU, a batch takes 55 ms instead of 25, and the speed falls.
 - Still to look at: smoother pictures without a GPU.
+
+### Measured: remembering what was learned
+
+Step 4.5b. The same ten games, with a list learned from other games before:
+
+| | 4.5a | With the list |
+| --- | ---: | ---: |
+| The longest gap at the first press | 259 to 340 ms | 56 to 108 ms |
+| The longest gap later | 48 to 124 ms | 39 to 142 ms |
+| Presses with a longer gap than 33 ms | 104 of 658 | 98 of 658 |
+| Games that stay at 50 million | 7 of 10 | 7 of 10 |
+
+- **The first press is three times better**, and later ones are about the same: by then
+  everything was known before, too.
+- **The title screen is what is left of the first gap.** There a batch takes 37 ms and
+  holds only 31 ms of the board, so nothing is in reserve when somebody presses start.
+  During the game it takes 25 ms.
+- **A long list made the CPU 4 times slower at first**: one register without a formula
+  stopped all jumps. Now it is held, as on the GPU. A design with 64 multipliers in a
+  row even became 9 times faster, from 13 to 116 million clocks per second.
+- A design whose state never repeats (`tests/chaos.vhd`) is as fast as before: after three
+  wrong predictions the jumps stop.
+
+What is left needs more reserve, so 4.5c.
 
 ### Measured: formulas
 

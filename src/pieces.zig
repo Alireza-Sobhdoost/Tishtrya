@@ -12,6 +12,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const nl = @import("netlist.zig");
 const predict = @import("predict.zig");
+const learned = @import("learned.zig");
 const run = @import("run.zig");
 const screen = @import("screen.zig");
 const Run = run.Run;
@@ -162,6 +163,7 @@ pub const Pieces = struct {
         // `p.base` stays where it is, and the caller may move `r`.
         p.base = try r.clone(arena);
         p.predictor = try .init(io, arena, &p.base, r.compiled, &p.problem);
+        if (r.learned) |path| learned.load(io, path, &p.predictor);
         p.watch = try .init(arena, r, r.feedback);
         // Some are waiting to be taken over while the others run.
         p.slots = try arena.alloc(Slot, threads + threads / 2 + 1);
@@ -186,6 +188,7 @@ pub const Pieces = struct {
     pub fn destroy(p: *Pieces) void {
         p.join(p.threads.len);
         for (p.slots) |*s| s.text.deinit();
+        if (p.base.learned) |path| learned.save(p.io, path, &p.predictor);
         p.predictor.deinit();
         p.arena.deinit();
         std.heap.smp_allocator.destroy(p);
@@ -373,6 +376,7 @@ pub const Pieces = struct {
                 p.busy += 1;
                 p.lock.unlock(p.io);
                 const result = p.predictor.build(&p.base);
+                p.predictor.hold();
                 p.lock.lockUncancelable(p.io);
                 p.busy -= 1;
                 p.phase = if (result) |_| .built else |_| .failed;

@@ -12,6 +12,7 @@ const board = @import("board.zig");
 const screen = @import("screen.zig");
 const png = @import("png.zig");
 const predict = @import("predict.zig");
+const learned = @import("learned.zig");
 const pieces = @import("pieces.zig");
 const Mode = @import("engine.zig").Mode;
 
@@ -123,6 +124,8 @@ pub const Run = struct {
     /// The engine as it was before it was compiled, and how it was.
     plain: ?Engine = null,
     compiled: ?compile.Options = null,
+    /// The file with what was learned about this design, see learned.zig.
+    learned: ?[]const u8 = null,
     /// Of every register: whether others wait for it.
     feedback: []const bool = &.{},
     /// How many pieces of time to run at once.  Less than 2: none.
@@ -227,6 +230,7 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         const record = try recordStart(scratch.allocator(), &r);
         try compile.apply(io, arena, &r.engine, &record, &options, problem);
         r.compiled = options;
+        r.learned = try learned.pathOf(arena, options.cache, &r.plain.?);
         if (o.mode == .gpu) r.gpu = try .open(io, arena, &r, &record, &options, environ.get("NVCC") orelse "nvcc", problem);
         // One thread predicts, and one takes over the pieces.
         const processors: u32 = @intCast(std.Thread.getCpuCount() catch 1);

@@ -16,6 +16,7 @@ const cuts = @import("cuts.zig");
 const engine = @import("engine.zig");
 const nl = @import("netlist.zig");
 const predict = @import("predict.zig");
+const learned = @import("learned.zig");
 const Run = @import("run.zig").Run;
 
 const Handle = ?*anyopaque;
@@ -393,6 +394,7 @@ pub const Batches = struct {
         b.front = try r.clone(arena);
         b.predictor = try .init(io, arena, r, r.compiled, g.problem);
         errdefer b.predictor.deinit();
+        if (r.learned) |path| learned.load(io, path, &b.predictor);
 
         const changes = try arena.alloc(Change, r.changes.len);
         for (changes, r.changes) |*to, from| to.* = .{ .mask = from.mask, .value = from.value, .first = from.first, .last = from.last, .input = from.input };
@@ -432,6 +434,7 @@ pub const Batches = struct {
             x.thread.join();
             x.predictor.deinit();
         }
+        if (b.front.learned) |path| learned.save(b.io, path, &b.predictor);
         b.predictor.deinit();
         for (&b.spare) |*x| x.deinit();
         b.arena.deinit();

@@ -152,6 +152,12 @@ pub const Predictor = struct {
         while (!f.ready and !f.hopeless and p.clock < clock + clocks) try p.advance(p.clock + 1000);
     }
 
+    /// One register without a formula does not stop the others from jumping, unless it
+    /// is wrong too often.
+    pub fn hold(p: *Predictor) void {
+        if (p.formulas) |f| f.hold();
+    }
+
     /// Keeps the small copy from now on, and never waits long for a formula.
     pub fn last(p: *Predictor) void {
         p.lasting = true;
@@ -251,7 +257,7 @@ pub const Predictor = struct {
                     // A new small copy can learn it while this one is used.
                     if (recent.* < patience) continue;
                     recent.* = 0;
-                    p.outdated = true;
+                    if (p.lasting) p.outdated = true else f.release(r.q);
                     continue;
                 }
                 f.wasWrong(r.q);

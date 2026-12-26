@@ -318,7 +318,9 @@ small design, `--mode compiled` is faster.
 the board. When you press a button, it goes back and calculates again. The window shows
 everything 100 ms late to hide that. Sometimes 100 ms are not enough, and the picture
 stands still for a moment. That happens less when you play longer, because Tishtrya
-learns which registers it must predict.
+learns which registers it must predict. It remembers them for the next start, in
+`~/.cache/tishtrya/learned`, one small file for each design. You can delete that folder at
+any time: results never depend on it, only the speed.
 
 ## How predictable is your design?
 
