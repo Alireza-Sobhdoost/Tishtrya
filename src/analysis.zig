@@ -370,6 +370,8 @@ fn findClocks(arena: Allocator, n: *const Netlist, g: *const Graph) ![]const Clo
     for (g.nodes) |node| if (node.isClocked()) {
         const pin = n.cells[node.cell].pin(if (node.role == .register) "CLK" else "WR_CLK");
         for (pin, 0..) |b, i| {
+            // A clock that never moves: see latches in loads.zig.
+            if (b.isConst()) continue;
             if (std.mem.indexOfScalar(Bit, pin[0..i], b) != null) continue;
             (try clocks.getOrPutValue(arena, b, 0)).value_ptr.* += 1;
         }

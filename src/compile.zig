@@ -233,6 +233,7 @@ pub const Compiler = struct {
         // Always needed: whatever decides if and when something happens.
         for (e.clocks) |*k| try c.keep(&k.from, seen);
         for (e.registers) |*r| for ([_]?engine.Level{ r.enable, r.sync_reset, r.async_reset }) |level| if (level) |l| try c.keep(&l.from, seen);
+        for (e.registers) |*r| if (r.load) |*o| try c.keep(o, seen);
         for (e.writes) |*w| try c.keep(&w.enable, seen);
         for (e.outputs) |*p| try c.keep(&p.value, seen);
         c.eager_steps = c.order.items.len;
@@ -353,6 +354,7 @@ pub const Compiler = struct {
         for (e.clocks) |*k| kept(c, &k.from, place, last_use);
         for (e.registers) |*r| {
             kept(c, &r.d, place, last_use);
+            if (r.load) |*o| kept(c, o, place, last_use);
             for ([_]?engine.Level{ r.enable, r.sync_reset, r.async_reset }) |level| if (level) |l| kept(c, &l.from, place, last_use);
         }
         for (e.writes) |*w| for ([_]*const Operand{ &w.enable, &w.address, &w.data }) |o| kept(c, o, place, last_use);
@@ -414,7 +416,7 @@ pub const Compiler = struct {
         for (c.group_sizes.items, 0..) |size, group| {
             if (size == 0) continue;
             const scope = c.newScope();
-            try w.print("fn g{d}(noalias v: [*]u64, noalias active: [*]u64) callconv(.c) void {{\n    @setEvalBranchQuota(100000);\n", .{group});
+            try w.print("fn g{d}(noalias v: [*]u64, noalias active: [*]u64) callconv(.c) void {{\n    @setEvalBranchQuota(1000000);\n", .{group});
             var wakes = false;
             for (c.order.items[at..][0..size]) |step| wakes = try c.writeStep(step, @intCast(group), scope) or wakes;
             if (!wakes) try w.writeAll("    _ = active;\n");
@@ -607,15 +609,18 @@ pub const Compiler = struct {
             try c.nameValues(&e.registers[r.registers.items[0]].async_reset.?.from, scope, scope);
             try w.print("    const reset{d} = {s};\n", .{ i, r.condition });
         }
-        try w.print("{s}    var changed = false;\n{s}", .{ moves.written(), commits.written() });
-        for (0..resets.len) |i| try w.print("    if (reset{d}) changed = write_reset{d}(v, active) or changed;\n", .{ i, i });
+        try w.writeAll(moves.written());
+        // Before anything changes.
+        for (resets, 0..) |*r, i| if (r.loads) try w.print("    if (reset{d}) read_reset{d}(v, pending);\n", .{ i, i });
+        try w.print("    var changed = false;\n{s}", .{commits.written()});
+        for (0..resets.len) |i| try w.print("    if (reset{d}) changed = write_reset{d}(v, pending, active) or changed;\n", .{ i, i });
         try w.writeAll("    _ = .{ &changed, pending, active };\n    return changed;\n}\n");
     }
 
     fn writeBanks(c: *Compiler, name: []const u8, clock: usize, rising: bool) !void {
         const w = &c.out.writer;
         const e = c.e;
-        try w.print("fn read_{s}{d}(noalias v: [*]u64, noalias pending: [*]u64, noalias active: [*]u64) void {{\n    @setEvalBranchQuota(100000);\n", .{ name, clock });
+        try w.print("fn read_{s}{d}(noalias v: [*]u64, noalias pending: [*]u64, noalias active: [*]u64) void {{\n    @setEvalBranchQuota(1000000);\n", .{ name, clock });
         for (c.banks.items) |*bank| {
             if (bank.clock != clock or bank.rising != rising) continue;
             const outer = c.newScope();
@@ -661,7 +666,7 @@ pub const Compiler = struct {
         }
         try w.writeAll("    _ = .{ v, pending, active };\n}\n");
 
-        try w.print("fn write_{s}{d}(noalias v: [*]u64, noalias pending: [*]const u64, noalias active: [*]u64) bool {{\n    var changed = false;\n", .{ name, clock });
+        try w.print("fn write_{s}{d}(noalias v: [*]u64, noalias pending: [*]const u64, noalias active: [*]u64) bool {{\n    @setEvalBranchQuota(1000000);\n    var changed = false;\n", .{ name, clock });
         for (c.banks.items) |*bank| {
             if (bank.clock != clock or bank.rising != rising) continue;
             if (bank.write) |i| {
@@ -693,7 +698,7 @@ pub const Compiler = struct {
         for (masks.keys(), masks.values()) |word, mask| try c.out.writer.print("    demand(v, pending, active, {d}, 0x{x});\n", .{ word, mask });
     }
 
-    const Reset = struct { condition: []const u8, registers: std.ArrayList(u32) = .empty };
+    const Reset = struct { condition: []const u8, loads: bool = false, registers: std.ArrayList(u32) = .empty };
 
     /// One function for every signal that resets registers without a clock.
     fn writeResets(c: *Compiler) ![]const Reset {
@@ -704,18 +709,30 @@ pub const Compiler = struct {
             try c.writeLevel(&text.writer, &c.e.registers[i].async_reset.?, true);
             const reset = try resets.getOrPutValue(c.arena, text.written(), .{ .condition = text.written() });
             try reset.value_ptr.registers.append(c.arena, i);
+            if (c.e.registers[i].load != null) reset.value_ptr.loads = true;
         }
         for (resets.values(), 0..) |*reset, number| {
-            try w.print("fn write_reset{d}(noalias v: [*]u64, noalias active: [*]u64) bool {{\n    var changed = false;\n", .{number});
+            if (reset.loads) {
+                try w.print("fn read_reset{d}(noalias v: [*]u64, noalias pending: [*]u64) void {{\n    @setEvalBranchQuota(1000000);\n", .{number});
+                const scope = c.newScope();
+                for (reset.registers.items) |i| if (c.e.registers[i].load) |*o| {
+                    try c.nameValues(o, scope, scope);
+                    try w.print("    _ = op.store({d}, pending, {d}, ", .{ o.width, c.e.registers[i].pending });
+                    try c.writeOperand(w, o);
+                    try w.writeAll(");\n");
+                };
+                try w.writeAll("}\n");
+            }
+            try w.print("fn write_reset{d}(noalias v: [*]u64, noalias pending: [*]const u64, noalias active: [*]u64) bool {{\n    @setEvalBranchQuota(1000000);\n    var changed = false;\n", .{number});
             for (reset.registers.items) |i| {
                 const r = &c.e.registers[i];
                 try w.print("    if (op.store({d}, v, {d}, ", .{ r.d.width, r.q });
-                try writeNumber(w, r.reset_value);
+                if (r.load != null) try w.print("op.load({d}, pending, {d})", .{ r.d.width, r.pending }) else try writeNumber(w, r.reset_value);
                 try w.writeAll(")) { changed = true;");
                 try c.writeWakes(c.group_users[r.slot], none);
                 try w.writeAll(" }\n");
             }
-            try w.writeAll("    _ = .{ &changed, active };\n    return changed;\n}\n");
+            try w.writeAll("    _ = .{ &changed, pending, active };\n    return changed;\n}\n");
         }
         return resets.values();
     }

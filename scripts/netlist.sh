@@ -52,6 +52,30 @@ synthesize || {
 
 # Whole adders, multipliers and memories are kept.  memory_collect leaves read
 # registers outside the memory, so the memory itself only has unclocked reads.
+# A register that loads without a clock may feed itself, see src/loads.zig.  The second
+# check finds those, the first one all others.
+cat > cut.v << 'END'
+module \$aldff (CLK, ALOAD, D, AD, Q);
+    parameter WIDTH = 1, CLK_POLARITY = 1, ALOAD_POLARITY = 1;
+    input CLK, ALOAD;
+    input [WIDTH-1:0] D, AD;
+    output [WIDTH-1:0] Q;
+    \$dff #(.WIDTH(WIDTH), .CLK_POLARITY(CLK_POLARITY)) r (.CLK(CLK), .D(D), .Q(Q));
+endmodule
+module \$aldffe (CLK, EN, ALOAD, D, AD, Q);
+    parameter WIDTH = 1, CLK_POLARITY = 1, EN_POLARITY = 1, ALOAD_POLARITY = 1;
+    input CLK, EN, ALOAD;
+    input [WIDTH-1:0] D, AD;
+    output [WIDTH-1:0] Q;
+    \$dff #(.WIDTH(WIDTH), .CLK_POLARITY(CLK_POLARITY)) r (.CLK(CLK), .D(D), .Q(Q));
+endmodule
+END
+# Only the names of the files: the full paths make it hard to read.
+loop_lines() {
+    sed -n '/found logic loop/,$p' yosys.log | grep -o '[^/|: ]*\.vhdl\?:[0-9]*' | sort | uniq -c | sort -nr |
+        awk 'NR <= 8 { print "  " $2 }' >&2
+}
+
 yosys -q -p "
     read_verilog top.v
     hierarchy -check -top $top
@@ -62,19 +86,26 @@ yosys -q -p "
     opt
     memory_collect
     opt_clean
+    design -push-copy
+    techmap -map cut.v
     check -assert
+    design -pop
+    check
     write_json out.json
 " > yosys.log 2>&1 || {
     if grep -q 'found logic loop' yosys.log; then
         echo "This logic feeds itself without waiting for a clock, so it never settles." >&2
         echo "On a real board nobody can say what it does. It is in one of these lines:" >&2
-        # Only the names of the files: the full paths make it hard to read.
-        sed -n '/found logic loop/,$p' yosys.log | grep -o '[^/|: ]*\.vhdl\?:[0-9]*' | sort | uniq -c | sort -nr |
-            awk 'NR <= 8 { print "  " $2 }' >&2
+        loop_lines
     else
         cat yosys.log >&2
     fi
     exit 1
 }
+if grep -q 'found logic loop' yosys.log; then
+    echo "Warning: a register feeds itself without waiting for a clock. On a real board it runs" >&2
+    echo "freely, like a random number. Here it makes one step per clock of the board:" >&2
+    loop_lines
+fi
 mkdir -p "$(dirname "$out")"
 mv out.json "$out"

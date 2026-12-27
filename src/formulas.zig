@@ -293,6 +293,7 @@ pub const Formulas = struct {
             @memset(seen, false);
             c.* = .{ .f = f, .step_of = step_of, .register_of = register_of, .moving = moving, .seen = seen, .needs = row.*, .arena = arena };
             try c.visit(&r.d, .carries);
+            if (r.load) |*o| try c.visit(o, .carries);
             // These pointers are kept, so they must not lead to copies.
             for ([_]*const ?engine.Level{ &r.enable, &r.sync_reset, &r.async_reset }) |level| {
                 if (level.*) |*l| try c.visit(&l.from, .decides);

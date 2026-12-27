@@ -52,7 +52,16 @@ check() {
     ghdl -a --std=08 "$vhd" "$root/bench/tb.vhd"
     ghdl -e --std=08 tb
     ghdl -r --std=08 tb -gCYCLES=$clocks -gTRACE=vhdl.trace > /dev/null
-    yosys -q -p "read_json dut.json; write_verilog -noattr dut.v"
+    yosys -q -p "read_json dut.json; opt_clean; write_verilog -noattr dut.v"
+    if [ "$d" = load ]; then
+        # Verilog loads only when loading begins.  In VHDL, and in the netlist, the
+        # register follows the value until it ends, so say that too.  "always @*" waits for
+        # a change, so a load that is there from the start needs a line of its own.
+        awk '/always @\(.*, / { print; getline; print; sub(/^ +/, ""); follow = follow "  initial #1 " $0 "\n  always @* " $0 "\n"; next }
+            /^endmodule/ { printf "%s", follow } { print }' dut.v > follow.v
+        [ "$(grep -c 'always @\* if' follow.v)" -eq 3 ]
+        mv follow.v dut.v
+    fi
     iverilog -g2012 -P netlist_tb.CLOCKS=$clocks -o sim "$root/tests/netlist_tb.v" dut.v
     vvp -n sim > /dev/null
     [ "$(wc -l < vhdl.trace)" -eq $((clocks - 4)) ] || { echo "GHDL stopped early"; return 1; }
@@ -203,6 +212,31 @@ check_older() {
     grep '^  loop.vhd:13$' loop.txt
 }
 
+# A register that feeds itself without a clock makes one step per clock of the board, in
+# every mode, and the user is told.
+check_spin() {
+    mkdir "$work/spin" && cd "$work/spin"
+    "$root/scripts/netlist.sh" dut dut.json "$root/tests/spin.vhd" 2> warning.txt
+    grep '^  spin.vhd:17$' warning.txt
+    local mode
+    for mode in everything changed "compiled --threads 1"; do
+        # shellcheck disable=SC2086
+        "$root/zig-out/bin/tishtrya" run dut.json 12 --set go=1 --set go=0@3-6 --mode $mode --trace short.trace
+        [ "$(tr '\n' ' ' < short.trace)" = "00 10 20 30 31 32 33 34 44 54 64 74 " ]
+    done
+    local inputs="--set go=1 --set go=0@3-6 --set go=0@20000-30000"
+    # shellcheck disable=SC2086
+    "$root/zig-out/bin/tishtrya" run dut.json 50000 $inputs --mode compiled --threads 1 --trace one.trace
+    # shellcheck disable=SC2086
+    "$root/zig-out/bin/tishtrya" run dut.json 50000 $inputs --mode compiled --threads 4 --piece 1000 --trace many.trace
+    cmp one.trace many.trace
+    if [ -n "${gpu:-}" ]; then
+        # shellcheck disable=SC2086
+        on_gpu dut.json 50000 $inputs --threads 32 --piece 333 --trace gpu.trace
+        cmp one.trace gpu.trace
+    fi
+}
+
 # A register without a formula: nothing may go wrong, and predicting must stop to jump.
 # What was learned must be used by the second run.
 check_chaos() {
@@ -267,6 +301,8 @@ chaos=$!
 digits=$!
 ( set -e; check_older ) > "$work/older.log" 2>&1 &
 older=$!
+( set -e; check_spin ) > "$work/spin.log" 2>&1 &
+spin=$!
 cell_pids=()
 for seed in 1 2 3; do
     ( set -e; check_cells $seed ) > "$work/cells$seed.log" 2>&1 &
@@ -311,6 +347,14 @@ if wait $older; then
 else
     echo "older VHDL: FAILED"
     sed 's/^/    /' "$work/older.log" "$work"/older/*.txt | tail -20
+    failed=1
+fi
+
+if wait $spin; then
+    echo "spin: a register that feeds itself makes one step per clock"
+else
+    echo "spin: FAILED"
+    sed 's/^/    /' "$work/spin.log" "$work"/spin/*.txt | tail -20
     failed=1
 fi
 

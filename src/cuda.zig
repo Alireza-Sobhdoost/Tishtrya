@@ -356,14 +356,18 @@ const Writer = struct {
             try w.w.writeAll(";\n");
         }
         for (0..2) |half| {
-            if (half == 1) try w.w.writeAll("    bool changed = false;\n");
+            if (half == 1) {
+                // Before anything changes.
+                for (async_resets, 0..) |list, i| if (w.anyLoads(list)) try w.w.print("    if (reset{d}) read_reset{d}(v, pending);\n", .{ i, i });
+                try w.w.writeAll("    bool changed = false;\n");
+            }
             for (e.clocks, 0..) |*k, i| for (edge_names, [_]*const engine.Clock.Users{ &k.rising, &k.falling }) |name, users| {
                 if (users.registers.len == 0 and users.writes.len == 0) continue;
                 try w.w.print("    if (moved{d} && {s}clock{d}) ", .{ i, if (users == &k.rising) "" else "!", i });
                 try if (half == 0) w.w.print("a = read_{s}{d}(v, pending, a);\n", .{ name, i }) else w.w.print("changed = write_{s}{d}(v, pending, a) || changed;\n", .{ name, i });
             };
         }
-        for (0..async_resets.len) |i| try w.w.print("    if (reset{d}) changed = write_reset{d}(v, a) || changed;\n", .{ i, i });
+        for (0..async_resets.len) |i| try w.w.print("    if (reset{d}) changed = write_reset{d}(v, pending, a) || changed;\n", .{ i, i });
         try w.w.writeAll("    return changed;\n}\n");
     }
 
@@ -481,11 +485,22 @@ const Writer = struct {
         const lists = try w.arena.alloc([]const u32, signals.count());
         for (signals.values(), lists, 0..) |*list, *to, number_of| {
             to.* = list.items;
-            try w.w.print("D bool write_reset{d}(const Values& v, Active& a) {{\n    bool changed = false;\n", .{number_of});
+            if (w.anyLoads(list.items)) {
+                try w.w.print("D void read_reset{d}(const Values& v, const Values& pending) {{\n", .{number_of});
+                const scope = w.c.newScope();
+                for (list.items) |i| if (w.e.registers[i].load) |*o| {
+                    try w.names(o, scope, scope);
+                    try w.w.print("    store<{d}>(pending, {d}, ", .{ o.width, w.pending.at(w.e.registers[i].pending, o.width) });
+                    try w.operand(o);
+                    try w.w.writeAll(");\n");
+                };
+                try w.w.writeAll("}\n");
+            }
+            try w.w.print("D bool write_reset{d}(const Values& v, const Values& pending, Active& a) {{\n    bool changed = false;\n", .{number_of});
             for (list.items) |i| {
                 const r = &w.e.registers[i];
                 try w.w.print("    if (store<{d}>(v, {d}, ", .{ r.d.width, w.values.at(r.q, r.d.width) });
-                try w.number(r.d.width, r.reset_value);
+                if (r.load != null) try w.w.print("load<{d}>(pending, {d})", .{ r.d.width, w.pending.at(r.pending, r.d.width) }) else try w.number(r.d.width, r.reset_value);
                 try w.w.writeAll(")) { changed = true;");
                 try w.wake(w.c.group_users[r.slot], none);
                 try w.w.writeAll(" }\n");
@@ -493,6 +508,11 @@ const Writer = struct {
             try w.w.writeAll("    return changed;\n}\n");
         }
         return lists;
+    }
+
+    fn anyLoads(w: *const Writer, registers: []const u32) bool {
+        for (registers) |i| if (w.e.registers[i].load != null) return true;
+        return false;
     }
 
     // What goes in and out

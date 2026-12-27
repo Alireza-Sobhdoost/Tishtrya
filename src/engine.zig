@@ -78,6 +78,8 @@ pub const Register = struct {
     /// The enable also holds back the synchronous reset.
     enable_first: bool,
     async_reset: ?Level,
+    /// What the asynchronous reset gives, if it is not always the same.
+    load: ?Operand = null,
     reset_value: []const u64,
     pending: u32,
 };
@@ -625,6 +627,12 @@ pub const Engine = struct {
         for (e.async_registers) |i| {
             const r = &e.registers[i];
             if (!e.isActive(&r.async_reset.?)) continue;
+            if (r.load) |*o| {
+                e.read(o, e.pending[r.pending..][0..wordsFor(r.d.width)], false);
+                e.due_registers[registers] = i;
+                registers += 1;
+                continue;
+            }
             if (std.mem.eql(u64, e.values[r.q..][0..r.reset_value.len], r.reset_value)) continue;
             @memcpy(e.pending[r.pending..][0..r.reset_value.len], r.reset_value);
             e.due_registers[registers] = i;
@@ -1084,12 +1092,13 @@ const Builder = struct {
         const pending = b.pending_count;
         b.pending_count += wordsFor(width);
         const has_enable = switch (c.kind) {
-            .dffe, .adffe, .sdffe, .sdffce => true,
-            .dff, .adff, .sdff => false,
+            .dffe, .adffe, .sdffe, .sdffce, .aldffe => true,
+            .dff, .adff, .sdff, .aldff => false,
             else => return b.fail(c, "this kind of register is not supported"),
         };
         const sync = c.kind == .sdff or c.kind == .sdffe or c.kind == .sdffce;
         const asynchronous = c.kind == .adff or c.kind == .adffe;
+        const loads = c.kind == .aldff or c.kind == .aldffe;
         return .{
             .d = try b.operand(c.pin("D")),
             .q = q,
@@ -1097,7 +1106,8 @@ const Builder = struct {
             .enable = if (has_enable) try b.level(c, "EN", "EN_POLARITY") else null,
             .sync_reset = if (sync) try b.level(c, "SRST", "SRST_POLARITY") else null,
             .enable_first = c.kind == .sdffce,
-            .async_reset = if (asynchronous) try b.level(c, "ARST", "ARST_POLARITY") else null,
+            .async_reset = if (asynchronous) try b.level(c, "ARST", "ARST_POLARITY") else if (loads) try b.level(c, "ALOAD", "ALOAD_POLARITY") else null,
+            .load = if (loads) try b.operand(c.pin("AD")) else null,
             .reset_value = try b.bitsOf(c, if (asynchronous) "ARST_VALUE" else "SRST_VALUE", width),
             .pending = pending,
         };

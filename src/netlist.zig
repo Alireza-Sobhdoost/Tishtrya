@@ -4,6 +4,7 @@
 //! joined by numbered one-bit nets.  scripts/netlist.sh makes one from VHDL.
 const std = @import("std");
 const json = std.json;
+const loads = @import("loads.zig");
 const Allocator = std.mem.Allocator;
 
 /// A net number, or one of the four constants.
@@ -96,6 +97,7 @@ pub const Kind = enum {
     sdffce,
     aldff,
     aldffe,
+    dlatch,
     dffsr,
     dffsre,
     // memory with all its ports
@@ -220,6 +222,7 @@ pub fn load(arena: Allocator, text: []const u8, problem: *Problem) !Netlist {
         .signals = &.{},
         .initial = try initialValues(arena, module, names.len, problem),
     };
+    try loads.replace(arena, &netlist, problem);
     const driven = try checkDrivers(arena, &netlist, problem);
     netlist.signals = try findSignals(arena, module, driven);
     return netlist;
@@ -271,6 +274,10 @@ fn checkWidths(arena: Allocator, c: *const Cell, problem: *Problem) !void {
         // scripts/netlist.sh keeps read registers outside the memory.
         for (c.params) |p| if (std.mem.eql(u8, p.name, "RD_CLK_ENABLE") and std.mem.indexOfScalar(u8, p.value, '1') != null)
             return problem.set(arena, "cell {s}: clocked read ports are not supported", .{c.name});
+    } else if (c.kind == .dlatch) {
+        try expect(arena, c, "EN", 1, problem);
+        try expect(arena, c, "D", width, problem);
+        try expect(arena, c, "Q", width, problem);
     } else if (c.kind.isRegister()) {
         try expect(arena, c, "CLK", 1, problem);
         try expect(arena, c, "D", width, problem);

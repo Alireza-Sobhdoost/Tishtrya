@@ -18,6 +18,7 @@ Tishtrya/
 ├── src/                  Phases 1 to 4: the tishtrya program
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
+│   ├── loads.zig         registers that feed themselves without a clock
 │   ├── analysis.zig      splits a design for CPU and GPU
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
@@ -67,6 +68,7 @@ Tishtrya/
 │   ├── digits.vhd, .ucf  four digits that share their wires, and their pin file
 │   ├── older.vhd, .ucf   older VHDL that FPGA tools accept, and its pin file
 │   ├── loop.vhd          logic that never settles, which must be refused
+│   ├── spin.vhd          a register that feeds itself without a clock
 │   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
 │   └── expected/         the report expected for each design
 ├── doc/
@@ -119,8 +121,9 @@ Tishtrya/
 
 | File | Language | What it does |
 | --- | --- | --- |
-| `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches and loops. Keeps every DSP multiply and memory as one cell |
+| `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches, loops and registers that feed themselves. Keeps every DSP multiply and memory as one cell |
 | `src/netlist.zig` | Zig | Loads the netlist, with the names of all signals. Refuses unknown cells, wrong widths, and nets with no driver or two |
+| `src/loads.zig` | Zig | Called by `netlist.zig`. A register that feeds itself without a clock becomes two ordinary ones, which make one step per clock of the board. A latch becomes a register whose clock never moves. Registers that load anything else stay: the engine, `compile.zig` and `cuda.zig` treat the load as a reset with a changing value |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
@@ -594,6 +597,7 @@ For every design in `bench/designs`:
  digits.vhd ────► digits.ucf to a board file: right digits in every mode?
  older.vhd ─────► accepted, with a warning? right digits?
  loop.vhd ──────► refused, with the right line?
+ spin.vhd ──────► accepted, with a warning? one step per clock, in every mode?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 
@@ -676,6 +680,7 @@ All six have the same ports, so one test bench fits all:
 | `mac.vhd` | Eight 18x18 multiply-accumulate units | Signed and wide arithmetic (DSP blocks) |
 | `memory.vhd` | 1024 x 32 RAM | Reading an address while it is written |
 | `divclk.vhd` | Second clock made by a register | Clock order, asynchronous reset |
+| `load.vhd` | Registers that load without a clock, also from each other, and a latch | A load that sees values from after the clock edge, lost start values |
 | `vga.vhd` | 640x480 picture with a moving ball | A realistic design with a picture |
 
 ## `bench/run_gpu.sh`: CPU against GPU

@@ -107,6 +107,7 @@ pub const Predictor = struct {
         @memset(wanted, false);
         const r = &e.registers[register];
         want(wanted, &r.d);
+        if (r.load) |*o| want(wanted, o);
         for ([_]*const ?engine.Level{ &r.enable, &r.sync_reset, &r.async_reset }) |level| if (level.*) |*l| want(wanted, &l.from);
         // Steps come after everything they need.
         var i = e.steps.len;

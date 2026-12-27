@@ -59,9 +59,13 @@ You do not have to say which VHDL it is:
 | Old packages such as `std_logic_unsigned` | Accepted |
 | A signal that keeps its value without a clock (a latch) | A warning, because it is usually a mistake |
 | `inout` ports that nothing uses | Accepted |
-| Logic that feeds itself without a clock | Refused, with the lines. It never settles |
+| A register that loads without a clock (`if start = '0' then r <= other`) | Accepted |
+| The same, but it loads a value made from itself (`r <= next(r)`) | A warning, with the lines. On a real board this gives a random number. Here it makes one step per clock of the board, so every run gives the same numbers |
+| Other logic that feeds itself without a clock | Refused, with the lines. It never settles |
 
 `x**2` with a signal `x` needs our build of GHDL.
+Older versions of GHDL lose the start value of registers with an asynchronous reset or
+load. They then start with 0. Use one that is built from its current source.
 
 ## 3. Connect it to a board
 

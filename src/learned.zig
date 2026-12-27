@@ -22,6 +22,7 @@ pub fn pathOf(arena: Allocator, cache: []const u8, e: *const engine.Engine) ![]c
     for (e.registers) |*r| {
         hash.update(std.mem.asBytes(&[_]u32{ r.q, r.d.width }));
         add(&hash, &r.d);
+        if (r.load) |*o| add(&hash, o);
     }
     for (e.steps) |*s| {
         hash.update(@tagName(s.kind));
