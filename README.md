@@ -71,10 +71,13 @@ command line are separate; each works without the other, and together they share
 |---|---|---|
 | Debian, Ubuntu (x86-64, ARM) | `tishtrya-window_*.deb` | `tishtrya_*.deb` |
 | Other Linux, glibc 2.31 or later (x86-64, ARM) | `*.AppImage` | `*-linux-*.tar.gz` |
-| Windows (x86-64, ARM) | `tishtrya-window-*.zip` | `tishtrya-*-windows-*.zip` |
+| **Windows 10 or later (x86-64)** | **`tishtrya-*-setup.exe`**: installs both, and all they need | |
+| The same, if you have GHDL, Yosys and Zig | `tishtrya-*-setup-light.exe`: a few MB | |
+| Windows without installing (x86-64, ARM) | `tishtrya-window-*.zip` | `tishtrya-*-windows-*.zip` |
 | macOS 15 or later (Apple, Intel) | `tishtrya-window-*.zip` | `tishtrya-*-macos-*.tar.gz` |
 
-They also need these programs, which are not inside:
+The large installer for Windows brings GHDL, Yosys and Zig, needs no administrator and leaves
+versions that you already have alone. All other files also need these programs:
 
 | Program | For |
 |---|---|
@@ -86,6 +89,15 @@ needed: no CUDA, no C compiler, no tools of an FPGA maker.
 
 The programs are not signed by Apple or Microsoft, so Windows and macOS warn at the first
 start. Linux is what we use every day; Windows, macOS and ARM are only tested automatically.
+
+**For AI agents**, after installing it, in Claude Code:
+
+```
+/plugin install tishtrya --marketplace Alireza-Sobhdoost/Tishtrya
+```
+
+That brings the MCP server and the skills. [Codex, opencode and others](doc/usage.md#5-ai-agents)
+need one command each.
 
 ## Goals
 
@@ -171,7 +183,8 @@ curl -L -C - -O https://github.com/YosysHQ/oss-cad-suite-build/releases/download
 tar xzf oss-cad-suite-linux-x64-20261227.tgz
 ```
 
-**Windows:** GHDL is not in that archive, so there are two:
+**Windows:** the installer brings them. For the `.zip` files, GHDL is not in that archive, so
+there are two:
 
 1. `oss-cad-suite-windows-x64-....tgz` from the same page. Unpack it.
 2. `ghdl-mcode-...-ucrt64.zip` from [GHDL's newest build](https://github.com/ghdl/ghdl/releases/tag/nightly).

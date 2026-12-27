@@ -192,12 +192,28 @@ tishtrya board fix --low reset,btn          # these give 0 when pressed; --high 
 An agent can do everything that you can: write VHDL, build it, press buttons, see the
 screen, and read every signal. You see all of it in the window, live.
 
+First install Tishtrya itself: the agent starts the command `tishtrya`, so it must be on
+`PATH`. The installer for Windows and the `.deb` do that.
+
+**Claude Code** takes the MCP server and the skills from our repository. Type in it:
+
+```
+/plugin install tishtrya --marketplace Alireza-Sobhdoost/Tishtrya
+```
+
+An older one than 2.1.275 needs two steps: `/plugin marketplace add Alireza-Sobhdoost/Tishtrya`,
+then `/plugin install tishtrya@tishtrya`.
+
+**Other agents**, in a terminal:
+
 ```sh
 tishtrya skills                                     # teach agents how, once
-claude mcp add tishtrya -- tishtrya mcp             # Claude Code
 codex mcp add tishtrya -- tishtrya mcp              # Codex
 opencode mcp add tishtrya -- tishtrya mcp           # opencode
+claude mcp add tishtrya -- tishtrya mcp             # Claude Code without the plugin
 ```
+
+Any other program with MCP: the command is `tishtrya`, its argument `mcp`.
 
 Then ask for something: *"Make a game where I catch falling stars, and test it."* If no
 window is open, the agent opens one.

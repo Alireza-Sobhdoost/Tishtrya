@@ -1,0 +1,13 @@
+{
+  "name": "tishtrya",
+  "version": "0.1.0",
+  "description": "A virtual FPGA board for AI agents: build VHDL, press buttons, see the screen, read signals and waveforms. Needs the program tishtrya.",
+  "author": { "name": "Alireza Sobhdoost" },
+  "homepage": "https://github.com/Alireza-Sobhdoost/Tishtrya",
+  "repository": "https://github.com/Alireza-Sobhdoost/Tishtrya",
+  "license": "Apache-2.0",
+  "keywords": ["vhdl", "fpga", "simulator", "hardware", "mcp"],
+  "mcpServers": {
+    "tishtrya": { "command": "tishtrya", "args": ["mcp"] }
+  }
+}

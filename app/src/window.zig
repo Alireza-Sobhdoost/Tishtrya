@@ -19,6 +19,7 @@ const parts = @import("parts.zig");
 const dock = @import("dock.zig");
 const dialogs = @import("dialogs.zig");
 const files = @import("files.zig");
+const trouble = @import("trouble.zig");
 const Host = tishtrya.host.Host;
 const Player = tishtrya.player.Player;
 const View = tishtrya.player.View;
@@ -46,7 +47,18 @@ pub fn refresh() void {
     dvui.refresh(window, @src(), null);
 }
 
-pub fn main(init: std.process.Init) !u8 {
+pub const panic = std.debug.FullPanic(trouble.panic);
+
+pub fn main(init: std.process.Init) u8 {
+    trouble.begin(init.io, init.arena.allocator(), init.environ_map);
+    tishtrya.tools.useOwn(init.io, init.arena.allocator(), init.environ_map);
+    return show(init) catch |e| {
+        trouble.failed(e);
+        return 1;
+    };
+}
+
+fn show(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     const opening = parse(init.io, arena, args[1..]) catch {

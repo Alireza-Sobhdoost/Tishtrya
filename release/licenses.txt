@@ -1,7 +1,10 @@
 Programs and fonts of others inside Tishtrya
 
 The command line program contains only the first one. The window contains all of them.
-GHDL, Yosys and the Zig compiler are not inside: Tishtrya starts the ones on your computer.
+GHDL, Yosys and the Zig compiler are not inside: Tishtrya starts them as separate programs.
+Only the installer for Windows brings them too, unchanged, each with its licence, in tools/:
+GHDL (GPL-2 or later; its source is next to the installer on our releases page), Yosys (ISC)
+with ABC (a licence like MIT), and Zig (MIT).
 
 
 ========================================================================================

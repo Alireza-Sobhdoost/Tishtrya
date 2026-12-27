@@ -170,6 +170,16 @@ pub const Host = struct {
 
     /// Opens the socket and begins to work.  `h` must stay where it is.
     pub fn start(h: *Host, arena: Allocator) !void {
+        h.listen(arena) catch |e| {
+            // Without a window nobody could reach this program at all.
+            if (!h.windowed) return e;
+            std.debug.print("the command line cannot reach this window: {s}\n", .{@errorName(e)});
+        };
+        (try std.Thread.spawn(.{}, worker, .{h})).detach();
+        (try std.Thread.spawn(.{}, watchFiles, .{h})).detach();
+    }
+
+    fn listen(h: *Host, arena: Allocator) !void {
         const path = try socketPath(h.io, arena, h.environ);
         std.Io.Dir.cwd().deleteFile(h.io, path) catch {};
         const address: std.Io.net.UnixAddress = try .init(path);
@@ -177,8 +187,6 @@ pub const Host = struct {
         server.* = try address.listen(h.io, .{});
         h.socket = path;
         (try std.Thread.spawn(.{}, accept, .{ h, server })).detach();
-        (try std.Thread.spawn(.{}, worker, .{h})).detach();
-        (try std.Thread.spawn(.{}, watchFiles, .{h})).detach();
     }
 
     pub fn stop(h: *Host) void {

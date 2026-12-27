@@ -8,7 +8,7 @@
 //!     SYSTEM             command line        window
 //!     x86_64-linux       .deb  .tar.gz       .deb  .AppImage
 //!     aarch64-linux      .deb  .tar.gz       .deb  .AppImage
-//!     x86_64-windows     .zip                .zip
+//!     x86_64-windows     .zip                .zip, and both in -setup.exe and -setup-light.exe
 //!     aarch64-windows    .zip                .zip
 //!     x86_64-macos       .tar.gz             .zip, only on such a Mac
 //!     aarch64-macos      .tar.gz             .zip, only on such a Mac
@@ -19,6 +19,8 @@
 //! Needs on Linux: tar, zip, dpkg-deb, mksquashfs.  An AppImage begins with a small program
 //! of the AppImage project; RUNTIMES is the folder with runtime-x86_64 and runtime-aarch64
 //! from https://github.com/AppImage/type2-runtime/releases.  Without it there are none.
+//! The installer for Windows needs makensis (NSIS), and TOOLS, the folder tools/ that
+//! release/tools.zig makes.  Without it there is none.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -31,11 +33,16 @@ const Target = struct {
 
     /// The oldest glibc is the one of Debian 11 and Ubuntu 20.04.
     fn triple(t: Target, p: *Packer) ![]const u8 {
-        return p.print("{s}-{s}{s}", .{ t.arch, @tagName(t.os), switch (t.os) {
-            .linux => "-gnu.2.31",
-            .windows => "-gnu",
-            .macos => "",
-        } });
+        return p.print("{s}-{s}{s}", .{
+            t.arch, @tagName(t.os),
+            switch (t.os) {
+                .linux => "-gnu.2.31",
+                // Version 1803.  For an older one Zig leaves out the sockets that the window and
+                // the command line use to reach each other.
+                .windows => ".win10_rs4-gnu",
+                .macos => "",
+            },
+        });
     }
     fn debian(t: Target) []const u8 {
         return if (std.mem.eql(u8, t.arch, "x86_64")) "amd64" else "arm64";
@@ -71,6 +78,7 @@ pub fn main(init: std.process.Init) !u8 {
         .out = try std.fs.path.resolve(arena, &.{ try std.process.currentPathAlloc(init.io, arena), args[1] }),
         .zig = init.environ_map.get("ZIG") orelse "zig",
         .runtimes = init.environ_map.get("RUNTIMES"),
+        .tools = init.environ_map.get("TOOLS"),
     };
     var kinds: std.EnumSet(Kind) = .empty;
     var wanted: std.ArrayList(Target) = .empty;
@@ -100,6 +108,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
         try p.package(kind, t);
     };
+    if (kinds.count() == 2) for (wanted.items) |t| if (t.os == .windows and std.mem.eql(u8, t.arch, "x86_64")) try p.setup(t);
     return 0;
 }
 
@@ -110,6 +119,7 @@ const Packer = struct {
     out: []const u8,
     zig: []const u8,
     runtimes: ?[]const u8,
+    tools: ?[]const u8,
 
     fn print(p: *Packer, comptime fmt: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(p.arena, fmt, args);
@@ -241,6 +251,23 @@ const Packer = struct {
         const to = try p.print("{s}/{s}.AppImage", .{ p.out, name });
         try cwd.writeFile(p.io, .{ .sub_path = to, .data = try std.mem.concat(p.arena, u8, &.{ head, files }) });
         if (Io.File.Permissions.has_executable_bit) try cwd.setFilePermissions(p.io, to, .fromMode(0o755), .{});
+    }
+
+    /// Both programs in one installer, with all they need and without.  After package() made them.
+    fn setup(p: *Packer, t: Target) !void {
+        const tools = p.tools orelse return std.debug.print("no installer for Windows: TOOLS is not set\n", .{});
+        const built = try p.print("{s}/work/setup", .{p.out});
+        for ([_][]const u8{ "tishtrya", "tishtrya-window" }) |x|
+            try p.put(try p.print("{s}/work/{s}-{s}-windows/built/bin/{s}.exe", .{ p.out, x, t.arch, x }), try p.print("{s}/{s}.exe", .{ built, x }), 0o755);
+        try p.start(".", &.{ p.zig, "build-exe", "release/path.zig", "-OReleaseSmall", "-fstrip", "-target", try t.triple(p), try p.print("-femit-bin={s}/path.exe", .{built}) });
+        const packed_tools = try std.fs.path.resolve(p.arena, &.{ try std.process.currentPathAlloc(p.io, p.arena), tools });
+        for ([_][]const u8{ "setup", "setup-light" }, 0..) |name, light| {
+            var argv: std.ArrayList([]const u8) = .empty;
+            try argv.appendSlice(p.arena, &.{ "makensis", "-V2", try p.print("-DVERSION={s}", .{p.version}), try p.print("-DBUILT={s}", .{built}) });
+            if (light == 0) try argv.append(p.arena, try p.print("-DTOOLS={s}", .{packed_tools}));
+            try argv.appendSlice(p.arena, &.{ try p.print("-DOUT={s}/tishtrya-{s}-windows-{s}-{s}.exe", .{ p.out, p.version, t.arch, name }), "release/setup.nsi" });
+            try p.start(".", argv.items);
+        }
     }
 
     fn macApp(p: *Packer, work: []const u8, exe: []const u8, name: []const u8) !void {

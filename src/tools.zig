@@ -1,7 +1,7 @@
 // Copyright 2026 Alireza Sobhdoost
 // SPDX-License-Identifier: Apache-2.0
-//! The programs of others that Tishtrya needs: GHDL, Yosys and Zig.  They come from PATH,
-//! unless the person chose a folder for one of them in the settings.  A program that a
+//! The programs of others that Tishtrya needs: GHDL, Yosys and Zig.  They come from our
+//! installer or from PATH, unless the person chose a folder for one of them in the settings.  A program that a
 //! desktop starts has another PATH than a terminal, so each of them can be shown.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -51,6 +51,18 @@ pub const Chosen = struct {
         return find(io, arena, environ, c.program(environ, t));
     }
 };
+
+/// Our installer for Windows puts them into tools/ next to the program.  Those come before
+/// the ones on PATH, because we know that they fit.
+pub fn useOwn(io: std.Io, arena: Allocator, environ: *Environ) void {
+    const self = std.process.executablePathAlloc(io, arena) catch return;
+    const folder = std.fs.path.join(arena, &.{ std.fs.path.dirname(self) orelse return, "tools" }) catch return;
+    for (std.enums.values(Tool)) |t| {
+        if (environ.get(t.variable()) != null) continue;
+        const path = (inside(io, arena, std.fs.path.join(arena, &.{ folder, @tagName(t) }) catch return, t) catch return) orelse continue;
+        environ.put(t.variable(), path) catch return;
+    }
+}
 
 /// The first program with this name on PATH.
 pub fn find(io: std.Io, arena: Allocator, environ: *const Environ, name: []const u8) ?[]const u8 {

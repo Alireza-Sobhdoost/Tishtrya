@@ -84,7 +84,8 @@ pub fn make(io: Io, arena: Allocator, environ: *const Environ, chosen: *const to
     const target = try absolute(io, arena, out);
     const work = try std.fmt.allocPrint(arena, "{s}.work", .{target});
     const cwd = Dir.cwd();
-    if (std.fs.path.dirname(target)) |d| try cwd.createDirPath(io, d);
+    // C:\ and / are there, and Zig refuses to make them.
+    if (std.fs.path.dirname(target)) |d| if (std.fs.path.dirname(d) != null) try cwd.createDirPath(io, d);
     try cwd.deleteTree(io, work);
     defer cwd.deleteTree(io, work) catch {};
     const sources = try arena.alloc([]const u8, files.len);

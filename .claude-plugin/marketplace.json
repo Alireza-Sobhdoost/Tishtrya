@@ -1,0 +1,12 @@
+{
+  "name": "tishtrya",
+  "description": "Tishtrya, the virtual FPGA board",
+  "owner": { "name": "Alireza Sobhdoost" },
+  "plugins": [
+    {
+      "name": "tishtrya",
+      "source": "./",
+      "description": "Build VHDL, press buttons, see the screen, read signals and waveforms on a virtual FPGA board"
+    }
+  ]
+}

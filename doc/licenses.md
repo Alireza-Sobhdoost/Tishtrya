@@ -24,7 +24,7 @@ are in [release/licenses.txt](../release/licenses.txt) and come with every downl
 
 ## Started as separate programs, never inside
 
-You install these yourself. Tishtrya starts them and reads the files they write, so their
+You install these yourself, or our installer for Windows does. Tishtrya starts them and reads the files they write, so their
 licences do not reach our code, and what they write is made from your design.
 
 | Program | Licence | For |
@@ -36,8 +36,10 @@ licences do not reach our code, and what they write is made from your design.
 | Vulkan drivers | many | graphics cards. We write the SPIR-V ourselves |
 | [Icarus Verilog](https://github.com/steveicarus/iverilog) | GPL-2 | only our tests |
 
-**If GHDL ever goes into a download**, its GPL asks for its source code and licence with
-it. So ask here first.
+The large installer for Windows brings GHDL, Yosys (with ABC) and Zig, unchanged and as
+separate programs, each with its licence. For GHDL the GPL asks for more: exactly the source we
+built goes next to the installer on the releases page. Yosys is built without readline, which
+has the GPL too.
 
 ## New parts
 

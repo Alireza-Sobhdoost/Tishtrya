@@ -78,6 +78,7 @@ Tishtrya/
 │   │   ├── dialogs.zig   new project, boards, settings, shortcuts
 │   │   ├── look.zig      colours, fonts, shapes
 │   │   ├── files.zig     file window, dropped files, clipboard, editor
+│   │   ├── trouble.zig   the message when the window cannot go on
 │   │   └── check.zig     test program that clicks and takes pictures
 │   └── tests/
 │       ├── run.sh        all tests of the window
@@ -111,9 +112,14 @@ Tishtrya/
 │   └── previous-work/    related papers and projects
 ├── release/              what goes into the files that people download
 │   ├── package.zig       makes all of them
+│   ├── tools.zig         builds GHDL and Yosys for Windows, for the installer
+│   ├── windows.cmake     how CMake builds Yosys for Windows on Linux
+│   ├── setup.nsi         the installer for Windows, with these tools and without
+│   ├── path.zig          puts Tishtrya on PATH in Windows, and takes it away again
 │   ├── licenses.txt      notices of the parts of others inside them
 │   ├── tishtrya.desktop  the window in the menus of Linux
 │   └── Info.plist        the same for a Mac
+├── .claude-plugin/       the MCP server and skills/ as a plugin for Claude Code
 ├── .github/              what GitHub runs: tests for every push, files for a release
 ├── LICENSE, NOTICE       Apache License 2.0
 ├── TRADEMARK.md          what others may do with the name and the logo
@@ -206,7 +212,7 @@ Tishtrya/
 | `src/skills.zig` | Zig | `tishtrya skills`: carries the files of `skills/` inside the program and copies them to `~/.claude/skills` and `~/.agents/skills` |
 | `src/project.zig` | Zig | Projects, what a folder contains, which files changed since the last build, boards that the user added, settings, and the list of the last projects |
 | `src/vhdl.zig` | Zig | Reads the names in VHDL files: which entity is the whole design, which files it needs, whether it asks for 0 or 1 at a port, the ports of an entity, and edges that never happen |
-| `src/tools.zig` | Zig | Finds GHDL, Yosys and Zig: on `PATH`, or where the person chose them in the settings |
+| `src/tools.zig` | Zig | Finds GHDL, Yosys and Zig: where the person chose them in the settings, in `tools/` next to the program (our installer), or on `PATH` |
 | `src/system.zig` | Zig | Loading a library, the number of the process and the person's folder, on Linux, macOS and Windows |
 | `src/template.zig` | Zig | Writes the first VHDL of a new project, for any board, and a board without a pin file |
 | `src/advice.zig` | Zig | Turns what GHDL and Yosys said, and the netlist, into advice |
@@ -460,6 +466,7 @@ the design never waits for the drawing.
 | `src/dock.zig` | Zig | Below the board: waves, advice, terminal |
 | `src/dialogs.zig` | Zig | New project, the page before a design opens (its top entity, and its board as a table), list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
 | `src/look.zig` | Zig | Colours of both themes, fonts, line drawings. Gold is what is chosen, turquoise is a live signal |
+| `src/trouble.zig` | Zig | Says why the window cannot go on, in a message box, and keeps `window.log` on Windows, where no terminal shows it |
 | `src/files.zig` | Zig | File window, dropped files, clipboard, the editor of the user, pictures of the window, the entry with the icon on Linux |
 | `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it. Can also run the command line beside it, and check the longest gap between two pictures and how constant the speed is |
 | `tests/run.sh` | Bash | Runs all tests below, each with its own folders and socket |
@@ -493,13 +500,16 @@ CHECK_FLAGS="-Doptimize=ReleaseSafe -Dcheck-threads" app/tests/run.sh    # finds
  git push the tag ► release.yml
                      ├─ the same tests
                      ├─ release/package.zig: Linux and Windows, .deb .AppImage .tar.gz .zip
+                     ├─ release/tools.zig builds GHDL and Yosys, fetches Zig, and setup.nsi packs them
+                     │  with both programs into the installer for Windows; also a light one
                      ├─ two Macs: Tishtrya.app, because SDL needs files of Apple
                      ├─ tests/download.sh with the finished files on Linux, Linux on ARM,
                      │  Windows and both Macs
                      └─ a draft of the release, which a person reads and publishes
 ```
 
-The version is only in `build.zig.zon`; the tag must agree with it. The files are built with
+The version is in `build.zig.zon` and `.claude-plugin/plugin.json`; the tag must agree with
+both. The files are built with
 `ReleaseSafe`, so that a mistake ends with a message. `.github/actions/tools/` installs Zig,
 GHDL and Yosys there, always the same versions.
 

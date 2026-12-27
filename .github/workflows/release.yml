@@ -1,6 +1,6 @@
 # Makes the files that people download, and tries them on every system.
 #
-#   1. Change the version in build.zig.zon and commit.
+#   1. Change the version in build.zig.zon and .claude-plugin/plugin.json, and commit.
 #   2. git tag v0.1.0 && git push origin v0.1.0
 #   3. A draft of the release appears on GitHub, with all files.  Read it, then publish it.
 #
@@ -21,12 +21,14 @@ jobs:
   files:
     name: Files for Linux and Windows
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: The tag must be the version in build.zig.zon
         if: github.ref_type == 'tag'
-        run: grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
+        run: |
+          grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
+          grep -qF "\"version\": \"${GITHUB_REF_NAME#v}\"" .claude-plugin/plugin.json
       - uses: ./.github/actions/tools
       - name: The beginning of an AppImage
         run: |
@@ -38,9 +40,25 @@ jobs:
           2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
           00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444  runtime-aarch64
           SUMS
-      - run: sudo apt-get install -qy --no-install-recommends squashfs-tools zip dpkg-dev
+      - run: sudo apt-get install -qy --no-install-recommends squashfs-tools zip dpkg-dev nsis
+      - name: Look for them from an earlier run
+        id: setup
+        uses: actions/cache@v6
+        with:
+          path: |
+            setup/tools
+            setup/ghdl-source-*.tar.gz
+          key: setup-${{ hashFiles('release/tools.zig', 'release/windows.cmake') }}
+      - name: GHDL, Yosys and Zig for the installer for Windows
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -qy --no-install-recommends cmake ninja-build bison flex gawk python3 pkg-config \
+              gnat gnat-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
+          zig run release/tools.zig -- setup
+      - run: |
+          mkdir files && cp setup/ghdl-source-*.tar.gz files/
       - name: Make all files
-        run: RUNTIMES=$PWD/runtimes zig run release/package.zig -- files
+        run: RUNTIMES=$PWD/runtimes TOOLS=$PWD/setup/tools zig run release/package.zig -- files
       - name: Try the packages for this system
         run: |
           sudo apt-get install -qy --no-install-recommends ./files/tishtrya_*_amd64.deb ./files/tishtrya-window_*_amd64.deb
@@ -112,6 +130,22 @@ jobs:
         run: |
           for f in files/*-${{ matrix.end }}; do unzip -q "$f"; done
           tests/download.sh tishtrya-[0-9]*/tishtrya.exe files/vga.json tishtrya-window-*/tishtrya-window.exe
+      - name: The installer, with nothing but what it brings
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $before = [Environment]::GetEnvironmentVariable('Path', 'User')
+          Start-Process -Wait (Get-Item files/*-setup.exe) /S
+          $folder = "$env:LOCALAPPDATA\Programs\Tishtrya"
+          if (-not [Environment]::GetEnvironmentVariable('Path', 'User').Contains($folder)) { throw 'not on PATH' }
+          & "$folder\tishtrya.exe" tools
+          & "$folder\tishtrya.exe" netlist dut made.json bench/designs/vga.vhd
+          if ($LASTEXITCODE) { throw 'it cannot read VHDL' }
+          & "$env:ProgramFiles\Git\bin\bash.exe" tests/download.sh "$folder\tishtrya.exe" made.json "$folder\tishtrya-window.exe"
+          if ($LASTEXITCODE) { throw 'the installed programs do not work' }
+          Start-Process -Wait "$folder\uninstall.exe" '/S', "_?=$folder"
+          if (Test-Path "$folder\tools") { throw 'files are left' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $before) { throw 'PATH is not as before' }
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q

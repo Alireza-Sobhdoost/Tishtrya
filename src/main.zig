@@ -98,6 +98,7 @@ pub fn main(init: std.process.Init) !u8 {
         try std.Io.File.stdout().writeStreamingAll(init.io, "Tishtrya " ++ @import("system.zig").version ++ "\n");
         return 0;
     }
+    @import("tools.zig").useOwn(init.io, arena, init.environ_map);
     if (std.mem.eql(u8, args[1], "host")) {
         try client.runHost(init.io, std.heap.smp_allocator, arena, init.environ_map);
         return 0;
