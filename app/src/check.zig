@@ -44,8 +44,9 @@ pub fn main(init: std.process.Init) !void {
     const opening = try main_window.parse(init.io, arena, args[4..]);
 
     Host.awake_target = main_window.refresh;
+    var spoil: Spoil = .{ .child = init.gpa };
     const host = try arena.create(Host);
-    host.* = try .init(init.io, std.heap.smp_allocator, arena, init.environ_map, true, main_window.refresh);
+    host.* = try .init(init.io, if (std.debug.runtime_safety) spoil.allocator() else std.heap.smp_allocator, arena, init.environ_map, true, main_window.refresh);
     var backend = try Backend.initWindow(.{
         .io = init.io,
         .environ_map = init.environ_map,
@@ -85,6 +86,29 @@ pub fn main(init: std.process.Init) !void {
     ui.deinit();
     std.process.exit(0);
 }
+
+/// Writes over everything that is given back, so whoever still uses it is found.  The
+/// allocators of Zig do not do that for an arena as a whole.
+const Spoil = struct {
+    child: std.mem.Allocator,
+
+    fn allocator(s: *Spoil) std.mem.Allocator {
+        return .{ .ptr = s, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = std.mem.Allocator.noRemap, .free = free } };
+    }
+    fn alloc(p: *anyopaque, n: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const s: *Spoil = @ptrCast(@alignCast(p));
+        return s.child.rawAlloc(n, a, ra);
+    }
+    fn resize(p: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) bool {
+        const s: *Spoil = @ptrCast(@alignCast(p));
+        return s.child.rawResize(m, a, n, ra);
+    }
+    fn free(p: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+        const s: *Spoil = @ptrCast(@alignCast(p));
+        for (m) |*x| @as(*volatile u8, x).* = 0xaa;
+        s.child.rawFree(m, a, ra);
+    }
+};
 
 const Test = struct {
     io: std.Io,
@@ -232,6 +256,11 @@ const Test = struct {
         try t.win.begin(t.win.beginWait(false));
         try t.backend.addAllEvents(t.win);
         try t.ui.frame();
+        if (t.ui.leave) {
+            std.debug.print("window: left\n", .{});
+            t.ui.host.leaveWindow();
+            std.process.exit(0);
+        }
         const time = t.now();
         if (t.ui.view.speed != 0) {
             t.slowest = @min(t.slowest, t.ui.view.speed);

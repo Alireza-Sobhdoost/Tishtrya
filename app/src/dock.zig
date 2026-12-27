@@ -200,7 +200,7 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
     const c = look.c;
     const step = r.w / @as(f32, @floatFromInt(n));
     const thick = @max(1, @round(1.4 * scale));
-    const bit = s.probe.value.width == 1;
+    const bit = s.width == 1;
     const bottom = r.y + r.h;
     if (bit and isClock(ui, s)) {
         // Its level is always the same when the design is looked at, but a person knows

@@ -7,12 +7,18 @@
 #   4. opens a folder and chooses its top entity,
 #   5. makes projects and boards, drops files, breaks and repairs the VHDL, uses the menus,
 #      waves and advice, in a large and a small window, while the real command line
-#      changes the same board.
+#      changes the same board,
+#   6. walks through the waves while the engine makes new ones,
+#   7. is ended by the command line.
 # The first one also on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
 # Everything Tishtrya keeps goes to a temporary folder, not to the person's own.
 #
 # Needs zig (or ZIG=/path/to/zig), ghdl and yosys on PATH.  To keep the pictures
 # of the window: app/tests/run.sh FOLDER
+#
+# To look for mistakes with memory: CHECK_FLAGS="-Doptimize=ReleaseSafe" writes over all
+# memory that is given back, and with -Dcheck-threads too it finds threads that use the
+# same memory without a lock.  Both are too slow for the tests of the speed.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,7 +28,7 @@ export ZIG="${ZIG:-zig}" SDL_VIDEODRIVER=offscreen XDG_CACHE_HOME="$work/cache"
 
 (cd "$root" && "$ZIG" build -Doptimize=ReleaseFast --prefix "$work/root") &
 command_line=$!
-(cd "$root/app" && "$ZIG" build check test -Doptimize=ReleaseFast --prefix "$work/app")
+(cd "$root/app" && "$ZIG" build check test ${CHECK_FLAGS:--Doptimize=ReleaseFast} --prefix "$work/app")
 wait $command_line
 cd "$work"
 "$root/scripts/netlist.sh" dut vga.json "$root/bench/designs/vga.vhd"
@@ -49,7 +55,10 @@ window() { # NAME SCRIPT ARGUMENTS
 }
 
 modes=(compiled)
-if "$work/root/bin/tishtrya" gpus | grep -v "part of the processor\|too old\|no GPU"; then
+if [[ "${CHECK_FLAGS:-}" == *check-threads* ]]; then
+    echo "GPU: SKIPPED, the drivers do not run with a check of the threads"
+    export VK_DRIVER_FILES=/dev/null VK_ICD_FILENAMES=/dev/null
+elif "$work/root/bin/tishtrya" gpus | grep -v "part of the processor\|too old\|no GPU"; then
     modes+=(gpu)
 else
     echo "GPU: SKIPPED, no graphics card with Vulkan here"
@@ -76,6 +85,8 @@ mkdir boards && cp "$root"/tests/{digits,older}.{vhd,ucf} boards
 cp boards/digits.vhd boards/good.vhd
 sed 's/time <= time + 1;/time <= time + ;/' boards/good.vhd > boards/broken.vhd
 SIZE="1280 820" window boards "$root/app/tests/boards.txt" & pids+=($!)
+window waves "$root/app/tests/waves.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode compiled & pids+=($!)
+window quit "$root/app/tests/quit.txt" "$work/vga.json" --board "$board" --pins "$pins" & pids+=($!)
 mkdir -p folders/nothing && cp -r "$root/tests/folder" folders
 cp folders/folder/rtl/lamp.vhd folders/folder/rtl/parts/lamp_types.vhd folders
 sed "s/downto count_t'high - 3/downto count_t'high - 3) xor \"1111\"/; s/\"1111\"));/\"1111\");/" folders/lamp.vhd > folders/lamp2.vhd

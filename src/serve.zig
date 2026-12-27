@@ -338,15 +338,15 @@ pub const Session = struct {
     /// The signals from clock `from` on.  Lives in `arena`.
     pub fn waves(s: *Session, arena: Allocator, names: []const []const u8, from: u64, clocks: usize) ![]history.Signal {
         const signals = try arena.alloc(history.Signal, names.len);
-        for (signals, names) |*to, name| {
+        const probes = try arena.alloc(engine.Engine.Probe, names.len);
+        for (signals, probes, names) |*to, *probe, name| {
             const x = try s.find(arena, name);
             const words: u32 = @intCast(x.value.len);
             // The place of `x` can move when others are added.
-            const probe = try arena.create(engine.Engine.Probe);
             probe.* = x.probe;
-            to.* = .{ .probe = probe, .words = words, .values = try arena.alloc(u64, words * clocks), .known = try arena.alloc(bool, clocks) };
+            to.* = .{ .width = x.probe.value.width, .words = words, .values = try arena.alloc(u64, words * clocks), .known = try arena.alloc(bool, clocks) };
         }
-        try s.past.waves(&s.r, &s.doubt, from, signals);
+        try s.past.waves(&s.r, &s.doubt, from, signals, probes);
         return signals;
     }
 
@@ -371,7 +371,7 @@ pub const Session = struct {
                 }
                 try out.beginArray();
                 try out.write(from + i);
-                if (value) |v| try writeNumber(out, v, x.probe.value.width) else try out.write(null);
+                if (value) |v| try writeNumber(out, v, x.width) else try out.write(null);
                 try out.endArray();
             }
             try out.endArray();

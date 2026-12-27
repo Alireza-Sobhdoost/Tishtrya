@@ -464,6 +464,16 @@ the design never waits for the drawing.
 | `folders.txt` | A folder with parts in other folders: choosing the entity, one file alone, and the message about changed files. Its VHDL is in `tests/folder/` |
 | `tools.txt` | Menus, waves, advice, terminal and themes, in a large and in a small window |
 | in `run.sh` | The real speed on a slower board, no board, and a broken file |
+| `waves.txt` | Walks through the waves while the engine makes new ones |
+| `quit.txt` | `tishtrya quit` ends the window |
+
+To look for mistakes with memory, give `app/tests/run.sh` other flags. Do it after a change
+of anything that two threads use:
+
+```sh
+CHECK_FLAGS="-Doptimize=ReleaseSafe" app/tests/run.sh                    # writes over memory that was given back
+CHECK_FLAGS="-Doptimize=ReleaseSafe -Dcheck-threads" app/tests/run.sh    # finds data races; no GPU, and too slow for the test "slow"
+```
 
 ### How `compile.zig` works
 

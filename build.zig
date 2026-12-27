@@ -5,10 +5,12 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const threads = b.option(bool, "check-threads", "Report data races between threads (slow)");
     const root = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
+        .sanitize_thread = threads,
         .link_libc = true, // for loading compiled designs
     });
     b.installArtifact(b.addExecutable(.{ .name = "tishtrya", .root_module = root }));
@@ -18,6 +20,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/library.zig"),
         .target = target,
         .optimize = optimize,
+        .sanitize_thread = threads,
         .link_libc = true,
     });
 

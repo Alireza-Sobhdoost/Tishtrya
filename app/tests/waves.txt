@@ -1,0 +1,155 @@
+# Walks through the waves while the engine makes new ones all the time.
+cli show waves
+cli pause
+expect paused
+wait 200
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+cli pause
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+cli pause
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+click Next clock
+click Next clock
+click Wider
+cli run 700
+click Clock before
+click Closer
+cli back 300
+click Next change
+key Space
+wait 60
+key Space
+expect paused
+cli pause
+expect paused

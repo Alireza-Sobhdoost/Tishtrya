@@ -60,7 +60,9 @@ pub const Predictor = struct {
 
     /// Lives in `arena`.  `r` must have its `plain` engine.
     pub fn init(io: std.Io, arena: Allocator, r: *const Run, options: ?compile.Options, problem: *nl.Problem) !Predictor {
-        const plain = &r.plain.?;
+        // A copy, because the other one runs while build() reads this on its own thread.
+        const plain = try arena.create(Engine);
+        plain.* = try r.plain.?.clone(arena);
         const runners = try arena.alloc(bool, plain.registers.len);
         @memset(runners, false);
         const misses = try arena.alloc(u32, plain.registers.len);

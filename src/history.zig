@@ -40,9 +40,11 @@ const Moment = struct {
 
 const Change = struct { clock: u64, levels: []u64 };
 
+/// What a signal was, clock by clock.  Without a pointer into the engine, because the
+/// window draws it while the engine goes on, or is gone.
 pub const Signal = struct {
-    probe: *const engine.Engine.Probe,
-    /// Words of one value.
+    /// Bits of one value, and words.
+    width: u32,
     words: u32,
     /// `words` for every clock.
     values: []u64,
@@ -181,6 +183,7 @@ pub const History = struct {
 
     const Look = struct {
         signals: []Signal,
+        probes: []const engine.Engine.Probe,
         from: u64,
         clock: u64,
         /// The second copy compares instead.
@@ -192,13 +195,13 @@ pub const History = struct {
             l.clock += 1;
             if (clock < l.from) return false;
             const i = clock - l.from;
-            for (l.signals) |*s| {
+            for (l.signals, l.probes) |*s, *probe| {
                 const place = s.values[i * s.words ..][0..s.words];
                 if (!l.compare) {
-                    e.readProbe(s.probe, place);
+                    e.readProbe(probe, place);
                     s.known[i] = true;
                 } else {
-                    e.readProbe(s.probe, l.other[0..s.words]);
+                    e.readProbe(probe, l.other[0..s.words]);
                     if (!std.mem.eql(u64, place, l.other[0..s.words])) s.known[i] = false;
                 }
             }
@@ -208,7 +211,7 @@ pub const History = struct {
 
     /// Fills the signals with their values from clock `from` on.  What cannot be seen any
     /// more stays unknown.
-    pub fn waves(h: *History, r: *const Run, doubt: *const Doubt, from: u64, signals: []Signal) !void {
+    pub fn waves(h: *History, r: *const Run, doubt: *const Doubt, from: u64, signals: []Signal, probes: []const engine.Engine.Probe) !void {
         for (signals) |*s| @memset(s.known, false);
         if (signals.len == 0 or h.count == 0) return;
         const start = h.momentBefore(from) orelse h.at(0);
@@ -220,7 +223,7 @@ pub const History = struct {
         defer h.gpa.free(other);
         const twice = std.mem.indexOfScalar(bool, start.wrong, true) != null;
         for ([_]u64{ 0, std.math.maxInt(u64) }) |fill| {
-            var l: Look = .{ .signals = signals, .from = from, .clock = start.clock, .compare = fill != 0, .other = other };
+            var l: Look = .{ .signals = signals, .probes = probes, .from = from, .clock = start.clock, .compare = fill != 0, .other = other };
             const copy = try h.begin(r, doubt, start, fill);
             h.replay(copy, start.clock, from + length, Look, &l) catch |e| if (e != error.Unstable) return e;
             if (!twice) break;

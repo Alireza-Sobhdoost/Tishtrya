@@ -140,6 +140,9 @@ pub const Host = struct {
     changes: ?[]const project.Change = null,
     /// Counts what there is to tell about them.
     changes_number: u64 = 0,
+    /// Somebody asked for the end.  The window does it, because only its own thread may
+    /// take away what it draws with.
+    ends: bool = false,
     /// The newest file that was compared.
     compared: i96 = 0,
 
@@ -450,7 +453,7 @@ pub const Host = struct {
             .string => |x| x,
             else => return project.fail(arena, problem, "\"do\" is missing", .{}),
         };
-        if (who == .agent and h.windowed and !h.settings.agent_may_press) {
+        if (who == .agent and h.windowed and !h.settingsNow().agent_may_press) {
             for (looking) |x| {
                 if (std.mem.eql(u8, x, name)) break;
             } else return project.fail(arena, problem, "the person at the window has not allowed this yet: an agent can only look now. To allow it, they click \"It can only look: let it press\" at the bottom of the window", .{});
@@ -491,9 +494,7 @@ pub const Host = struct {
             .setup => try serve.field(&json, "setup", try h.place.setup(arena, &.{ .paths = f.paths, .top = f.top, .board = f.board, .mhz = if (f.mhz) |x| @intFromFloat(x) else null }, problem)),
             .boards => try serve.field(&json, "boards", try h.place.boards(arena)),
             .tools => {
-                h.lock.lockUncancelable(h.io);
-                const chosen = h.settings.tools;
-                h.lock.unlock(h.io);
+                const chosen = h.settingsNow().tools;
                 var list: [std.enums.values(tools.Tool).len]ToolInfo = undefined;
                 for (&list, std.enums.values(tools.Tool)) |*to, t| {
                     const path = chosen.where(h.io, arena, h.environ, t) orelse "";
@@ -579,7 +580,10 @@ pub const Host = struct {
     /// The answer must still get out.
     fn leave(h: *Host) void {
         h.io.sleep(.fromMilliseconds(100), .awake) catch {};
-        std.process.exit(0);
+        h.lock.lockUncancelable(h.io);
+        if (!h.windowed) std.process.exit(0);
+        h.ends = true;
+        h.changed();
     }
 
     fn show(h: *Host, f: *const Fields) void {
@@ -590,24 +594,32 @@ pub const Host = struct {
         h.changed();
     }
 
+    /// Several connections can change them.  Its texts are never freed.
+    fn settingsNow(h: *Host) project.Settings {
+        h.lock.lockUncancelable(h.io);
+        defer h.lock.unlock(h.io);
+        return h.settings;
+    }
+
     fn changeSettings(h: *Host, arena: Allocator, f: *const Fields, problem: *nl.Problem) !void {
         if (f.gpu) |x| if (!std.mem.eql(u8, x, "auto") and !std.ascii.eqlIgnoreCase(x, "cuda")) {
             for (try vulkan.list(arena)) |*g| {
                 if (g.usable and vulkan.isMeant(g, x)) break;
             } else return project.fail(arena, problem, "there is no GPU \"{s}\" here; tishtrya gpus shows them", .{x});
         };
-        var chosen = h.settings.tools;
-        for ([_]?[]const u8{ f.ghdl, f.yosys, f.zig }, [_]tools.Tool{ .ghdl, .yosys, .zig }) |given, t| if (given) |x| {
+        var chosen: [std.enums.values(tools.Tool).len]?[]const u8 = @splat(null);
+        for ([_]?[]const u8{ f.ghdl, f.yosys, f.zig }, [_]tools.Tool{ .ghdl, .yosys, .zig }, &chosen) |given, t, *to| if (given) |x| {
             if (x.len == 0 or std.mem.eql(u8, x, "auto")) {
-                chosen.set(t, "");
+                to.* = "";
                 continue;
             }
             const path = try project.absolute(h.io, arena, x);
-            chosen.set(t, try h.gpa.dupe(u8, try tools.inside(h.io, arena, path, t) orelse
-                return project.fail(arena, problem, "there is no {s} in {s}", .{ @tagName(t), path })));
+            to.* = try h.gpa.dupe(u8, try tools.inside(h.io, arena, path, t) orelse
+                return project.fail(arena, problem, "there is no {s} in {s}", .{ @tagName(t), path }));
         };
         h.lock.lockUncancelable(h.io);
-        h.settings.tools = chosen;
+        // Another command may have changed something at the same time.
+        for ([_]tools.Tool{ .ghdl, .yosys, .zig }, chosen) |t, x| if (x) |path| h.settings.tools.set(t, path);
         if (f.light) |x| h.settings.light = x;
         if (f.sizes) |x| h.settings.sizes = x;
         if (f.agent_may_press) |x| h.settings.agent_may_press = x;
@@ -773,7 +785,7 @@ pub const Host = struct {
     fn bestMode(h: *Host, arena: Allocator) Mode {
         if (h.place.tools.where(h.io, arena, h.environ, .zig) != null) {
             // A GPU inside the processor is slower than the processor itself, see doc/usage.md.
-            if (h.settings.gpu.len != 0) return .gpu;
+            if (h.settingsNow().gpu.len != 0) return .gpu;
             const gpus = vulkan.list(arena) catch &.{};
             return if (gpus.len != 0 and gpus[0].usable and gpus[0].kind == .discrete) .gpu else .compiled;
         }
@@ -805,9 +817,10 @@ pub const Host = struct {
         if (p.file.board) |b| x.options.board = try p.path(keep, b);
         if (p.file.pins) |b| x.options.pins = try p.path(keep, b);
         if (p.file.clock) |c| try x.options.clock_names.append(keep, c);
-        const told = p.file.mode orelse h.settings.mode;
+        const settings = h.settingsNow();
+        const told = p.file.mode orelse settings.mode;
         x.options.mode = told orelse h.bestMode(arena);
-        if (h.settings.gpu.len != 0) x.options.gpu = try keep.dupe(u8, h.settings.gpu);
+        if (settings.gpu.len != 0) x.options.gpu = try keep.dupe(u8, settings.gpu);
         x.options.zig = h.place.tools.program(h.environ, .zig);
 
         h.begin("Preparing the design. The first time, a large one takes about half a minute");
@@ -930,7 +943,9 @@ pub const Host = struct {
         if (p.dir.len == 0) return;
         var state: std.heap.ArenaAllocator = .init(h.gpa);
         defer state.deinit();
+        x.player.lock.lockUncancelable(h.io);
         const speed = x.player.view.speed;
+        x.player.lock.unlock(h.io);
         h.place.remember(state.allocator(), .{ .dir = p.dir, .name = p.file.name, .board = b.name, .hz = b.hz, .speed = speed, .folder = p.folder(state.allocator()) catch "" }) catch {};
     }
 };

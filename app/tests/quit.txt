@@ -1,0 +1,6 @@
+# The command line ends the window, with its last picture still being drawn.
+expect open
+wait 300
+cli quit
+wait 2000
+expect failed

@@ -86,6 +86,8 @@ pub fn main(init: std.process.Init) !u8 {
         try backend.addAllEvents(&win);
         try ui.frame();
         const end = try ui.finish(&win, &backend);
+        // Nothing may come any more that ends the waiting.
+        if (ui.leave) break;
         interrupted = try backend.waitEventTimeout(win.waitTime(end));
     }
     host.leaveWindow();
@@ -313,6 +315,7 @@ pub const Ui = struct {
         const p = blk: {
             h.lock.lockUncancelable(h.io);
             defer h.lock.unlock(h.io);
+            if (h.ends) ui.leave = true;
             if (ui.version != h.version) {
                 ui.version = h.version;
                 const dir = ui.arena.dupe(u8, ui.now.dir) catch "";

@@ -7,6 +7,7 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const threads = b.option(bool, "check-threads", "Report data races between threads (slow)");
     const dvui = b.dependency("dvui", .{
         .target = target,
         .optimize = optimize,
@@ -14,11 +15,12 @@ pub fn build(b: *std.Build) void {
         .@"tree-sitter" = false,
         .@"tiny-file-dialogs" = false,
     });
-    const tishtrya = b.dependency("tishtrya", .{ .target = target, .optimize = optimize });
+    const tishtrya = b.dependency("tishtrya", .{ .target = target, .optimize = optimize, .@"check-threads" = threads orelse false });
     const root = b.createModule(.{
         .root_source_file = b.path("src/window.zig"),
         .target = target,
         .optimize = optimize,
+        .sanitize_thread = threads,
         .imports = &.{
             .{ .name = "dvui", .module = dvui.module("dvui_sdl3") },
             .{ .name = "sdl-backend", .module = dvui.module("sdl3") },
@@ -36,7 +38,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(b.addExecutable(.{ .name = "tishtrya-window", .root_module = root }));
 
     // Clicks through the window without showing it, see src/check.zig.
-    const check = b.createModule(.{ .root_source_file = b.path("src/check.zig"), .target = target, .optimize = optimize });
+    const check = b.createModule(.{ .root_source_file = b.path("src/check.zig"), .target = target, .optimize = optimize, .sanitize_thread = threads });
     check.import_table = root.import_table;
     b.step("check", "Build the program that tests the window").dependOn(
         &b.addInstallArtifact(b.addExecutable(.{ .name = "check", .root_module = check }), .{}).step,
