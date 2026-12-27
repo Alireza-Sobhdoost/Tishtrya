@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Where a piece of time keeps its values in the memory of a GPU.  The same for both
 //! languages of the GPU code: cuda.zig and shader.zig.
 //!

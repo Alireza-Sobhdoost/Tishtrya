@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The window.  It shows the board that host.zig runs, and everything a person does here
 //! becomes a command for it, the same ones that the command line and agents send.  That is
 //! why this window also shows what they do.

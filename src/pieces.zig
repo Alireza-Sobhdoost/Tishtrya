@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Runs many pieces of time at once, each on its own thread.
 //!
 //!   predictor thread   predicts where each piece starts

@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! A virtual VGA monitor.  It sees only hsync, vsync and the colours, like a real
 //! one, and turns them into pictures of 640 x 480.
 //!

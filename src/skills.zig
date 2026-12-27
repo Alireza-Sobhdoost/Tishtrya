@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! `tishtrya skills`: puts the guides for AI agents where agents look for them.  They are in
 //! the open format of https://agentskills.io: a folder with a file SKILL.md.
 const std = @import("std");

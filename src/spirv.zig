@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Writes SPIR-V, the language in which every Vulkan driver takes its programs.  Only what
 //! shader.zig needs: 32-bit numbers, memory by address, and structured control flow.
 //! https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html

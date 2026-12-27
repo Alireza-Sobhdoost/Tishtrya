@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Runs a design on the GPU ahead of whoever watches it, as if no input ever changed.
 //!
 //!   GPU thread    batch after batch, until all buffers are full

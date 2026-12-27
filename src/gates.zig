@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Finds out what never has to be calculated because a simple condition is false.
 //!
 //!     if state = MAKE_MAZE then                   -- quiet, no logic behind it

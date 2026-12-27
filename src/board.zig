@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Reads board files and connects a board to a design.
 //!
 //! A board file in boards/ describes one real or made-up board: its clocks,

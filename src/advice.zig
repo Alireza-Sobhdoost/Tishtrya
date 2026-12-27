@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What Tishtrya would tell the person about their design: waste, slow logic, probable
 //! mistakes, and things that are good to know.
 //!

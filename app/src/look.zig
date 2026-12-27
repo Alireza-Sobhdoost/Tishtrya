@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! How the window looks: colours, fonts, shapes and the few widgets that all pages use.
 //! A colour always means something: gold is what is chosen, turquoise is a live signal.
 const std = @import("std");

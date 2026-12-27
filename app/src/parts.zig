@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The page of the board: its screen, digits, lights, switches and buttons, and what the
 //! chosen one is connected to.  Only what the design uses is there.
 const std = @import("std");

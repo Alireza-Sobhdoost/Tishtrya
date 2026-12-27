@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What every kind of cell calculates, in SPIR-V: the same as operations.zig and
 //! gpu/operations.cu.
 //!

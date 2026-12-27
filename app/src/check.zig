@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Tests the window: plays like a person, by sending clicks and keys, and takes
 //! pictures of the window.  Reads what to do from a file, one line each:
 //!

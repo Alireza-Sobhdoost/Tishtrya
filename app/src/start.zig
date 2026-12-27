@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What the window shows without an open project: three doors, and the projects from before.
 const std = @import("std");
 const dvui = @import("dvui");

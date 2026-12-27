@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Writes a design as CUDA code, for running many pieces of time on a GPU.
 //!
 //! The steps, their order and the groups are those of compile.zig.  What differs is

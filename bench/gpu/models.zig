@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! designs/mac.vhd and designs/vga.vhd written by hand in Zig, for the CPU.
 //! kernels.cu is the same in CUDA, for the GPU.
 //! They are a stand-in for the engine: they show what the hardware can do, not

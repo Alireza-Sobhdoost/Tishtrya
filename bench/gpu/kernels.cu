@@ -1,3 +1,6 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
+
 // GPU side of the benchmark: designs/mac.vhd and designs/vga.vhd written by
 // hand in CUDA.  models.zig is the same for the CPU; main.zig checks that both
 // give the same results as GHDL.

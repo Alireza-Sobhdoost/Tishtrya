@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The questions that the window asks: a new project, boards, a board from a pin file, a
 //! board of one's own, settings, the list of shortcuts, and who we are.
 const std = @import("std");

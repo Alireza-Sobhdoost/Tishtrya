@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Writes the first design of a new project: VHDL that already works on the board that
 //! was chosen, with ports for everything the board has.
 const std = @import("std");

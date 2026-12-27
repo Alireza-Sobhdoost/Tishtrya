@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What can this CPU and this GPU do for one run, and for many runs?
 //!   usage: gpu_bench KERNELS.ptx CLOCKS MAC_HASH VGA_HASH
 //!

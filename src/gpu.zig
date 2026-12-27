@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Runs a batch of pieces of time at once on a GPU, one on every GPU thread.
 //!
 //!   predict.zig    predicts where each piece of the batch starts

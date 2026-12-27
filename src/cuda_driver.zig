@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Runs the pieces on an NVIDIA GPU with CUDA.  gpu.zig uses it like vulkan.zig.
 //!
 //! The code for the design comes from cuda.zig and is built by nvcc, once.  The driver is

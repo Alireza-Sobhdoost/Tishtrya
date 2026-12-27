@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The values of fleeting registers, for people and agents who ask.
 //!
 //! When many pieces of time run at once, nobody checks how the fleeting registers begin

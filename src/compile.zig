@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Turns the logic of a design into machine code.
 //!
 //! The steps are put in depth-first order, so that steps that work on the same

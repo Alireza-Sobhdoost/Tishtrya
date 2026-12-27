@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! `tishtrya serve`: a program drives the design by sending commands, one JSON
 //! object per line, and gets one line back for each.
 //!

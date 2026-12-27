@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: If you use Tishtrya in your work, please cite it like this.
+title: "Tishtrya: a GPU-accelerated virtual FPGA board"
+type: software
+authors:
+  - given-names: Alireza
+    family-names: Sobhdoost
+abstract: >-
+  Runs VHDL designs on a virtual FPGA board with a screen, buttons, switches and digits,
+  on every clock the same as in GHDL. Large designs run on many processor cores or on a
+  GPU: the state of the design is predicted for many points in time, and the pieces
+  between them run at once.
+keywords:
+  - VHDL
+  - FPGA
+  - hardware simulation
+  - GPU
+version: 0.1.0
+license: Apache-2.0
+repository-code: https://github.com/Alireza-Sobhdoost/Tishtrya

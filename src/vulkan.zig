@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Runs the pieces on any GPU that has a Vulkan driver: AMD, Intel or NVIDIA, a card or a
 //! part of the processor.  gpu.zig uses it like cuda_driver.zig.
 //!

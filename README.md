@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="#roadmap"><img src="https://img.shields.io/badge/status-under%20development-FFC24A" alt="Status: under development"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-35D6CF" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-35D6CF" alt="License: Apache 2.0"></a>
   <a href="#goals"><img src="https://img.shields.io/badge/topic-FPGA%20simulation-1F3BDB" alt="Topic: FPGA simulation"></a>
 </p>
 
@@ -27,11 +27,65 @@ is not there yet.
 
 [**How to use it**](doc/usage.md): make a project, or open your own VHDL.
 
+## Why Tishtrya exists
+
+**A project without a board.** My friend Ashkan and I were building
+[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL), a game in VHDL. We
+lived in different cities, and I had the only board. Then the internet in Iran was cut off.
+We could not even hold a video call. We sent code and photos of the monitor to each other
+over the messengers and sites that still worked, such as Bale and Quera. Every small change
+meant waiting for a photo. Ashkan tried to write a program that draws the VGA picture of
+the code. It ran into many problems and was too slow to use. That program is where the
+idea of Tishtrya comes from: nobody should need the board, or the internet, to see what
+their hardware does.
+
+**A closed world.** FPGA boards are expensive, and most of the tools for them are closed.
+What happens between your code and the chip is hard to see and hard to learn. I believe
+this is one reason why hardware design does not have the open community that software has.
+Open projects such as GHDL and Yosys are changing that, and Tishtrya wants to help.
+
+**Code that is more than "it works on my board".** More and more code is written quickly,
+with AI. It may work on one Spartan or Cyclone and still be messy. Tishtrya runs the design
+after real synthesis and says what is wrong with it: latches, logic that feeds itself,
+signals that nobody reads, parts that never run. A design that is clean here should be
+easier to move to any board. That is the goal; the comparison with real boards is still to
+come.
+
+These are the first versions. There is enough here to use, and much left to do.
+
+*Alireza Sobhdoost*
+
 ## Name
 
 Tishtrya (تیشتر) is the yazata of the star Sirius in the Avesta. He loses his
 first battle against the drought demon for lack of worship, then wins once he
 is honoured, and the rains return.
+
+## Download
+
+Files for each version are on the
+[releases page](https://github.com/Alireza-Sobhdoost/Tishtrya/releases). The window and the
+command line are separate; each works without the other, and together they share one board.
+
+| System | Window | Command line |
+|---|---|---|
+| Debian, Ubuntu (x86-64, ARM) | `tishtrya-window_*.deb` | `tishtrya_*.deb` |
+| Other Linux, glibc 2.31 or later (x86-64, ARM) | `*.AppImage` | `*-linux-*.tar.gz` |
+| Windows (x86-64, ARM) | `tishtrya-window-*.zip` | `tishtrya-*-windows-*.zip` |
+| macOS 15 or later (Apple, Intel) | `tishtrya-window-*.zip` | `tishtrya-*-macos-*.tar.gz` |
+
+They also need these programs, which are not inside:
+
+| Program | For |
+|---|---|
+| GHDL and Yosys | reading VHDL, see [below](#installing-the-synthesis-tools) |
+| [Zig 0.16](https://ziglang.org/download/) | full speed on the processor. Without it everything works, but slowly |
+
+A graphics card is used through Vulkan, which comes with its normal driver. Nothing else is
+needed: no CUDA, no C compiler, no tools of an FPGA maker.
+
+The programs are not signed by Apple or Microsoft, so Windows and macOS warn at the first
+start. Linux is what we use every day; Windows, macOS and ARM are only tested automatically.
 
 ## Goals
 
@@ -74,6 +128,7 @@ The GUI and agents use the same commands.
 | 4 | GPU engine | nearly done: runs live in the window at the speed of the board |
 | 5 | Comparison with a real FPGA board | waits for a board |
 | 6 | Full app: projects, boards, waveforms, a window and a command line for the same board; MCP and skills for AI agents | done |
+| | Downloads for Linux, Windows and macOS, made and tested automatically | ready for the first release |
 | 7 | AMD and integrated GPUs | done; tested on NVIDIA and Intel, not yet on AMD hardware |
 | 8 | Faster synthesis: all CPU cores first, then the GPU | |
 
@@ -104,37 +159,39 @@ to its pins. There is also a 45F version, with 44K LUTs and 72 multipliers.
 
 ## Installing the synthesis tools
 
-GHDL reads the VHDL. [Yosys](https://github.com/YosysHQ/yosys) optimises the
-netlist and finds multipliers and block RAMs. nextpnr and ecppack turn it into
-a bitstream. Everything except your own GHDL build comes in one archive, the
-[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build).
+GHDL reads the VHDL. [Yosys](https://github.com/YosysHQ/yosys) turns it into the netlist
+that Tishtrya runs. nextpnr and ecppack, for a real board, come with it.
 
-1. Download and unpack it in a folder of your choice (Linux x64, about 680 MB):
+**Linux (x86-64) and Macs with an Apple processor:** all of them are in one archive, the
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases). Take the version of
+2026-12-27 or later. Linux, about 650 MB:
 
-   ```sh
-   curl -L -C - -O https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-24/oss-cad-suite-linux-x64-20261224.tgz
-   tar xzf oss-cad-suite-linux-x64-20261224.tgz
-   ```
+```sh
+curl -L -C - -O https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-27/oss-cad-suite-linux-x64-20261227.tgz
+tar xzf oss-cad-suite-linux-x64-20261227.tgz
+```
 
-2. Add it to the **end** of `PATH`, from the same folder, so that its GHDL does
-   not replace yours:
+**Windows:** GHDL is not in that archive, so there are two:
 
-   ```sh
-   export PATH="$PATH:$PWD/oss-cad-suite/bin"      # bash, zsh
-   set -gx PATH $PATH $PWD/oss-cad-suite/bin       # fish
-   ```
+1. `oss-cad-suite-windows-x64-....tgz` from the same page. Unpack it.
+2. `ghdl-mcode-...-ucrt64.zip` from [GHDL's newest build](https://github.com/ghdl/ghdl/releases/tag/nightly).
+   Unpack it in a folder of its own.
 
-3. Check it:
+**Linux on ARM and Macs with an Intel processor:** GHDL has to be
+[built](https://ghdl.github.io/ghdl/development/building/index.html); it is not in an archive.
 
-   ```sh
-   yosys -V
-   nextpnr-ecp5 --version
-   which ghdl        # should be your own GHDL, if you built one
-   ```
+Then tell Tishtrya where they are. In the window: Settings. Or on the command line, once:
 
-Older versions of `ghdl --synth` stop on `abs()` of a run-time integer. The
-[fix](https://github.com/ghdl/ghdl/pull/3571) was merged into GHDL on
-2026-12-25, so designs that use it need a GHDL built after that.
+```sh
+tishtrya settings --ghdl FOLDER --yosys FOLDER --zig FOLDER
+tishtrya tools          # shows what it found
+```
+
+Programs that are on `PATH` are found without this.
+
+GHDL before 2026-12-25 stops on `abs()` of a signal
+([our fix](https://github.com/ghdl/ghdl/pull/3571)), and before 2026-12-27 on `x**2`
+([our fix](https://github.com/ghdl/ghdl/pull/3594)). Other designs work with older ones.
 
 ### From VHDL to the board
 
@@ -159,6 +216,16 @@ The engine simulates digital behaviour cycle by cycle. It does not model
 metastability, analog effects or timing closure; those need a real board and
 timing tools.
 
+## Citing
+
+Use the button "Cite this repository" on GitHub, or [CITATION.cff](CITATION.cff).
+
 ## License
 
-[MIT](LICENSE) © 2026 Alireza Sobhdoost
+[Apache License 2.0](LICENSE) © 2026 Alireza Sobhdoost
+
+- Pass on the [NOTICE](NOTICE) file with every copy, also of a changed version.
+- The name Tishtrya and the logo are not part of the licence:
+  [what you may do with them](TRADEMARK.md).
+- What you send to this repository comes under the same licence, as its section 5 says.
+- [Licences of everything that Tishtrya uses](doc/licenses.md)

@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What a person reads on the seven-segment digits.
 //!
 //! Many boards have one set of wires for the segments of all digits, and one more wire

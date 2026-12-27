@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Predicts the state of a design many clocks ahead, without calculating all of
 //! it.  This makes it possible to run many pieces of time at once.
 //!

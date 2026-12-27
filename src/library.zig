@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What the window in app/ uses of Tishtrya.
 pub const netlist = @import("netlist.zig");
 pub const analysis = @import("analysis.zig");

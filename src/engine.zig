@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Runs a netlist on the CPU, one clock edge at a time.
 //!
 //! All values live in one array of 64-bit words, so saving and restoring the

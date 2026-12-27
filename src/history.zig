@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Remembers how a run went, so that people and agents can look back: the waves of
 //! signals around a clock, and one clock back.
 //!

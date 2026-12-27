@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Finds out how VHDL files belong together, so that nobody has to write that down:
 //! which entity is the whole design, and which files it needs.
 //!

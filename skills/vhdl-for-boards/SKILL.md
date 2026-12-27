@@ -1,7 +1,7 @@
 ---
 name: vhdl-for-boards
 description: Write VHDL that works on real FPGA boards and on Tishtrya - one clock, clock enables, registers without latches, buttons, digits, VGA pictures, memories and random numbers. Use it when writing or reviewing synthesizable VHDL, for example a game, a counter, a display or a state machine.
-license: MIT
+license: Apache-2.0
 ---
 
 # VHDL that works on a board

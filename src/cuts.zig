@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Decides where compile.zig cuts the row of steps into groups.
 //!
 //! A group runs completely when one thing that it reads has changed.  So steps

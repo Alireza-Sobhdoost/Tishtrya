@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! `tishtrya unread`: finds signals and variables that are assigned but never read.
 //!
 //! GHDL leaves them out without a word, so this reads the VHDL text itself.  A name counts

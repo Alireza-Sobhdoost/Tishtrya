@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Runs any design in designs/ under Verilator with the same stimulus and
 //! output hash as tb.vhd.
 //!   usage: sim CLOCKS [TRACE_FILE]

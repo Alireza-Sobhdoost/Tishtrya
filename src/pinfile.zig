@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Reads the pin files of the usual FPGA tools: .qsf (Quartus), .xdc (Vivado),
 //! .ucf (ISE), .lpf (Lattice, nextpnr-ecp5) and .pcf (iCE40).  They say which port of a
 //! design is at which pin of the chip.  Everything else in them is skipped.

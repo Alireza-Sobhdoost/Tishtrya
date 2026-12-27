@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Registers that feed themselves without waiting for a clock:
 //!
 //!     if start = '0' then r <= next(r); elsif rising_edge(clk) then ...

@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Finds out how a netlist could be split between CPU and GPU.
 //!
 //! The design is divided in two:

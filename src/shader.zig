@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Writes a design as SPIR-V, for running many pieces of time on any GPU with Vulkan:
 //! AMD, Intel, NVIDIA, inside the processor or not.
 //!

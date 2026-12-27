@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The commands that a person types, such as `tishtrya press KEY1`: turns words into the
 //! JSON commands of host.zig, and the answers into text.  The command line uses it (see
 //! client.zig), and the page Terminal of the window too.

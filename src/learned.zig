@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Keeps what was learned about a design for the next start: which registers must be
 //! predicted (the runners of predict.zig).
 //!

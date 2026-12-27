@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! `tishtrya import`: makes a board file from the pin file of another tool.
 //!
 //! A pin file only has names and pins, so what a part is comes from its name:

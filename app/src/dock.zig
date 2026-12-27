@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The pages below the board: waves, advice and the terminal.
 const std = @import("std");
 const dvui = @import("dvui");

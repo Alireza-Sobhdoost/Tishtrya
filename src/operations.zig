@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What every kind of cell calculates, on whole numbers of any width.
 //!
 //! tishtrya does not call this file itself: compile.zig puts a copy next to

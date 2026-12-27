@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The command line's way to the board that is open (see host.zig).  Whatever is done
 //! here happens in the window too, because it is the same board.
 const std = @import("std");

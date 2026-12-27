@@ -1,3 +1,6 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
+
 // What every kind of cell calculates, for the GPU: the same as operations.zig.
 //
 // cuda.zig puts this file in front of the design.  Numbers up to 32 bits are a u32,

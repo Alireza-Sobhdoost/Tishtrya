@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! `tishtrya run`: drives a design from the command line and writes its
 //! outputs to a file, one line per clock.
 const std = @import("std");

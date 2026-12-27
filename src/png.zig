@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Minimal PNG encoder: 8-bit RGB, no interlace.  Compression uses the
 //! standard library's deflate (std.compress.flate), so no C library is needed.
 const std = @import("std");

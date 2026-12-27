@@ -1,3 +1,6 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
+
 // Runs many pieces of time at once, one on every GPU thread.  gpu.zig starts these
 // kernels; cuda.zig puts this file behind the design.
 

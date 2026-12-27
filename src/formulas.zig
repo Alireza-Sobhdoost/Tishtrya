@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Finds formulas for the registers of the small copy (see predict.zig), so that it
 //! can jump over any number of clocks instead of running them.
 //!

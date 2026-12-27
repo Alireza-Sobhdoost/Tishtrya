@@ -1,7 +1,7 @@
 ---
 name: tishtrya
 description: Write, run and test VHDL on Tishtrya, a virtual FPGA board with a VGA screen, buttons, switches, lights and digits. Use it when the user wants to make or change hardware in VHDL, a game or circuit for an FPGA board, when they mention Tishtrya, a .vhd file, or a .qsf, .xdc, .ucf, .lpf or .pcf pin file, or when a design must be tried without a real board.
-license: MIT
+license: Apache-2.0
 compatibility: Needs the program tishtrya, as an MCP server (tishtrya mcp) or on PATH, with GHDL and Yosys.
 ---
 

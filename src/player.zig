@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Plays a design for a person: runs it on a thread of its own, never faster than
 //! the real board, while the window keeps reacting.  It does not know what the
 //! window is made with.

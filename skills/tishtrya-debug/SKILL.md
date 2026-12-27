@@ -1,7 +1,7 @@
 ---
 name: tishtrya-debug
 description: Find out why a VHDL design behaves wrongly, on the virtual FPGA board Tishtrya. Use it when a game or circuit freezes, flickers, shows nothing or a wrong picture, ignores a button, counts wrong, resets by itself, or behaves differently from what its code seems to say.
-license: MIT
+license: Apache-2.0
 compatibility: Needs the program tishtrya, as an MCP server (tishtrya mcp) or on PATH.
 ---
 
