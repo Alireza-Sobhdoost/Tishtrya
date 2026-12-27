@@ -1,6 +1,7 @@
 //! `tishtrya run`: drives a design from the command line and writes its
 //! outputs to a file, one line per clock.
 const std = @import("std");
+const system = @import("system.zig");
 const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const Engine = @import("engine.zig").Engine;
@@ -79,6 +80,8 @@ pub const Options = struct {
     skip: u64 = 0,
     mode: Mode = .changed,
     gpu: ?[]const u8 = null,
+    /// The Zig compiler, if it is not the one on PATH or in $ZIG.
+    zig: ?[]const u8 = null,
     rewind: u64 = 0,
     predict: u64 = 0,
     threads: ?u32 = null,
@@ -232,12 +235,12 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
     for (a.nodes) |node| if (node.role == .register) try feedback.append(arena, node.part == .feedback);
     r.feedback = feedback.items;
     if (o.mode == .compiled or o.mode == .gpu) {
-        const home = environ.get("HOME") orelse ".";
+        const home = system.home(environ);
         var options: compile.Options = .{ .cache = if (environ.get("XDG_CACHE_HOME")) |d|
             try std.fmt.allocPrint(arena, "{s}/tishtrya", .{d})
         else
             try std.fmt.allocPrint(arena, "{s}/.cache/tishtrya", .{home}) };
-        if (environ.get("ZIG")) |zig| options.zig = zig;
+        if (o.zig orelse environ.get("ZIG")) |zig| options.zig = zig;
         if (o.group) |g| options.group = g;
         var scratch: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
         defer scratch.deinit();

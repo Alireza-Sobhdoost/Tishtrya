@@ -14,6 +14,7 @@
 //! as usual when something changes, but run only when a register or memory is
 //! about to take the result.
 const std = @import("std");
+const system = @import("system.zig");
 const Allocator = std.mem.Allocator;
 const nl = @import("netlist.zig");
 const cuts = @import("cuts.zig");
@@ -45,7 +46,7 @@ pub fn apply(io: std.Io, arena: Allocator, e: *Engine, record: ?*const cuts.Reco
     try c.write();
     const path = try build(io, arena, c.out.written(), o, problem);
 
-    var library = std.DynLib.open(path) catch return fail(arena, problem, "cannot open {s}", .{path});
+    var library = system.Library.open(path) catch return fail(arena, problem, "cannot open {s}", .{path});
     const groups = library.lookup([*]const engine.Group, "groups") orelse return fail(arena, problem, "{s} is damaged", .{path});
 
     const edges = library.lookup(engine.Edges, "edges") orelse return fail(arena, problem, "{s} is damaged", .{path});
@@ -103,7 +104,7 @@ fn build(io: std.Io, arena: Allocator, source: []const u8, o: *const Options, pr
     const emit = try std.fmt.allocPrint(arena, "-femit-bin={s}", .{temporary});
     const result = std.process.run(arena, io, .{
         .argv = try std.mem.concat(arena, []const u8, &.{ &.{ o.zig, "build-lib", design, emit }, &flags }),
-    }) catch |err| return fail(arena, problem, "cannot start the Zig compiler ({s}): {s}; set ZIG to its path", .{ o.zig, @errorName(err) });
+    }) catch |err| return fail(arena, problem, "cannot start the Zig compiler ({s}): {s}; choose its folder in the settings, or set ZIG to its path", .{ o.zig, @errorName(err) });
     if (result.term != .exited or result.term.exited != 0)
         return fail(arena, problem, "the Zig compiler failed on {s}:\n{s}", .{ design, result.stderr[0..@min(result.stderr.len, 2000)] });
     try cwd.rename(temporary, cwd, library, io);

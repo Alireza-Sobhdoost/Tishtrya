@@ -1,6 +1,7 @@
 //! The command line's way to the board that is open (see host.zig).  Whatever is done
 //! here happens in the window too, because it is the same board.
 const std = @import("std");
+const system = @import("system.zig");
 const Allocator = std.mem.Allocator;
 const nl = @import("netlist.zig");
 const host = @import("host.zig");
@@ -89,7 +90,7 @@ pub fn start(io: std.Io, arena: Allocator, environ: *const std.process.Environ.M
         argv = try arena.dupe([]const u8, &.{program});
     }
     // In a group of its own, so that Ctrl+C here does not end it.
-    _ = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = 0 }) catch |e|
+    _ = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = system.own_group }) catch |e|
         return project.fail(arena, problem, "cannot start {s}: {s}", .{ argv[0], @errorName(e) });
     for (0..500) |_| {
         io.sleep(.fromMilliseconds(20), .awake) catch {};
@@ -142,7 +143,7 @@ pub fn run(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map
 /// False for lists and settings, which are files.
 pub fn needsBoard(verb: words.Verb) bool {
     return switch (verb) {
-        .entities, .boards, .board, .projects, .forget, .theme, .settings => false,
+        .entities, .boards, .board, .projects, .forget, .theme, .settings, .tools => false,
         else => true,
     };
 }

@@ -39,7 +39,8 @@ const all_proofs = 20;
 /// So many registers are tried at most.
 const most = 64;
 
-pub fn run(io: std.Io, arena: Allocator, path: []const u8, problem: *nl.Problem) !void {
+/// `yosys` is the program that does the proofs.
+pub fn run(io: std.Io, arena: Allocator, path: []const u8, yosys: []const u8, problem: *nl.Problem) !void {
     const cwd = std.Io.Dir.cwd();
     const text = cwd.readFileAlloc(io, path, arena, .limited(1 << 32)) catch |e| {
         problem.text = try std.fmt.allocPrint(arena, "cannot read it: {s}", .{@errorName(e)});
@@ -47,6 +48,7 @@ pub fn run(io: std.Io, arena: Allocator, path: []const u8, problem: *nl.Problem)
     };
     const n = try nl.load(arena, text, problem);
     var p: Prover = try .init(io, arena, &n, try std.fmt.allocPrint(arena, "{s}.proof", .{path}));
+    p.yosys = yosys;
     const found = try p.find();
     if (found.len == 0) return;
     var out: std.Io.Writer.Allocating = .init(arena);
@@ -59,6 +61,7 @@ pub fn run(io: std.Io, arena: Allocator, path: []const u8, problem: *nl.Problem)
 
 const Prover = struct {
     io: std.Io,
+    yosys: []const u8 = "yosys",
     arena: Allocator,
     n: *const nl.Netlist,
     /// Where the question for Yosys goes.
@@ -157,7 +160,7 @@ const Prover = struct {
         try cwd.writeFile(p.io, .{ .sub_path = path, .data = text });
         defer cwd.deleteFile(p.io, path) catch {};
         const script = try std.fmt.allocPrint(arena, "read_json {s}; opt_clean; memory_map; opt -full; sat -verify -prove ok 1 -timeout " ++ one_proof ++ " proof", .{path});
-        const result = std.process.run(arena, p.io, .{ .argv = &.{ "yosys", "-q", "-p", script } }) catch return false;
+        const result = std.process.run(arena, p.io, .{ .argv = &.{ p.yosys, "-q", "-p", script } }) catch return false;
         return result.term == .exited and result.term.exited == 0;
     }
 };

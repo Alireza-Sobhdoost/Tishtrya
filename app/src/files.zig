@@ -6,7 +6,7 @@ const tishtrya = @import("tishtrya");
 const main = @import("window.zig");
 const c = Backend.c;
 
-pub const Why = enum { vhdl, pins, design, folder, dropped };
+pub const Why = enum { vhdl, pins, design, folder, dropped, ghdl, yosys, zig };
 pub const Got = struct { why: Why, paths: []const []const u8 };
 
 /// SDL answers whenever and from wherever it likes, so the paths wait here.
@@ -102,7 +102,7 @@ pub fn choose(what: Why, from: []const u8) void {
     const place: [*c]const u8 = if (from.len == 0) null else (std.fmt.bufPrintZ(&buffer, "{s}/", .{std.mem.trimEnd(u8, from, "/")}) catch return).ptr;
     const user: ?*anyopaque = @ptrFromInt(@as(usize, @intFromEnum(what)) + 1);
     switch (what) {
-        .folder, .design => c.SDL_ShowOpenFolderDialog(chosen, user, window, place, false),
+        .folder, .design, .ghdl, .yosys, .zig => c.SDL_ShowOpenFolderDialog(chosen, user, window, place, false),
         .pins => c.SDL_ShowOpenFileDialog(chosen, user, window, &pins_filter, pins_filter.len, place, true),
         else => c.SDL_ShowOpenFileDialog(chosen, user, window, &vhdl_filter, vhdl_filter.len, place, true),
     }
@@ -176,7 +176,7 @@ pub fn edit(on: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         .dash => &.{ program, "-l", try std.fmt.allocPrint(arena, "{d}", .{row}), path },
         .none => unreachable,
     };
-    _ = try std.process.spawn(on, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = 0 });
+    _ = try std.process.spawn(on, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = tishtrya.system.own_group });
     return program;
 }
 

@@ -285,6 +285,25 @@ check_cli() {
     says 'Terasic' state
     says 'is in the list' board new Other --buttons 2 --leds 4 --mhz 12
     says 'done' board remove other
+    # Parts that are the wrong way round
+    refuses 'nothing' board fix --low nothing
+    says 'KEY' state
+    says 'done' board fix --high KEY --paused
+    says 'is open' open "$root"/tests/digits.{vhd,ucf} --paused
+    says 'done' run 100ms
+    shown() { t look | sed -n 's/^digits *//p' | tr -d '.'; } # -C00, and the point stands behind its digit
+    shown > right.txt
+    says 'done' board fix --first-digit other --paused
+    says 'done' run 100ms
+    shown | rev | cmp - right.txt
+    [ "$(tr -d ' ' < right.txt | wc -c)" -gt 3 ]
+    # The programs of others
+    says 'yosys' tools
+    refuses 'there is no ghdl in' settings --ghdl /nowhere
+    says 'done' settings --ghdl "$(dirname "$(command -v ghdl)")"
+    says 'is open' build
+    says 'done' settings --ghdl auto
+    says 'is open' open "Ball game"
     refuses 'no added board' board remove other
     # A mistake in the VHDL, and its repair
     cp made/ball-game/ball_game.vhd good.vhd

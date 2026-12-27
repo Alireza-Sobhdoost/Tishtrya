@@ -472,7 +472,7 @@ pub const Ui = struct {
         defer m.deinit();
         const Menu = @FieldType(Item, "menu");
         for (std.enums.values(Menu), 0..) |which, i| {
-            if (!ui.working() and (which == .Edit or which == .Run)) continue;
+            if (!ui.working() and which == .Run) continue;
             const r = dvui.menuItemLabel(@src(), @tagName(which), .{ .submenu = true }, .{ .id_extra = i, .tag = @tagName(which), .font = look.body(), .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 }, .color_fill = look.plain(look.c.panel), .color_fill_hover = look.plain(look.c.button), .color_text_hover = look.plain(look.c.ink) }) orelse continue;
             var fw = dvui.floatingMenu(@src(), .{ .from = r }, .{ .id_extra = i });
             defer fw.deinit();
@@ -617,6 +617,11 @@ pub const Ui = struct {
         }
     }
 
+    /// GHDL, Yosys or Zig is missing or too old, so the settings can help.
+    pub fn needsTool(ui: *const Ui) bool {
+        return std.mem.indexOf(u8, ui.now.message, "folder in the settings") != null;
+    }
+
     /// Something did not work, but the old design still runs.
     fn trouble(ui: *Ui) void {
         if (ui.now.phase != .open or ui.now.message.len == 0) return;
@@ -631,7 +636,9 @@ pub const Ui = struct {
             look.text(@src(), "That did not work. The design from before still runs.", .{ .font = look.strong(), .color = look.c.chosen });
             var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
             defer right.deinit();
-            if (look.button(@src(), "Open in my editor", .{ .small = true, .tag = "trouble editor" })) ui.edit(ui.now.message);
+            if (ui.needsTool()) {
+                if (look.button(@src(), "Settings", .{ .small = true, .chosen = true, .tag = "trouble settings" })) ui.dialog.open(ui, .settings);
+            } else if (look.button(@src(), "Open in my editor", .{ .small = true, .tag = "trouble editor" })) ui.edit(ui.now.message);
             _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
             if (look.button(@src(), "Close", .{ .small = true, .tag = "trouble close" })) ui.dismissed = hash;
         }
@@ -805,6 +812,7 @@ pub const Ui = struct {
         switch (got.why) {
             .folder => ui.dialog.setFolder(first),
             .design => ui.lookInto(first, false),
+            inline .ghdl, .yosys, .zig => |t| ui.dialog.setTool(ui, @field(tishtrya.tools.Tool, @tagName(t)), first),
             .vhdl, .pins, .dropped => {
                 // With VHDL it is a whole project.  Alone it can be a new board, or the
                 // one for the design that is open.

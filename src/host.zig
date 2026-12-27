@@ -12,10 +12,12 @@
 //! that player.zig and serve.zig understand works there, and also the commands of the
 //! enum Own below: open a project, build it again, show another page, and so on.
 const std = @import("std");
+const system = @import("system.zig");
 const Allocator = std.mem.Allocator;
 const nl = @import("netlist.zig");
 const board = @import("board.zig");
 const import = @import("import.zig");
+const tools = @import("tools.zig");
 const player = @import("player.zig");
 const project = @import("project.zig");
 const run = @import("run.zig");
@@ -41,10 +43,10 @@ pub const Who = enum { you, terminal, agent };
 pub const Entry = struct { who: Who, text: []const u8, answer: []const u8 };
 
 /// Commands of the Host itself.
-const Own = enum { hello, status, entities, open, new, build, close, projects, forget, boards, use_board, import_board, new_board, remove_board, settings, show, window, log, quit };
+const Own = enum { hello, status, entities, open, new, build, close, projects, forget, boards, use_board, correct_board, import_board, new_board, remove_board, settings, tools, show, window, log, quit };
 
 /// What an agent may do as long as the person has not allowed more.
-const looking = [_][]const u8{ "hello", "status", "entities", "projects", "boards", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "advice" };
+const looking = [_][]const u8{ "hello", "status", "entities", "projects", "boards", "tools", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "advice" };
 
 const Fields = struct {
     do: []const u8 = "",
@@ -64,7 +66,7 @@ const Fields = struct {
     low: []const u8 = "",
     high: []const u8 = "",
     switches: []const u8 = "",
-    first_digit: import.Side = .right,
+    first_digit: ?import.Side = null,
     replace: bool = false,
     use: bool = false,
     buttons: u32 = 4,
@@ -78,11 +80,17 @@ const Fields = struct {
     editor: ?[]const u8 = null,
     gpu: ?[]const u8 = null,
     sizes: ?f32 = null,
+    /// The program or its folder.  "auto" is the one on PATH.
+    ghdl: ?[]const u8 = null,
+    yosys: ?[]const u8 = null,
+    zig: ?[]const u8 = null,
     agent_may_press: ?bool = null,
     automatic: bool = false,
     /// The design stands still at clock 0 at first.
     paused: bool = false,
 };
+
+pub const ToolInfo = struct { name: []const u8, path: []const u8 = "", version: []const u8 = "", chosen: bool = false };
 
 /// Something the window asked for.  Free it with Host.finish.
 pub const Job = struct {
@@ -307,7 +315,7 @@ pub const Host = struct {
 
     pub fn directory(arena: Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
         if (environ.get("XDG_RUNTIME_DIR")) |d| return std.fs.path.join(arena, &.{ d, "tishtrya" });
-        return std.fs.path.join(arena, &.{ environ.get("HOME") orelse ".", ".cache/tishtrya/run" });
+        return std.fs.path.join(arena, &.{ system.home(environ), ".cache/tishtrya/run" });
     }
 
     fn socketPath(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
@@ -315,8 +323,8 @@ pub const Host = struct {
         const dir = try directory(arena, environ);
         try std.Io.Dir.cwd().createDirPath(io, dir);
         // Only for this user, also without XDG_RUNTIME_DIR.
-        try std.Io.Dir.cwd().setFilePermissions(io, dir, .fromMode(0o700), .{});
-        return std.fmt.allocPrint(arena, "{s}/{d}.sock", .{ dir, std.c.getpid() });
+        if (@import("builtin").os.tag != .windows) try std.Io.Dir.cwd().setFilePermissions(io, dir, .fromMode(0o700), .{});
+        return std.fmt.allocPrint(arena, "{s}/{d}.sock", .{ dir, system.processId() });
     }
 
     fn accept(h: *Host, server: *std.Io.net.Server) void {
@@ -462,6 +470,7 @@ pub const Host = struct {
                 h.closeProject();
             },
             .use_board => try h.useBoard(arena, f.name orelse return project.fail(arena, problem, "\"name\" is missing", .{}), &f, problem),
+            .correct_board => try h.correctBoard(arena, &f, problem),
             .show => h.show(&f),
             .settings => try h.changeSettings(arena, &f, problem),
             .forget => try h.place.forget(arena, f.name orelse return project.fail(arena, problem, "\"name\" is missing: the project or its folder", .{}), problem),
@@ -480,6 +489,17 @@ pub const Host = struct {
                 inline for (@typeInfo(project.Survey).@"struct".fields) |x| try serve.field(&json, x.name, @field(found, x.name));
             },
             .boards => try serve.field(&json, "boards", try h.place.boards(arena)),
+            .tools => {
+                h.lock.lockUncancelable(h.io);
+                const chosen = h.settings.tools;
+                h.lock.unlock(h.io);
+                var list: [std.enums.values(tools.Tool).len]ToolInfo = undefined;
+                for (&list, std.enums.values(tools.Tool)) |*to, t| {
+                    const path = chosen.where(h.io, arena, h.environ, t) orelse "";
+                    to.* = .{ .name = @tagName(t), .path = path, .version = if (path.len == 0) "" else tools.version(h.io, arena, path, t), .chosen = chosen.get(t).len != 0 };
+                }
+                try serve.field(&json, "tools", &list);
+            },
             .import_board => {
                 const from = f.file orelse return project.fail(arena, problem, "\"file\" is missing", .{});
                 const made = try import.makeFromFile(h.io, arena, from, &.{
@@ -500,7 +520,7 @@ pub const Host = struct {
                 const zon = try template.newBoard(arena, &.{ .name = f.name orelse "", .mhz = f.mhz orelse 50, .buttons = f.buttons, .switches = f.switch_count, .leds = f.leds, .digits = f.digits, .screen = f.screen, .buttons_low = std.mem.indexOf(u8, f.low, "btn") != null }, problem);
                 try serve.field(&json, "board", try h.place.addBoard(arena, f.name.?, zon, f.replace, problem));
             },
-            .open, .new, .build, .close, .status, .use_board, .settings, .show => {
+            .open, .new, .build, .close, .status, .use_board, .correct_board, .settings, .show => {
                 h.lock.lockUncancelable(h.io);
                 defer h.lock.unlock(h.io);
                 try serve.field(&json, "phase", @tagName(h.phase));
@@ -575,7 +595,18 @@ pub const Host = struct {
                 if (g.usable and vulkan.isMeant(g, x)) break;
             } else return project.fail(arena, problem, "there is no GPU \"{s}\" here; tishtrya gpus shows them", .{x});
         };
+        var chosen = h.settings.tools;
+        for ([_]?[]const u8{ f.ghdl, f.yosys, f.zig }, [_]tools.Tool{ .ghdl, .yosys, .zig }) |given, t| if (given) |x| {
+            if (x.len == 0 or std.mem.eql(u8, x, "auto")) {
+                chosen.set(t, "");
+                continue;
+            }
+            const path = try project.absolute(h.io, arena, x);
+            chosen.set(t, try h.gpa.dupe(u8, try tools.inside(h.io, arena, path, t) orelse
+                return project.fail(arena, problem, "there is no {s} in {s}", .{ @tagName(t), path })));
+        };
         h.lock.lockUncancelable(h.io);
+        h.settings.tools = chosen;
         if (f.light) |x| h.settings.light = x;
         if (f.sizes) |x| h.settings.sizes = x;
         if (f.agent_may_press) |x| h.settings.agent_may_press = x;
@@ -608,6 +639,8 @@ pub const Host = struct {
 
     fn begin(h: *Host, message: []const u8) void {
         h.lock.lockUncancelable(h.io);
+        // Only the one that has `work` reads this.
+        h.place.tools = h.settings.tools;
         h.phase = .working;
         h.message = message;
         h.changed();
@@ -678,7 +711,7 @@ pub const Host = struct {
         defer h.work.unlock(h.io);
         h.paused = f.paused;
         const now = h.project orelse return project.fail(arena, problem, "no project is open", .{});
-        try h.reopen(arena, now.dir, now.ready, null, null, problem);
+        try h.reopen(arena, now.dir, now.ready, null, null, null, problem);
     }
 
     fn useBoard(h: *Host, arena: Allocator, name: []const u8, f: *const Fields, problem: *nl.Problem) !void {
@@ -686,10 +719,20 @@ pub const Host = struct {
         defer h.work.unlock(h.io);
         h.paused = f.paused;
         const now = h.project orelse return project.fail(arena, problem, "no project is open", .{});
-        try h.reopen(arena, now.dir, now.ready, name, if (f.mhz) |m| @intFromFloat(m) else null, problem);
+        try h.reopen(arena, now.dir, now.ready, name, if (f.mhz) |m| @intFromFloat(m) else null, null, problem);
     }
 
-    fn reopen(h: *Host, arena: Allocator, dir: []const u8, ready: ?[]const u8, new_board: ?[]const u8, mhz: ?u64, problem: *nl.Problem) !void {
+    /// Parts that are the wrong way round on the board of the open project.
+    fn correctBoard(h: *Host, arena: Allocator, f: *const Fields, problem: *nl.Problem) !void {
+        h.work.lockUncancelable(h.io);
+        defer h.work.unlock(h.io);
+        h.paused = f.paused;
+        const now = h.project orelse return project.fail(arena, problem, "no project is open", .{});
+        if (f.low.len == 0 and f.high.len == 0 and f.first_digit == null) return project.fail(arena, problem, "what is wrong? Say it with low, high or first_digit", .{});
+        try h.reopen(arena, now.dir, now.ready, null, null, f, problem);
+    }
+
+    fn reopen(h: *Host, arena: Allocator, dir: []const u8, ready: ?[]const u8, new_board: ?[]const u8, mhz: ?u64, corrections: ?*const Fields, problem: *nl.Problem) !void {
         h.begin("Reading the VHDL");
         errdefer |e| h.failed(if (e == error.BadNetlist) problem.text else @errorName(e));
         const x = try h.gpa.create(Holder);
@@ -704,10 +747,11 @@ pub const Host = struct {
             p.file.clock = try dupe(keep, h.project.?.file.clock);
             p.file.mode = h.project.?.file.mode;
         } else p = try h.place.load(keep, try keep.dupe(u8, dir), problem);
-        if (new_board) |b| {
+        if (new_board != null or corrections != null) {
             const old = p.file;
             const old_text = if (p.dir.len == 0) null else std.Io.Dir.cwd().readFileAlloc(h.io, try p.path(arena, "board.zon"), arena, .limited(1 << 24)) catch null;
-            try p.setBoard(keep, try keep.dupe(u8, b), mhz, problem);
+            if (new_board) |b| try p.setBoard(keep, try keep.dupe(u8, b), mhz, problem);
+            if (corrections) |c| try p.correct(keep, c.low, c.high, c.first_digit, problem);
             try p.save(arena);
             // If the board does not fit, take the old one again.
             errdefer if (old_text) |t| {
@@ -723,7 +767,7 @@ pub const Host = struct {
 
     /// Which way to run is the fastest here.
     fn bestMode(h: *Host, arena: Allocator) Mode {
-        if (project.onPath(h.io, arena, h.environ, h.environ.get("ZIG") orelse "zig")) {
+        if (h.place.tools.where(h.io, arena, h.environ, .zig) != null) {
             // A GPU inside the processor is slower than the processor itself, see doc/usage.md.
             if (h.settings.gpu.len != 0) return .gpu;
             const gpus = vulkan.list(arena) catch &.{};
@@ -760,6 +804,7 @@ pub const Host = struct {
         const told = p.file.mode orelse h.settings.mode;
         x.options.mode = told orelse h.bestMode(arena);
         if (h.settings.gpu.len != 0) x.options.gpu = try keep.dupe(u8, h.settings.gpu);
+        x.options.zig = h.place.tools.program(h.environ, .zig);
 
         h.begin("Preparing the design. The first time, a large one takes about half a minute");
         h.rememberSpeed();

@@ -32,6 +32,8 @@ pub const State = struct {
     report: []const u8 = "",
     problem: []const u8 = "",
     job: ?*tishtrya.host.Job = null,
+    /// GHDL, Yosys and Zig, as the settings show them.
+    tools: ?std.json.Parsed([]const ToolInfo) = null,
     /// What is in the folder that will be opened.
     survey: ?std.json.Parsed(Survey) = null,
     entity: usize = 0,
@@ -58,6 +60,7 @@ pub const State = struct {
         ui.gpa.free(s.problem);
         if (s.made) |m| ui.gpa.free(m);
         if (s.survey) |x| x.deinit();
+        if (s.tools) |x| x.deinit();
         // An answer that still comes frees itself, see poll().
         if (s.job) |j| if (j.done.load(.acquire)) ui.host.finish(j);
         s.* = .{};
@@ -89,6 +92,15 @@ pub const State = struct {
         put(&s.name, std.fs.path.stem(path));
     }
 
+    /// Another GHDL, Yosys or Zig.  "auto" is the one on PATH.
+    pub fn setTool(s: *State, ui: *Ui, t: tishtrya.tools.Tool, path: []const u8) void {
+        switch (t) {
+            .ghdl => s.ask(ui, .{ .do = "settings", .ghdl = path }),
+            .yosys => s.ask(ui, .{ .do = "settings", .yosys = path }),
+            .zig => s.ask(ui, .{ .do = "settings", .zig = path }),
+        }
+    }
+
     fn ask(s: *State, ui: *Ui, command: anytype) void {
         if (s.job != null) return;
         ui.gpa.free(s.problem);
@@ -96,7 +108,7 @@ pub const State = struct {
         s.job = ui.host.begun(command);
     }
 
-    const Answer = struct { ok: bool = false, @"error": []const u8 = "", board: []const u8 = "", report: []const u8 = "" };
+    const Answer = struct { ok: bool = false, @"error": []const u8 = "", board: []const u8 = "", report: []const u8 = "", tools: ?std.json.Value = null };
 
     /// The answer, once.
     fn answer(s: *State, ui: *Ui) ?Answer {
@@ -112,6 +124,7 @@ pub const State = struct {
 };
 
 const Survey = tishtrya.project.Survey;
+const ToolInfo = tishtrya.host.ToolInfo;
 
 fn put(to: []u8, text: []const u8) void {
     @memset(to, 0);
@@ -481,6 +494,13 @@ fn newBoard(ui: *Ui, s: *State) void {
     }
 }
 
+/// ~ for the person's own folder
+fn short(ui: *Ui, path: []const u8) []const u8 {
+    const home = tishtrya.system.home(ui.host.environ);
+    if (home.len < 2 or !std.mem.startsWith(u8, path, home) or path.len == home.len or path[home.len] != '/') return path;
+    return std.fmt.allocPrint(ui.arena, "~{s}", .{path[home.len..]}) catch path;
+}
+
 fn settings(ui: *Ui, s: *State) void {
     const now = &ui.now.settings;
     const h = ui.host;
@@ -513,6 +533,43 @@ fn settings(ui: *Ui, s: *State) void {
             ui.say("From the next build on");
         }
     }
+    if (s.answer(ui)) |a| {
+        if (a.tools) |list| {
+            if (s.tools) |x| x.deinit();
+            s.tools = std.json.parseFromValue([]const ToolInfo, ui.gpa, list, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch null;
+        } else if (a.ok) {
+            // Another one was chosen.
+            s.ask(ui, .{ .do = "tools" });
+            ui.say(if (ui.working()) "From the next build on. Reload reads the code with it" else "Now open your project again");
+        }
+    }
+    if (s.tools == null and s.job == null and s.problem.len == 0) s.ask(ui, .{ .do = "tools" });
+    if (s.tools) |list| for (list.value, 0..) |*x, i| {
+        const t = std.meta.stringToEnum(tishtrya.tools.Tool, x.name) orelse continue;
+        const f = Field.init(switch (t) {
+            .ghdl => "GHDL",
+            .yosys => "Yosys",
+            .zig => "Zig",
+        }, 20 + i);
+        defer f.deinit();
+        // One below the other: a path can be long.
+        var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        defer column.deinit();
+        look.paragraph(@src(), if (x.path.len == 0) "not on PATH" else short(ui, x.path), .{ .font = look.smallMono(), .color = if (x.path.len == 0) look.c.chosen else look.c.ink });
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 4 } });
+        defer row.deinit();
+        if (look.button(@src(), "Change folder", .{ .small = true, .tag = std.fmt.allocPrint(ui.arena, "change {s}", .{x.name}) catch "" }))
+            files.choose(switch (t) {
+                inline else => |y| @field(files.Why, @tagName(y)),
+            }, std.fs.path.dirname(x.path) orelse "");
+        if (x.chosen) {
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(6) });
+            if (look.button(@src(), "Use the one on PATH", .{ .small = true, .tag = std.fmt.allocPrint(ui.arena, "path {s}", .{x.name}) catch "" })) s.setTool(ui, t, "auto");
+        }
+        // "GHDL 5.0.1 (Ubuntu ...) [Dunoon edition]": the first two words say enough.
+        const space = std.mem.indexOfScalarPos(u8, x.version, @min(x.version.len, (std.mem.indexOfScalar(u8, x.version, ' ') orelse 0) + 1), ' ') orelse x.version.len;
+        look.text(@src(), x.version[0..space], .{ .font = look.small(), .color = look.c.dim, .pad = .{ .x = 10 } });
+    };
     if (files.can_add_icon) {
         const f = Field.init("Among my programs", 7);
         defer f.deinit();

@@ -5,12 +5,13 @@
 #
 # Files may be given in any order.  Extra GHDL options go in GHDL_FLAGS.  Without a
 # --std there, the files are read as VHDL-2008, and as VHDL-93 if that fails.
-# Needs ghdl and yosys on PATH.  TISHTRYA is the tishtrya program, if it is not in
-# zig-out/bin; "none" leaves out what it does.
+# Needs ghdl and yosys on PATH, or their paths in GHDL and YOSYS.  TISHTRYA is the
+# tishtrya program, if it is not in zig-out/bin; "none" leaves out what it does.
 set -euo pipefail
 
 [ $# -ge 3 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")/.." && pwd)
+ghdl=${GHDL:-ghdl} yosys=${YOSYS:-yosys}
 top=$1 out=$(realpath -m "$2")
 shift 2
 files=()
@@ -28,8 +29,8 @@ cd "$work"
 errors() { grep -A 2 ':error:' "$1" | awk '!seen[$0]++' >&2 || cat "$1" >&2; }
 
 read_files() {
-    ghdl --remove "${flags[@]}" > /dev/null 2>&1 || true
-    ghdl -i "${flags[@]}" "${files[@]}" && ghdl -m "${flags[@]}" "$top"
+    "$ghdl" --remove "${flags[@]}" > /dev/null 2>&1 || true
+    "$ghdl" -i "${flags[@]}" "${files[@]}" && "$ghdl" -m "${flags[@]}" "$top"
 }
 for standard in "${standards[@]}"; do
     flags=($standard "${extra[@]}")
@@ -38,12 +39,13 @@ for standard in "${standards[@]}"; do
     [ "$standard" != "${standards[-1]}" ] || { errors "ghdl${standards[0]}.log"; exit 1; }
 done
 
-synthesize() { ghdl --synth "$@" "${flags[@]}" --out=verilog "$top" > top.v 2> ghdl.log; }
+synthesize() { "$ghdl" --synth "$@" "${flags[@]}" --out=verilog "$top" > top.v 2> ghdl.log; }
 synthesize || {
     if grep -q INTEGER_ABSOLUTE ghdl.log; then
         echo "This GHDL is too old: it cannot synthesize abs()." >&2
-        echo "  used: $(command -v ghdl), $(ghdl --version | head -n 1)" >&2
-        echo "Put a GHDL from 2026-12-25 or later first on PATH." >&2
+        echo "  used: $(command -v "$ghdl"), $("$ghdl" --version | head -n 1)" >&2
+        echo "It needs one from 2026-12-25 or later. Choose its folder in the settings, or with" >&2
+        echo "tishtrya settings --ghdl FOLDER, or put it first on PATH." >&2
         exit 1
     fi
     # The tools of the FPGA makers accept these, so designs that work contain them.
@@ -78,7 +80,7 @@ loop_lines() {
         awk 'NR <= 8 { print "  " $2 }' >&2
 }
 
-yosys -q -p "
+"$yosys" -q -p "
     read_verilog top.v
     hierarchy -check -top $top
     proc -noopt

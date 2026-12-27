@@ -7,6 +7,7 @@ const std = @import("std");
 const nl = @import("netlist.zig");
 const pinfile = @import("pinfile.zig");
 const board = @import("board.zig");
+const vhdl = @import("vhdl.zig");
 const Allocator = std.mem.Allocator;
 const Active = board.Active;
 
@@ -31,7 +32,11 @@ pub const Options = struct {
     low: []const u8 = "",
     high: []const u8 = "",
     switches: []const u8 = "",
-    first_digit: Side = .right,
+    first_digit: ?Side = null,
+    /// `low` and `high` come from an earlier time, so not every port must still be there.
+    remembered: bool = false,
+    /// How the design asks for its inputs, if it is known.
+    tested: []const vhdl.Tested = &.{},
     clocks: []const u8 = "",
     /// For clocks whose speed nobody knows.  Without it, that is an error.
     otherwise_mhz: ?u64 = null,
@@ -44,7 +49,8 @@ pub const Options = struct {
         return null;
     }
 };
-pub const Side = enum { left, right };
+/// `other` only corrects a board: not the side where it is now.
+pub const Side = enum { left, right, other };
 
 const Kind = enum { clock, reset, button, @"switch", led, digit, select, hsync, vsync, red, green, blue, other };
 
@@ -137,16 +143,17 @@ fn fail(arena: Allocator, problem: *nl.Problem, comptime fmt: []const u8, args: 
 }
 
 fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w: *std.Io.Writer, report: *std.Io.Writer, note: *[]const u8, problem: *nl.Problem) !void {
+    if (o.first_digit == .other) return fail(arena, problem, "the first digit is left or right", .{});
     if (pins.locations.len == 0) return fail(arena, problem, "the file connects no ports to pins; maybe its lines are still commented out", .{});
     const ports = try collect(arena, pins);
-    for ([_][]const u8{ o.low, o.high, o.switches }) |list| {
+    if (!o.remembered) for ([_][]const u8{ o.low, o.high, o.switches }) |list| {
         var names = std.mem.tokenizeScalar(u8, list, ',');
         while (names.next()) |name| {
             for (ports) |*p| {
                 if (std.ascii.eqlIgnoreCase(p.name, name) or contains(p.name, name)) break;
             } else return fail(arena, problem, "the file has no port called {s}", .{name});
         }
-    }
+    };
 
     for (ports) |*p| {
         if (contains(o.switches, p.name)) p.kind = .@"switch";
@@ -176,11 +183,14 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
     try w.writeAll("    .clocks = .{\n");
     for (ports) |*p| if (p.kind == .clock) for (p.bits.items) |b| {
         const told = pins.speedOf(b.name);
-        const hz = told orelse if (o.mhz) |mhz| mhz * 1_000_000 else (mhzInName(p.name) orelse o.otherwise_mhz orelse
+        const remark = if (pins.remarkOn(b.name)) |r| r.hz else null;
+        const hz = told orelse if (o.mhz) |mhz| mhz * 1_000_000 else remark orelse (mhzInName(p.name) orelse o.otherwise_mhz orelse
             return fail(arena, problem, "the file does not say how fast {s} is; add --mhz", .{b.name})) * 1_000_000;
-        if (told == null and o.mhz == null) {
+        if (told == null and o.mhz == null) if (remark != null) {
+            note.* = try std.fmt.allocPrint(arena, "The clock has {d} MHz, because the pin file says so behind {s}.", .{ @as(f64, @floatFromInt(hz)) / 1e6, b.name });
+        } else {
             if (mhzInName(p.name) != null) guessed_speed = true else note.* = try std.fmt.allocPrint(arena, "The pin file does not say how fast {s} is. {d} MHz is a guess: import it again with another speed if it is wrong.", .{ b.name, o.otherwise_mhz.? });
-        }
+        };
         try w.print("        .{{ .pin = \"{f}\", .hz = {d} }},\n", .{ std.zig.fmtString(b.name), hz });
         try report.print("  {s:<10}{s:<14}{d} Hz\n", .{ "clock", b.name, hz });
         clocks += 1;
@@ -215,7 +225,7 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
         if (reset != null or p.bits.items.len != 1) p.kind = .other else reset = p;
     };
     if (reset) |p| {
-        const active = levelOf(o, p);
+        const active = levelOf(pins, o, p);
         try w.print("    .reset = .{{ .pin = \"{f}\", .active = .{s}, .clocks = 4 }},\n", .{ std.zig.fmtString(p.bits.items[0].name), @tagName(active) });
         try report.print("  {s:<10}{s:<14}active {s}\n", .{ "reset", p.name, @tagName(active) });
     }
@@ -237,12 +247,13 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
         p.kind = if (input) (if (bits <= 4) .button else .@"switch") else if (bits <= 32) .led else .other;
     };
 
+    sortNumbered(ports);
     inline for (.{ .{ Kind.button, "buttons" }, .{ Kind.@"switch", "switches" }, .{ Kind.led, "leds" }, .{ Kind.digit, "digits" } }) |list| {
         var any = false;
         for (ports) |*p| if (p.kind == list[0] and p != segments) {
             if (!any) try w.writeAll("    ." ++ list[1] ++ " = .{\n");
             any = true;
-            const active = levelOf(o, p);
+            const active = levelOf(pins, o, p);
             // A digit is a whole port, everything else is one bit.
             const count = if (p.kind == .digit) 1 else p.bits.items.len;
             for (p.bits.items[0..count]) |b| {
@@ -261,12 +272,13 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
             try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ @tagName(p.kind), p.name[0 .. std.mem.indexOfScalar(u8, p.name, ',') orelse p.name.len], count, @tagName(active) });
         };
         if (list[0] == .digit) if (segments) |p| {
-            const active = levelOf(o, p);
-            const select_active = levelOf(o, turns[0].port);
+            const active = levelOf(pins, o, p);
+            const select_active = levelOf(pins, o, turns[0].port);
             try w.writeAll("    .digits = .{\n");
+            const first = o.first_digit orelse .right;
             // The window has the first part of a kind on the right.
             for (0..turns.len) |number| {
-                const x = turns[if (o.first_digit == .left) turns.len - 1 - number else number];
+                const x = turns[if (first == .left) turns.len - 1 - number else number];
                 try w.print("        .{{ .name = \"digit{d}\", .pin = \"{f}\", .active = .{s}, .select = \"{f}\", .select_active = .{s} }},\n", .{
                     number, std.zig.fmtString(p.name), @tagName(active), std.zig.fmtString(x.bit.name), @tagName(select_active),
                 });
@@ -300,11 +312,49 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
     if (skipped) try report.writeAll("\n");
     if (left_digits) try report.writeAll("The digits share their wires, but the file does not say which belong together.\nYou can add them to the board file by hand.\n");
     if (segments != null and turns.len > 1) try report.print("\n{s} is taken as the digit on the {s}. If it is on the other side, use --first-digit {s}.\n", .{
-        turns[0].bit.name, @tagName(o.first_digit), if (o.first_digit == .right) "left" else "right",
+        turns[0].bit.name, @tagName(o.first_digit orelse .right), if (o.first_digit == .left) "right" else "left",
     });
-    try report.writeAll("\nPlease check the active levels: a pin file does not contain them.\nIf one is wrong, run this again with --low or --high.\n");
+    try report.writeAll("\nPlease check the active levels: a pin file does not always contain them.\nIf one is wrong, run this again with --low or --high.\n");
     if (guessed_speed) try report.writeAll("The clock speeds come from the names. If one is wrong, use --mhz.\n");
 }
+
+/// HEX5, HEX4, ... HEX0 are written in any order, but on a board the number says where a
+/// part is.  Ports with other names stay where they are.
+fn sortNumbered(ports: []Port) void {
+    for (ports, 0..) |*a, i| {
+        const x: Numbered = .of(a.name);
+        if (x.number == null) continue;
+        switch (a.kind) {
+            .button, .@"switch", .led, .digit => {},
+            else => continue,
+        }
+        // The smallest of the rest comes here.
+        var least = a;
+        for (ports[i + 1 ..]) |*b| {
+            const y: Numbered = .of(b.name);
+            if (b.kind == a.kind and y.number != null and std.ascii.eqlIgnoreCase(x.before, y.before) and std.ascii.eqlIgnoreCase(x.after, y.after) and
+                y.number.? < Numbered.of(least.name).number.?) least = b;
+        }
+        std.mem.swap(Port, a, least);
+    }
+}
+
+/// HEX and 5, or seg, 1 and _a.
+const Numbered = struct {
+    before: []const u8,
+    number: ?u32,
+    after: []const u8,
+
+    fn of(names: []const u8) Numbered {
+        // Segments with pins of their own: the first one is enough.
+        const name = names[0 .. std.mem.indexOfScalar(u8, names, ',') orelse names.len];
+        var end = name.len;
+        while (end > 0 and !std.ascii.isDigit(name[end - 1])) end -= 1;
+        var start = end;
+        while (start > 0 and std.ascii.isDigit(name[start - 1])) start -= 1;
+        return .{ .before = name[0..start], .number = std.fmt.parseInt(u32, name[start..end], 10) catch null, .after = name[end..] };
+    }
+};
 
 const Turn = struct { port: *const Port, bit: Port.Bit, number: u32 };
 
@@ -438,21 +488,101 @@ fn starts(word: []const u8, list: []const []const u8) bool {
     return false;
 }
 
-fn levelOf(o: *const Options, p: *const Port) Active {
+/// The person knows best, then the file, then the name, then the design.
+fn levelOf(pins: *const pinfile.PinFile, o: *const Options, p: *const Port) Active {
     // One name is enough for segments that have pins of their own.
     var names = std.mem.tokenizeScalar(u8, p.name, ',');
     while (names.next()) |name| {
         if (contains(o.low, name)) return .low;
         if (contains(o.high, name)) return .high;
     }
+    if (p.bits.items.len != 0) if (pins.remarkOn(p.bits.items[0].name)) |r| if (r.low) |low| return if (low) .low else .high;
     if (std.ascii.endsWithIgnoreCase(p.name, "_n")) return .low;
     return switch (p.kind) {
-        .reset => if (std.ascii.endsWithIgnoreCase(p.name, "n") or std.ascii.startsWithIgnoreCase(p.name, "n")) .low else .high,
+        .reset => if (std.ascii.endsWithIgnoreCase(p.name, "n") or std.ascii.startsWithIgnoreCase(p.name, "n")) .low else testedLevel(o, p.name),
         // Terasic's names for parts that are on at 0.
-        .button => if (std.ascii.startsWithIgnoreCase(p.name, "key")) .low else .high,
+        .button => if (std.ascii.startsWithIgnoreCase(p.name, "key")) .low else testedLevel(o, p.name),
         .digit, .select => .low,
         else => .high,
     };
+}
+
+/// A design that only ever asks for '0' means a part that gives 0.
+fn testedLevel(o: *const Options, name: []const u8) Active {
+    for (o.tested) |t| if (std.ascii.eqlIgnoreCase(t.name, name)) return if (t.zeros != 0 and t.ones == 0) .low else .high;
+    return .high;
+}
+
+/// Changes what a board file has wrong, for a board that is there already: which parts
+/// are on at 0, and on which side the first digit is.
+pub fn correct(arena: Allocator, zon: []const u8, low: []const u8, high: []const u8, first_digit: ?Side, problem: *nl.Problem) ![]const u8 {
+    var f = try board.parseFile(arena, zon, problem);
+    const buttons = try arena.dupe(board.File.Named, f.buttons);
+    const switches = try arena.dupe(board.File.Named, f.switches);
+    const leds = try arena.dupe(board.File.Named, f.leds);
+    const digits = try arena.dupe(board.File.Digit, f.digits);
+    for ([_][]const u8{ low, high }, [_]Active{ .low, .high }) |list, active| {
+        var names = std.mem.tokenizeScalar(u8, list, ',');
+        while (names.next()) |name| {
+            var found = false;
+            for ([_][]board.File.Named{ buttons, switches, leds }) |parts| for (parts) |*p| if (means(name, p.name, p.pin)) {
+                p.active = active;
+                found = true;
+            };
+            for (digits) |*d| {
+                if (means(name, d.name, d.pin)) {
+                    d.active = active;
+                    found = true;
+                }
+                if (d.select) |s| if (means(name, s, s)) {
+                    d.select_active = active;
+                    found = true;
+                };
+            }
+            if (f.reset) |*r| if (means(name, r.pin, r.pin)) {
+                r.active = active;
+                found = true;
+            };
+            if (!found) return fail(arena, problem, "the board has no button, switch, light, digit or reset called {s}", .{name});
+        }
+    }
+    if (first_digit) |side| {
+        if (digits.len < 2) return fail(arena, problem, "the board does not have several digits", .{});
+        if (sideOf(digits) != side) {
+            const old = try arena.dupe(board.File.Digit, digits);
+            for (digits, 0..) |*d, i| {
+                d.* = old[old.len - 1 - i];
+                // digit0 is only the name of a place.
+                if (d.select != null) d.name = old[i].name;
+            }
+        }
+    }
+    f.buttons = buttons;
+    f.switches = switches;
+    f.leds = leds;
+    f.digits = digits;
+    var text: std.Io.Writer.Allocating = .init(arena);
+    try std.zon.stringify.serialize(f, .{ .emit_default_optional_fields = false }, &text.writer);
+    try text.writer.writeByte('\n');
+    return text.written();
+}
+
+/// The window has the first one of the file on the right.
+pub fn sideOf(digits: []const board.File.Digit) Side {
+    const first = digits[0];
+    const last = digits[digits.len - 1];
+    return if (numberIn(first.select orelse first.pin) <= numberIn(last.select orelse last.pin)) .right else .left;
+}
+
+/// The name of a part, its pin, or the port of that pin.
+fn means(name: []const u8, part: []const u8, pin: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(name, part) or contains(pin, name) or
+        std.ascii.eqlIgnoreCase(name, pin[0 .. std.mem.indexOfScalar(u8, pin, '[') orelse pin.len]);
+}
+
+/// 2 for an[2] and HEX2, 0 without a number.
+fn numberIn(name: []const u8) u32 {
+    return Numbered.of(name).number orelse 0;
 }
 
 fn contains(list: []const u8, name: []const u8) bool {
@@ -493,7 +623,7 @@ test "recognises parts by their names" {
         try p.bits.append(arena.allocator(), .{ .index = null, .name = c[0], .at = "A1" });
         p.kind = try kindOf(arena.allocator(), &p);
         try std.testing.expectEqual(c[1], p.kind);
-        if (p.kind != .other) try std.testing.expectEqual(c[2], levelOf(&.{}, &p));
+        if (p.kind != .other) try std.testing.expectEqual(c[2], levelOf(&.{}, &.{}, &p));
     }
     try std.testing.expectEqual(50, mhzInName("CLOCK2_50").?);
     try std.testing.expectEqual(100, mhzInName("CLK100MHZ").?);
@@ -561,6 +691,33 @@ test "digits that share their wires" {
     }
 }
 
+test "levels from remarks and from the design, and corrections" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.Io.Writer.Allocating = .init(a);
+    for (0..7) |i| try text.writer.print("NET \"seg<{d}>\" LOC = A{d};\n", .{ i, i });
+    try text.writer.writeAll("NET \"an<1>\" LOC = B1;\nNET \"an<0>\" LOC = B0;\nNET clk LOC = C1; # 24MHz\nNET reset LOC = C2; # active-low\nNET btn LOC = C3;\nNET btn2 LOC = C4;\n");
+    const pins = try pinfile.parse(a, .ucf, text.written());
+    var problem: nl.Problem = .{};
+    const made = try make(a, &pins, &.{ .name = "x", .otherwise_mhz = 50, .tested = &.{ .{ .name = "btn", .zeros = 1 }, .{ .name = "btn2", .zeros = 1, .ones = 1 }, .{ .name = "reset", .ones = 1 } } }, &problem);
+    var f = try board.parseFile(a, made.zon, &problem);
+    try std.testing.expectEqual(24_000_000, f.clocks[0].hz);
+    try std.testing.expectEqual(Active.low, f.reset.?.active);
+    try std.testing.expectEqual(Active.low, f.buttons[0].active);
+    try std.testing.expectEqual(Active.high, f.buttons[1].active);
+
+    const turned = try correct(a, made.zon, "an,btn2", "reset", .left, &problem);
+    f = try board.parseFile(a, turned, &problem);
+    try std.testing.expectEqualStrings("an[1]", f.digits[0].select.?);
+    try std.testing.expectEqualStrings("digit0", f.digits[0].name);
+    try std.testing.expectEqual(Active.high, f.reset.?.active);
+    try std.testing.expectEqual(Active.low, f.buttons[1].active);
+    // Once more changes nothing.
+    try std.testing.expectEqualStrings(turned, try correct(a, turned, "", "", .left, &problem));
+    try std.testing.expectError(error.BadNetlist, correct(a, turned, "nothing", "", null, &problem));
+}
+
 test "segments with pins of their own, colours without vga, and switches" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -583,6 +740,28 @@ test "segments with pins of their own, colours without vga, and switches" {
     try std.testing.expectEqualStrings("key0", f.switches[0].name);
     try std.testing.expectEqual(0, f.buttons.len);
     try std.testing.expectEqual(17, f.locations.len);
+}
+
+test "the number in a name says where a part is" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const bit = [1]nl.Bit{undefined};
+    const seven = bit ** 7;
+    var ports: std.ArrayList(nl.Port) = .empty;
+    try ports.append(a, .{ .name = "clk", .input = true, .bits = &bit });
+    for ([_][]const u8{ "HEX5", "HEX3", "HEX10", "HEX0" }) |name| try ports.append(a, .{ .name = name, .input = false, .bits = &seven });
+    for ([_][]const u8{ "led1_n", "ready", "led0_n" }) |name| try ports.append(a, .{ .name = name, .input = false, .bits = &bit });
+    for ([_][]const u8{ "key1", "key0" }) |name| try ports.append(a, .{ .name = name, .input = true, .bits = &bit });
+    const n: nl.Netlist = .{ .top = "x", .cells = &.{}, .names = &.{}, .signals = &.{}, .initial = &.{}, .ports = ports.items };
+    var problem: nl.Problem = .{};
+    const made = try makeFromDesign(a, &n, &.{"clk"}, "x", null, &problem);
+    const f = try board.parseFile(a, made.zon, &problem);
+    for ([_][]const u8{ "HEX0", "HEX3", "HEX5", "HEX10" }, f.digits) |name, d| try std.testing.expectEqualStrings(name, d.name);
+    for ([_][]const u8{ "led0_n", "ready", "led1_n" }, f.leds) |name, d| try std.testing.expectEqualStrings(name, d.name);
+    try std.testing.expectEqualStrings("key0", f.buttons[0].name);
+    const turned = try board.parseFile(a, try correct(a, made.zon, "", "", .left, &problem), &problem);
+    try std.testing.expectEqualStrings("HEX10", turned.digits[0].name);
 }
 
 test "a board made for a design has a part for every port" {

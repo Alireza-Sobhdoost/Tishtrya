@@ -3,6 +3,7 @@
 //! The code for the design comes from cuda.zig and is built by nvcc, once.  The driver is
 //! opened when it is needed, so tishtrya also runs without one.
 const std = @import("std");
+const system = @import("system.zig");
 const Allocator = std.mem.Allocator;
 const compile = @import("compile.zig");
 const gpu = @import("gpu.zig");
@@ -74,7 +75,7 @@ pub const Cuda = struct {
         const g = try arena.create(Cuda);
         g.problem = problem;
         g.arena = arena;
-        var library = std.DynLib.open("libcuda.so.1") catch
+        var library = system.Library.open("libcuda.so.1") catch
             return fail(arena, problem, "CUDA needs an NVIDIA GPU and its driver: cannot open libcuda.so.1", .{});
         inline for (@typeInfo(Driver).@"struct".fields) |f| @field(g.driver, f.name) = library.lookup(f.type, f.name) orelse
             return fail(arena, problem, "the NVIDIA driver is too old: it has no {s}", .{f.name});

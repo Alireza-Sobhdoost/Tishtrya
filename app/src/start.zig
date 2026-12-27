@@ -92,12 +92,16 @@ fn trouble(ui: *Ui) void {
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .background = false, .max_size_content = .height(look.em(170)) });
     defer scroll.deinit();
     look.paragraph(@src(), ui.now.message, .{ .font = look.smallMono() });
+    if (ui.needsTool()) {
+        _ = dvui.spacer(@src(), .{ .min_size_content = .height(8) });
+        if (look.button(@src(), "Settings", .{ .small = true, .chosen = true, .tag = "trouble settings" })) ui.dialog.open(ui, .settings);
+    }
 }
 
 /// The end of a path says more than its beginning.
 fn short(ui: *Ui, path: []const u8) []const u8 {
     const most = 34;
-    const home = ui.host.environ.get("HOME") orelse "";
+    const home = tishtrya.system.home(ui.host.environ);
     const from = if (home.len > 1 and std.mem.startsWith(u8, path, home)) std.fmt.allocPrint(ui.arena, "~{s}", .{path[home.len..]}) catch path else path;
     if (from.len <= most) return from;
     const cut = std.mem.indexOfScalarPos(u8, from, from.len - most, '/') orelse from.len - most;

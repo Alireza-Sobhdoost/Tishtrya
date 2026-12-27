@@ -117,7 +117,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (command == .prove) {
-        fleeting.run(init.io, arena, args[2], &problem) catch |e| {
+        fleeting.run(init.io, arena, args[2], init.environ_map.get("YOSYS") orelse "yosys", &problem) catch |e| {
             if (e != error.BadNetlist) return e;
             std.debug.print("tishtrya: {s}: {s}\n", .{ args[2], problem.text });
             return 1;

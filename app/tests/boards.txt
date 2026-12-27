@@ -26,6 +26,22 @@ shot older.png
 cli open digits.vhd
 expect project dut
 cli show board design
+# The first digit is on the other side of this board, and back
+cli show board digits
+click turn digits
+wait 1500
+expect open
+cli show board buttons
+click turn level
+wait 1500
+expect open
+cli board fix --first-digit right --high btn
+click Edit
+click Settings
+expect widget change ghdl
+expect widget change zig
+expect gone path ghdl
+key escape
 # Somebody saves it with a mistake
 copy broken.vhd digits.vhd
 expect widget changes

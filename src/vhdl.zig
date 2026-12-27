@@ -154,6 +154,50 @@ fn has(list: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// How often a design asks whether a signal is '0', and whether it is '1'.
+pub const Tested = struct { name: []const u8, zeros: u32 = 0, ones: u32 = 0 };
+
+/// `reset = '0'` tells more about a level than the name does.
+pub fn tested(arena: Allocator, texts: []const []const u8) ![]const Tested {
+    var list: std.ArrayList(Tested) = .empty;
+    for (texts) |text| {
+        const tokens = try unread.split(arena, text);
+        for (tokens, 0..) |t, i| {
+            if (!is(t, "=") or i == 0) continue;
+            const after = std.mem.trimStart(u8, text[@intFromPtr(t.text.ptr) - @intFromPtr(text.ptr) + 1 ..], " \t\r\n");
+            const zero = std.mem.startsWith(u8, after, "'0'");
+            if (!zero and !std.mem.startsWith(u8, after, "'1'")) continue;
+            var k = i - 1;
+            // btn(2) = '0'
+            if (is(tokens[k], ")")) {
+                while (k > 0 and !is(tokens[k], "(")) k -= 1;
+                k -|= 1;
+            }
+            // The part of a record is not a port.
+            if (!tokens[k].name or (k > 0 and is(tokens[k - 1], "."))) continue;
+            const one = for (list.items) |*x| {
+                if (is(tokens[k], x.name)) break x;
+            } else new: {
+                try list.append(arena, .{ .name = tokens[k].text });
+                break :new &list.items[list.items.len - 1];
+            };
+            if (zero) one.zeros += 1 else one.ones += 1;
+        }
+    }
+    return list.items;
+}
+
+test "how ports are tested" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const list = try tested(state.allocator(), &.{"if Reset = '0' then x <= '1'; elsif old = '1' and btn(2)='0' and RESET ='0' then y := '0'; elsif r.go = '1' then"});
+    try std.testing.expectEqual(3, list.len);
+    try std.testing.expectEqualStrings("Reset", list[0].name);
+    try std.testing.expectEqual(2, list[0].zeros);
+    try std.testing.expectEqual(1, list[1].ones);
+    try std.testing.expectEqualStrings("btn", list[2].name);
+}
+
 test "finds the whole design and its files" {
     var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer state.deinit();

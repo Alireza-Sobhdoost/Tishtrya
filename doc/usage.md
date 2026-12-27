@@ -113,7 +113,8 @@ tishtrya read left
 | Command | What it does |
 | --- | --- |
 | `open`, `entities`, `new`, `build`, `close`, `projects` | Projects. `entities FOLDER` lists what could be the `--top` of `open` |
-| `boards`, `board add`, `board new`, `board use`, `board remove` | [Boards](#4-boards) |
+| `boards`, `board add`, `board new`, `board use`, `board remove`, `board fix` | [Boards](#4-boards) |
+| `tools`, `settings --ghdl FOLDER` | Which GHDL, Yosys and Zig are used, and how to choose others |
 | `state` | What the board shows, has and does |
 | `go`, `pause`, `next`, `reset` | Real speed, stand still, one picture, reset button |
 | `press`, `release`, `set` | Buttons, switches and inputs |
@@ -151,9 +152,22 @@ If you open a design together with its pin file, you do not even have to add the
 Tishtrya makes one with exactly these pins. If there is no pin file at all, it makes a
 board that has a part for every port of the design.
 
-**Check the active levels**, because a pin file does not say whether a button is 0 or 1
-while it is pressed. If something is wrong, import it again with the
-[options for that](#options-for-pin-files).
+A pin file does not say everything, so Tishtrya looks for the rest:
+
+| What | Where it comes from, the first that knows it |
+| --- | --- |
+| Whether a button or the reset gives 0 or 1 | A comment behind its pin (`# active-low`), the name (`rst_n`, `KEY`), then the VHDL (`if reset = '0'`) |
+| Speed of the clock | The file, `--mhz`, a comment behind its pin (`# 24MHz`), the name (`CLOCK_50`), or 50 MHz as a guess |
+| Place of a digit, light or button | The number in its name: `HEX0` is on the right |
+| Side of the first digit, if digits share their wires | A guess: on the right. No file says it |
+
+**If something is the wrong way round**, click *Digits*, *Buttons* or *Lights* on the board
+and turn it around at the right. The project remembers it. In a terminal:
+
+```sh
+tishtrya board fix --first-digit left       # or right, or other
+tishtrya board fix --low reset,btn          # these give 0 when pressed; --high for 1
+```
 
 ## 5. AI agents
 
@@ -405,8 +419,8 @@ Left out: DRAM_ADDR, DRAM_BA, ...
 #### Options for pin files
 
 Parts are recognised by their names, such as `KEY`, `btnC`, `SW`, `LEDR`, `HEX0`
-and `VGA_R`. **Check the active levels**, because a pin file does not contain
-them. If something is wrong, delete the file and run it again with these options. They
+and `VGA_R`. **Check the active levels**, because a pin file does not always
+contain them. If something is wrong, delete the file and run it again with these options. They
 work for `tishtrya board add` too:
 
 | Option | Meaning |
@@ -543,7 +557,7 @@ The run itself gives the same results as always.
 | Message | What to do |
 | --- | --- |
 | `no project is open` or `no board is open` | Start the window or `tishtrya host`, then `tishtrya open` |
-| `This GHDL is too old` | Install a newer GHDL, or put the right one first on `PATH` |
+| `This GHDL is too old`, `ghdl is not on PATH` | Choose the folder of the right one in the settings, or with `tishtrya settings --ghdl FOLDER`. `tishtrya tools` shows which GHDL, Yosys and Zig are used. Without a choice it is the first one on `PATH`, and a program that the desktop starts may have another `PATH` than your terminal |
 | `the design uses no clock of this board` | Add the pin file of your project |
 | `the design has no input called ...` | A name in the pins file is wrong; the message lists the right ones |
 | `the board has no pin called ...` | Look at the names in the board file |

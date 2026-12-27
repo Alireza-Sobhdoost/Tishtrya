@@ -1,6 +1,7 @@
 //! `tishtrya skills`: puts the guides for AI agents where agents look for them.  They are in
 //! the open format of https://agentskills.io: a folder with a file SKILL.md.
 const std = @import("std");
+const system = @import("system.zig");
 const Allocator = std.mem.Allocator;
 
 pub const usage =
@@ -27,7 +28,7 @@ fn file(comptime path: []const u8) File {
 const folders = [_][]const u8{ ".claude/skills", ".agents/skills" };
 
 pub fn run(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, args: []const [:0]const u8) !u8 {
-    var base: []const u8 = environ.get("HOME") orelse ".";
+    var base: []const u8 = system.home(environ);
     for (args) |a| if (std.mem.eql(u8, a, "--here")) {
         base = ".";
     } else {

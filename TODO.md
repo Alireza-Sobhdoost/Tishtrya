@@ -22,6 +22,8 @@ move them to **Done** with the date.
 ## Window
 
 - [ ] Play a recording. Today only `serve` can, and it shows nothing
+- [ ] A board that was made before a better guess existed keeps its old one: make it again if
+      nobody changed it by hand
 - [ ] Draw the board as it really looks
 - [ ] Digits that share their wires show late in large designs: `look` runs up to 1/50
       second of the board ahead

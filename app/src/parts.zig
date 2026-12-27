@@ -442,6 +442,7 @@ fn details(ui: *Ui) void {
         .buttons => {
             name = "Buttons";
             text = activeText(b.buttons, "Click one, or press its number. A button gives 0 while it is pressed.", "Click one, or press its number. A button gives 1 while it is pressed.");
+            if (b.reset) |r| text = std.fmt.allocPrint(a, "{s} {s} gives {d}.", .{ text, r.name, @intFromBool(r.active == .high) }) catch text;
             l.pins(true, pinsOf(a, b.buttons));
             if (b.reset) |r| l.pin(true, r.pin);
         },
@@ -449,6 +450,7 @@ fn details(ui: *Ui) void {
     look.text(@src(), name, .{ .font = look.title(), .tag = "chosen" });
     look.paragraph(@src(), text, .{ .color = look.c.dim, .pad = .{ .y = 3, .h = 8 } });
     table(ui, l.list.items);
+    corrections(ui, b);
     if (ui.now.chosen == .design) {
         look.line(@src(), 9999);
         _ = dvui.spacer(@src(), .{ .min_size_content = .height(10) });
@@ -461,6 +463,46 @@ fn details(ui: *Ui) void {
         if (look.button(@src(), "Another board", .{ .small = true })) ui.act(.boards);
         if (b.missing.len != 0) look.paragraph(@src(), std.fmt.allocPrint(a, "Not used by this design: {s}", .{std.mem.join(a, ", ", b.missing) catch ""}) catch "", .{ .color = look.c.dim, .pad = .{ .y = 10 } });
     }
+}
+
+/// What a pin file does not say can be guessed wrong, and the person sees that at once.
+fn corrections(ui: *Ui, b: *const board.Board) void {
+    const a = ui.arena;
+    const list: []const board.Part = switch (ui.now.chosen) {
+        .buttons => b.buttons,
+        .lights => b.leds,
+        .digits => b.digits,
+        else => return,
+    };
+    if (list.len == 0 and !(ui.now.chosen == .buttons and b.reset != null)) return;
+    look.line(@src(), 9998);
+    look.text(@src(), "Is something the wrong way round?", .{ .color = look.c.dim, .pad = .{ .y = 10, .h = 6 } });
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
+    defer row.deinit();
+    if (ui.now.chosen == .digits) {
+        if (list.len < 2) return;
+        if (look.button(@src(), "Turn the order around", .{ .small = true, .tag = "turn digits" }))
+            ui.host.later(.{ .do = "correct_board", .first_digit = "other" });
+        return;
+    }
+    if (list.len != 0) {
+        const low = list[0].active == .low;
+        const names = a.alloc([]const u8, list.len) catch return;
+        for (names, list) |*n, *x| n.* = x.name;
+        const all = std.mem.join(a, ",", names) catch return;
+        const text = if (ui.now.chosen == .lights) (if (low) "Light them at 1" else "Light them at 0") else if (low) "Make buttons give 1" else "Make buttons give 0";
+        if (look.button(@src(), text, .{ .small = true, .tag = "turn level" })) turn(ui, low, all);
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+    }
+    if (ui.now.chosen == .buttons) if (b.reset) |r| {
+        const low = r.active == .low;
+        const text = std.fmt.allocPrint(a, "Make {s} give {d}", .{ r.name, @intFromBool(low) }) catch return;
+        if (look.button(@src(), text, .{ .small = true, .tag = "turn reset" })) turn(ui, low, r.name);
+    };
+}
+
+fn turn(ui: *Ui, now_low: bool, names: []const u8) void {
+    if (now_low) ui.host.later(.{ .do = "correct_board", .high = names }) else ui.host.later(.{ .do = "correct_board", .low = names });
 }
 
 fn isPort(ui: *Ui, name: []const u8) bool {

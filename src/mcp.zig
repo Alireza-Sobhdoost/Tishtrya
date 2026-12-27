@@ -12,6 +12,7 @@
 //!
 //! Threads: one reads, one does the work, and one watches that no run takes too long.
 const std = @import("std");
+const system = @import("system.zig");
 const Allocator = std.mem.Allocator;
 const Json = std.json.Stringify;
 const Value = std.json.Value;
@@ -603,7 +604,7 @@ const Server = struct {
         const own: ?[]const u8 = if (picture and typed.len == 1) own: {
             const folder = try host.Host.directory(arena, s.environ);
             std.Io.Dir.cwd().createDirPath(s.io, folder) catch {};
-            break :own try std.fmt.allocPrint(arena, "{s}/agent-{d}.png", .{ folder, std.c.getpid() });
+            break :own try std.fmt.allocPrint(arena, "{s}/agent-{d}.png", .{ folder, system.processId() });
         } else null;
         if (own) |path| given = try arena.dupe([]const u8, &.{ typed[0], path });
         defer if (own) |path| std.Io.Dir.cwd().deleteFile(s.io, path) catch {};
@@ -611,7 +612,7 @@ const Server = struct {
         // The next command of the agent must not depend on how long it thought about it.
         const begins = typed.len != 0 and for ([_][]const u8{ "open", "new", "build" }) |x| {
             if (std.mem.eql(u8, typed[0], x)) break true;
-        } else typed.len > 1 and std.mem.eql(u8, typed[0], "board") and std.mem.eql(u8, typed[1], "use");
+        } else typed.len > 1 and std.mem.eql(u8, typed[0], "board") and (std.mem.eql(u8, typed[1], "use") or std.mem.eql(u8, typed[1], "fix"));
         if (begins) given = try std.mem.concat(arena, []const u8, &.{ typed, &.{"--paused"} });
 
         const steps = try words.translate(s.io, arena, given, problem);

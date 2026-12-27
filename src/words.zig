@@ -28,6 +28,8 @@ pub const usage =
     \\  board new NAME                 a board without a pin file: --mhz --buttons --switches
     \\                                 --leds --digits N, --no-screen, --low btn
     \\  board use NAME | board remove NAME
+    \\  board fix                      if parts of the open board are the wrong way round:
+    \\                                 --low A,B (on at 0)  --high A,B  --first-digit left|right|other
     \\
     \\  state                          what the board shows, has and does
     \\  go | pause | next | reset      run at real speed, stop, one picture, reset button
@@ -50,13 +52,16 @@ pub const usage =
     \\  recording FILE.jsonl | advice | log
     \\  show board|waves|advice|terminal [screen|buttons|switches|lights|digits|clock|design]
     \\  theme light|dark | settings [--agent look|press] [--editor E] [--mode M] [--gpu G]
+    \\  settings --ghdl FOLDER         where GHDL is, if not on PATH; also --yosys, --zig.
+    \\                                 With auto it is the one on PATH again
+    \\  tools                          which GHDL, Yosys and Zig are used
     \\  do JSON | quit
     \\
     \\Add --json for the answer as it is.  Times are 20ms, 2s or 5000 (clocks).
     \\
 ;
 
-pub const Verb = enum { open, entities, new, build, close, projects, forget, boards, board, state, go, pause, next, reset, press, release, set, run, until, play, back, remember, @"go-back", look, signals, read, waves, watch, picture, window, recording, advice, log, show, theme, settings, do, quit };
+pub const Verb = enum { open, entities, new, build, close, projects, forget, boards, board, state, go, pause, next, reset, press, release, set, run, until, play, back, remember, @"go-back", look, signals, read, waves, watch, picture, window, recording, advice, log, show, theme, settings, tools, do, quit };
 
 pub const Step = struct { verb: Verb, text: []const u8, json: []const u8 };
 
@@ -96,6 +101,11 @@ const Words = struct {
     /// The program that does it may stand in another folder.
     fn path(w: *Words, text: []const u8) ![]const u8 {
         return project.absolute(w.io, w.arena, text);
+    }
+    /// A program or its folder.
+    fn tool(w: *Words, name: []const u8) !?[]const u8 {
+        const t = w.option(name) orelse return null;
+        return if (std.mem.eql(u8, t, "auto")) t else try w.path(t);
     }
     /// The name of a board, or a file.
     fn board(w: *Words, text: ?[]const u8) !?[]const u8 {
@@ -237,12 +247,12 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
             .paused = if (w.flag("paused")) true else null,
         }),
         .build => try w.json(.{ .do = "build", .paused = if (w.flag("paused")) true else null }),
-        .close, .projects, .boards, .state, .go, .pause, .next, .reset, .look, .advice, .log, .quit => try w.json(.{ .do = @tagName(verb) }),
+        .close, .projects, .boards, .state, .go, .pause, .next, .reset, .look, .advice, .log, .tools, .quit => try w.json(.{ .do = @tagName(verb) }),
         .forget => try w.json(.{ .do = "forget", .name = try w.path(if (w.free.len > 1) try std.mem.join(arena, " ", w.free) else try w.word(0, "the project or its folder")) }),
         .board => board: {
-            const What = enum { add, new, use, remove };
-            const what = std.meta.stringToEnum(What, try w.word(0, "add, new, use or remove")) orelse return w.fail("board add, new, use or remove?", .{});
-            const name = try w.word(1, if (what == .add) "the pin file" else "the name of the board");
+            const What = enum { add, new, use, remove, fix };
+            const what = std.meta.stringToEnum(What, try w.word(0, "add, new, use, remove or fix")) orelse return w.fail("board add, new, use, remove or fix?", .{});
+            const name = if (what == .fix) "" else try w.word(1, if (what == .add) "the pin file" else "the name of the board");
             break :board switch (what) {
                 .add => try w.json(.{
                     .do = "import_board",
@@ -269,6 +279,13 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                     .replace = w.flag("replace"),
                 }),
                 .use => try w.json(.{ .do = "use_board", .name = (try w.board(name)).?, .mhz = try w.number(f64, "mhz"), .paused = if (w.flag("paused")) true else null }),
+                .fix => try w.json(.{
+                    .do = "correct_board",
+                    .low = w.option("low"),
+                    .high = w.option("high"),
+                    .first_digit = w.option("first-digit"),
+                    .paused = if (w.flag("paused")) true else null,
+                }),
                 .remove => try w.json(.{ .do = "remove_board", .name = name }),
             };
         },
@@ -354,6 +371,9 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                 .agent_may_press = if (agent) |a| std.mem.eql(u8, a, "press") else null,
                 .editor = w.option("editor"),
                 .gpu = w.option("gpu"),
+                .ghdl = try w.tool("ghdl"),
+                .yosys = try w.tool("yosys"),
+                .zig = try w.tool("zig"),
                 .mode = if (automatic) null else mode,
                 .automatic = automatic,
             });
@@ -501,6 +521,11 @@ pub fn show(arena: Allocator, w: *std.Io.Writer, verb: Verb, answer: []const u8)
         .run, .until => {
             const why = textOf(o.get("stopped"));
             try w.print("{s}, now at clock {f}\n", .{ if (verb == .until and std.mem.eql(u8, why, "clocks")) "It did not happen in that time" else if (std.mem.eql(u8, why, "asked")) "Stopped early" else "Done", Value{ .v = o.get("clock").? } });
+        },
+        .tools => for (o.get("tools").?.array.items) |x| {
+            const path = textOf(x.object.get("path"));
+            try w.print("{s:<8}{s}\n", .{ textOf(x.object.get("name")), if (path.len == 0) "is not on PATH" else path });
+            if (path.len != 0) try w.print("        {s}\n", .{textOf(x.object.get("version"))});
         },
         .do => try w.print("{s}\n", .{std.mem.trimEnd(u8, answer, "\n")}),
         .settings, .theme, .show, .close, .forget, .quit => try w.writeAll("Done\n"),

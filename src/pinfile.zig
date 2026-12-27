@@ -8,15 +8,23 @@ pub const Format = enum { qsf, xdc, ucf, lpf, pcf };
 
 pub const Location = struct { port: []const u8, at: []const u8 };
 pub const Speed = struct { port: []const u8, hz: u64 };
+/// What people write behind the pin of a port: "active-low", "24MHz on-board clock".
+pub const Remark = struct { port: []const u8, low: ?bool, hz: ?u64 };
 
 pub const PinFile = struct {
     /// Only .qsf files name it.
     chip: ?[]const u8 = null,
     locations: []const Location = &.{},
     speeds: []const Speed = &.{},
+    remarks: []const Remark = &.{},
 
     pub fn speedOf(p: *const PinFile, port: []const u8) ?u64 {
         for (p.speeds) |s| if (std.ascii.eqlIgnoreCase(s.port, port)) return s.hz;
+        return null;
+    }
+
+    pub fn remarkOn(p: *const PinFile, port: []const u8) ?Remark {
+        for (p.remarks) |r| if (std.ascii.eqlIgnoreCase(r.port, port)) return r;
         return null;
     }
 };
@@ -36,8 +44,10 @@ pub fn parse(arena: Allocator, format: Format, text: []const u8) !PinFile {
     var speeds: std.ArrayList(Speed) = .empty;
     // Only .ucf: names for groups of nets, which can have a speed.
     var groups: std.ArrayList(struct { name: []const u8, port: []const u8 }) = .empty;
+    var remarks: std.ArrayList(Remark) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |whole| {
+        const before = locations.items.len;
         const line = if (format == .ucf) try plain(arena, whole) else whole;
         const words = try split(arena, line);
         for (words, 0..) |word, i| {
@@ -90,10 +100,37 @@ pub fn parse(arena: Allocator, format: Format, text: []const u8) !PinFile {
                 },
             }
         }
+        const comment = commentOf(whole);
+        const low = isLow(comment);
+        const hz = speedIn(comment);
+        if (low != null or hz != null) for (locations.items[before..]) |l| try remarks.append(arena, .{ .port = l.port, .low = low, .hz = hz });
     }
+    file.remarks = remarks.items;
     file.locations = locations.items;
     file.speeds = speeds.items;
     return file;
+}
+
+/// The comment at the end of a line.
+fn commentOf(line: []const u8) []const u8 {
+    const at = @min(std.mem.indexOfScalar(u8, line, '#') orelse line.len, std.mem.indexOf(u8, line, "//") orelse line.len);
+    return line[at..];
+}
+
+fn isLow(comment: []const u8) ?bool {
+    const at = std.ascii.indexOfIgnoreCase(comment, "active") orelse return null;
+    const rest = std.mem.trimStart(u8, comment[at + 6 ..], " -_");
+    if (std.ascii.startsWithIgnoreCase(rest, "low")) return true;
+    if (std.ascii.startsWithIgnoreCase(rest, "high")) return false;
+    return null;
+}
+
+fn speedIn(comment: []const u8) ?u64 {
+    const unit = std.ascii.indexOfIgnoreCase(comment, "mhz") orelse return null;
+    const text = std.mem.trimEnd(u8, comment[0..unit], " -_");
+    var start = text.len;
+    while (start > 0 and (std.ascii.isDigit(text[start - 1]) or text[start - 1] == '.')) start -= 1;
+    return hertz(std.fmt.parseFloat(f64, text[start..]) catch return null);
 }
 
 fn is(a: []const u8, b: []const u8) bool {
@@ -222,4 +259,20 @@ test "reads every format" {
         try std.testing.expectEqual(25_000_000, (try parse(arena.allocator(), .ucf, line)).speedOf("clk").?);
     try std.testing.expectEqual(Format.lpf, formatOf("a/b.LPF").?);
     try std.testing.expectEqual(null, formatOf("pins.zon"));
+}
+
+test "remarks behind a pin" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try parse(arena.allocator(), .ucf,
+        \\# active-low everything, 99 MHz
+        \\NET "clk"   LOC = P50;   # 24MHz on-board clock
+        \\NET "reset" LOC = p133;  # active-low USER_PB button
+        \\NET "btn"   LOC = P78;   # Active High
+        \\NET "led"   LOC = P79;   # active most of the time
+    );
+    try std.testing.expectEqual(3, f.remarks.len);
+    try std.testing.expectEqual(24_000_000, f.remarkOn("clk").?.hz.?);
+    try std.testing.expectEqual(true, f.remarkOn("reset").?.low.?);
+    try std.testing.expectEqual(false, f.remarkOn("btn").?.low.?);
 }

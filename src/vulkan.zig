@@ -11,6 +11,7 @@
 //!                 pieces run.  Not needed where the computer can reach the memory of the
 //!                 GPU itself.
 const std = @import("std");
+const system = @import("system.zig");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const compile = @import("compile.zig");
@@ -183,9 +184,9 @@ const Instance = struct {
             .macos => "libvulkan.1.dylib",
             else => "libvulkan.so.1",
         };
-        var library = std.DynLib.open(name) catch return error.NoVulkan;
+        var library = system.Library.open(name) catch return error.NoVulkan;
         const lookup = library.lookup(*const fn (Handle, [*:0]const u8) callconv(.c) ?*const anyopaque, "vkGetInstanceProcAddr") orelse return error.NoVulkan;
-        const create: @FieldType(Loader, "vkCreateInstance") = @ptrCast(lookup(null, "vkCreateInstance") orelse return error.NoVulkan);
+        const create: @FieldType(Loader, "vkCreateInstance") = @ptrCast(@alignCast(lookup(null, "vkCreateInstance") orelse return error.NoVulkan));
         var x: Instance = undefined;
         if (create(&.{ .application = &.{} }, null, &x.handle) != 0) return error.NoVulkan;
         inline for (@typeInfo(Functions).@"struct".fields) |field|

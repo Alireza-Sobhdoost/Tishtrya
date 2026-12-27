@@ -18,6 +18,7 @@
 //!   recent.zon       the last projects
 //!   settings.zon     settings of the window
 const std = @import("std");
+const system = @import("system.zig");
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const nl = @import("netlist.zig");
@@ -29,6 +30,7 @@ const pinfile = @import("pinfile.zig");
 const template = @import("template.zig");
 const unread = @import("unread.zig");
 const vhdl = @import("vhdl.zig");
+const tools = @import("tools.zig");
 const Mode = @import("engine.zig").Mode;
 
 const script = @embedFile("scripts/netlist.sh");
@@ -54,6 +56,10 @@ pub const File = struct {
     mode: ?Mode = null,
     /// Shown as waves.
     signals: []const []const u8 = &.{},
+    /// What the person corrected about a board from a pin file, see import.zig.
+    low: []const u8 = "",
+    high: []const u8 = "",
+    first_digit: ?import.Side = null,
 };
 
 /// What a person asks for, in the window or on the command line.
@@ -106,7 +112,7 @@ const Seen = struct {
     const One = struct { file: []const u8, hash: u64, design: bool };
 };
 
-pub const Settings = struct { light: bool = false, agent_may_press: bool = true, editor: []const u8 = "", mode: ?Mode = null, gpu: []const u8 = "", sizes: f32 = 1 };
+pub const Settings = struct { light: bool = false, agent_may_press: bool = true, editor: []const u8 = "", mode: ?Mode = null, gpu: []const u8 = "", sizes: f32 = 1, tools: tools.Chosen = .{} };
 
 pub const BoardInfo = struct {
     id: []const u8,
@@ -126,6 +132,7 @@ pub const Place = struct {
     environ: *const std.process.Environ.Map,
     /// Tishtrya's own folder.
     home: []const u8,
+    tools: tools.Chosen = .{},
 
     pub fn init(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map) !Place {
         const home = if (environ.get("TISHTRYA_HOME")) |d|
@@ -133,7 +140,7 @@ pub const Place = struct {
         else if (environ.get("XDG_DATA_HOME")) |d|
             try std.fs.path.join(arena, &.{ d, "tishtrya" })
         else
-            try std.fs.path.join(arena, &.{ environ.get("HOME") orelse ".", ".local/share/tishtrya" });
+            try std.fs.path.join(arena, &.{ system.home(environ), ".local/share/tishtrya" });
         return .{ .io = io, .environ = environ, .home = home };
     }
 
@@ -371,7 +378,7 @@ pub const Place = struct {
 
     /// The home folder itself, or one that contains it.
     fn isAboveHome(p: *const Place, dir: []const u8) bool {
-        const home = p.environ.get("HOME") orelse return dir.len <= 1;
+        const home = system.home(p.environ);
         return dir.len <= 1 or std.mem.startsWith(u8, home, dir) and (home.len == dir.len or home[dir.len] == '/');
     }
 
@@ -517,7 +524,7 @@ pub const Place = struct {
     /// Where new projects go if nobody says where.
     pub fn projects(p: *const Place, arena: Allocator) ![]const u8 {
         if (p.environ.get("TISHTRYA_PROJECTS")) |d| return absolute(p.io, arena, d);
-        return std.fs.path.join(arena, &.{ p.environ.get("HOME") orelse ".", "Tishtrya" });
+        return std.fs.path.join(arena, &.{ system.home(p.environ), "Tishtrya" });
     }
 
     /// `name`, with a number if there is already a project like that.
@@ -672,13 +679,76 @@ pub const Project = struct {
         }
         const zon = if (pinfile.formatOf(name) != null) pins: {
             const full = try absolute(p.place.io, arena, name);
-            const made = try import.makeFromFile(p.place.io, arena, full, &.{ .name = std.fs.path.stem(full), .mhz = mhz, .otherwise_mhz = 50 }, problem);
-            p.note = made.note;
+            // Corrections are for this board only.
+            const old = if (p.file.board) |b| Place.describe(arena, "", Dir.cwd().readFileAlloc(p.place.io, try p.path(arena, b), arena, .limited(1 << 24)) catch "", false) else null;
+            if (old == null or !std.mem.eql(u8, old.?.name, std.fs.path.stem(full))) p.forgetCorrections();
             p.pin_file = full;
             p.mhz = mhz;
+            const made = try import.makeFromFile(p.place.io, arena, full, &try p.importOptions(arena), problem);
+            p.note = made.note;
             break :pins made.zon;
-        } else try p.place.boardText(arena, name, problem);
+        } else other: {
+            p.forgetCorrections();
+            break :other try p.place.boardText(arena, name, problem);
+        };
         try p.setBoardText(arena, zon);
+    }
+
+    fn forgetCorrections(p: *Project) void {
+        p.file.low = "";
+        p.file.high = "";
+        p.file.first_digit = null;
+    }
+
+    /// For the board that comes from `pin_file`.
+    fn importOptions(p: *const Project, arena: Allocator) !import.Options {
+        var texts: std.ArrayList([]const u8) = .empty;
+        for (p.file.files) |f| try texts.append(arena, Dir.cwd().readFileAlloc(p.place.io, try p.path(arena, f), arena, .limited(1 << 26)) catch continue);
+        return .{
+            .name = std.fs.path.stem(p.pin_file.?),
+            .mhz = p.mhz,
+            .otherwise_mhz = 50,
+            .low = p.file.low,
+            .high = p.file.high,
+            .first_digit = p.file.first_digit,
+            .remembered = true,
+            .tested = try vhdl.tested(arena, texts.items),
+        };
+    }
+
+    /// The person sees that a part is the wrong way round.  This stays, also if the pin
+    /// file is read again.
+    pub fn correct(p: *Project, arena: Allocator, low: []const u8, high: []const u8, first_digit: ?import.Side, problem: *nl.Problem) !void {
+        const name = p.file.board orelse return fail(arena, problem, "the project has no board", .{});
+        if (p.dir.len == 0) return fail(arena, problem, "a netlist without a project uses the board file as it is; change that file", .{});
+        const old = try p.place.boardText(arena, try p.path(arena, name), problem);
+        const digits = (try board.parseFile(arena, old, problem)).digits;
+        const side: ?import.Side = if (first_digit != .other) first_digit else if (digits.len != 0 and import.sideOf(digits) == .left) .right else .left;
+        const zon = try import.correct(arena, old, low, high, side, problem);
+        const pins = p.file.pins;
+        try p.setBoardText(arena, zon);
+        p.file.pins = pins;
+        const both = [_]*[]const u8{ &p.file.low, &p.file.high };
+        for (both, [_][]const u8{ low, high }, 0..) |to, more, i| {
+            var names = std.mem.tokenizeScalar(u8, more, ',');
+            while (names.next()) |x| {
+                to.* = try with(arena, try without(arena, to.*, x), x);
+                both[1 - i].* = try without(arena, both[1 - i].*, x);
+            }
+        }
+        if (side) |x| p.file.first_digit = x;
+    }
+
+    fn with(arena: Allocator, list: []const u8, name: []const u8) ![]const u8 {
+        return if (list.len == 0) arena.dupe(u8, name) else std.fmt.allocPrint(arena, "{s},{s}", .{ list, name });
+    }
+    fn without(arena: Allocator, list: []const u8, name: []const u8) ![]const u8 {
+        var left: []const u8 = "";
+        var names = std.mem.tokenizeScalar(u8, list, ',');
+        while (names.next()) |x| if (!std.ascii.eqlIgnoreCase(x, name)) {
+            left = try with(arena, left, x);
+        };
+        return left;
     }
 
     pub fn setBoardText(p: *Project, arena: Allocator, zon: []const u8) !void {
@@ -706,6 +776,8 @@ pub const Project = struct {
             h.update("\x00");
             h.update(f);
         }
+        // Another GHDL may do something else.
+        for ([_][]const u8{ p.place.tools.ghdl, p.place.tools.yosys }) |x| h.update(x);
         return std.fmt.allocPrint(arena, "{x}", .{h.final()});
     }
 
@@ -731,6 +803,7 @@ pub const Project = struct {
             var environ = try p.place.environ.clone(gpa);
             defer environ.deinit();
             try environ.put("TISHTRYA", "none");
+            for ([_]tools.Tool{ .ghdl, .yosys }) |t| try environ.put(t.variable(), p.place.tools.program(p.place.environ, t));
             var argv: std.ArrayList([]const u8) = .empty;
             const new = try std.fmt.allocPrint(arena, "{s}.new", .{out});
             try argv.appendSlice(arena, &.{ "bash", "-c", script, "tishtrya", p.file.top, new });
@@ -741,8 +814,8 @@ pub const Project = struct {
             defer gpa.free(result.stderr);
             const said = std.mem.trim(u8, result.stderr, " \n\r");
             if (result.term != .exited or result.term.exited != 0) {
-                for ([_][]const u8{ "ghdl", "yosys" }) |tool| if (!onPath(io, arena, p.place.environ, tool))
-                    return fail(arena, problem, "{s} is not on PATH. Tishtrya needs GHDL and Yosys to read VHDL", .{tool});
+                for ([_]tools.Tool{ .ghdl, .yosys }) |tool| if (p.place.tools.where(io, arena, p.place.environ, tool) == null)
+                    return fail(arena, problem, "{s} is not on PATH. Tishtrya needs GHDL and Yosys to read VHDL. If you have it, choose its folder in the settings, or with tishtrya settings --{s} FOLDER", .{ p.place.tools.program(p.place.environ, tool), @tagName(tool) });
                 return fail(arena, problem, "{s}", .{if (said.len == 0) "the netlist could not be made" else try p.shorten(arena, said)});
             }
             var text: std.Io.Writer.Allocating = .init(arena);
@@ -756,7 +829,7 @@ pub const Project = struct {
                     try text.writer.print("  {s}:{d}: \"{s}\"\n", .{ std.fs.path.basename(f), n.line, n.shown });
                 }
             }
-            try fleeting.run(io, arena, new, problem);
+            try fleeting.run(io, arena, new, p.place.tools.program(p.place.environ, .yosys), problem);
             try cwd.writeFile(io, .{ .sub_path = log_path, .data = text.written() });
             try cwd.rename(new, cwd, out, io);
             try cwd.writeFile(io, .{ .sub_path = key_path, .data = key_now });
@@ -765,7 +838,9 @@ pub const Project = struct {
         // Now the ports are known, so none is left out because of its name.
         if (p.pin_file) |from| {
             const n = try nl.load(arena, try cwd.readFileAlloc(io, out, arena, .limited(1 << 32)), problem);
-            const made = try import.makeFromFile(io, arena, from, &.{ .name = std.fs.path.stem(from), .mhz = p.mhz, .otherwise_mhz = 50, .ports = n.ports }, problem);
+            var o = try p.importOptions(arena);
+            o.ports = n.ports;
+            const made = try import.makeFromFile(io, arena, from, &o, problem);
             try p.setBoardText(arena, made.zon);
         }
     }
@@ -835,10 +910,7 @@ pub fn absolute(io: std.Io, arena: Allocator, path: []const u8) ![]const u8 {
 }
 
 pub fn onPath(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, name: []const u8) bool {
-    if (std.mem.indexOfScalar(u8, name, '/') != null) return exists(io, name);
-    var dirs = std.mem.tokenizeScalar(u8, environ.get("PATH") orelse "", ':');
-    while (dirs.next()) |d| if (exists(io, std.fs.path.join(arena, &.{ d, name }) catch return false)) return true;
-    return false;
+    return tools.find(io, arena, environ, name) != null;
 }
 
 /// "Ball game!" becomes "ball-game".
