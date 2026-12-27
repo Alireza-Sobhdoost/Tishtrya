@@ -39,6 +39,7 @@ const own_boards = [_]struct { id: []const u8, text: []const u8 }{
     .{ .id = "de0-cv", .text = @embedFile("boards/de0-cv.zon") },
 };
 pub const file_name = "tishtrya.zon";
+const made_board = "Made for this design";
 
 /// What is in tishtrya.zon.  Paths are seen from its folder.
 pub const File = struct {
@@ -74,6 +75,35 @@ pub const Request = struct {
     clock: ?[]const u8 = null,
     mhz: ?u64 = null,
     mode: ?Mode = null,
+    /// Corrections of the board, see import.zig.
+    low: []const u8 = "",
+    high: []const u8 = "",
+    first_digit: ?import.Side = null,
+};
+
+/// The board that a design would get, as a table: for a person who wants to correct it
+/// before the design runs.
+pub const Setup = struct {
+    board: []const u8 = "",
+    rows: []const Row = &.{},
+    /// Names of the digits from left to right.
+    digits: []const []const u8 = &.{},
+    first_digit: import.Side = .right,
+    /// Where the order of the digits comes from.
+    digits_why: Why = .guess,
+
+    pub const Why = enum { you, file, name, code, guess, known, last, board };
+    pub const Part = enum { clock, reset, button, @"switch", light, digit, turn, screen, nothing };
+    pub const Row = struct {
+        port: []const u8,
+        part: Part,
+        /// Of the chip, bit by bit
+        pins: []const u8 = "",
+        /// On while it is 0.  Null for what has no level.
+        low: ?bool = null,
+        hz: ?u64 = null,
+        why: Why = .guess,
+    };
 };
 
 pub const Recent = struct { dir: []const u8, name: []const u8, board: []const u8 = "", hz: u64 = 0, speed: f64 = 0, folder: []const u8 = "" };
@@ -193,6 +223,157 @@ pub const Place = struct {
         try p.writeZon(arena, "recent.zon", list.items);
     }
 
+    /// The sides of digits that the person corrected, on any board.
+    fn knownDigits(p: *const Place, arena: Allocator) []const import.KnownDigits {
+        return p.readZon([]const import.KnownDigits, arena, "digits.zon", &.{});
+    }
+
+    /// The next design on the same board has its digits the right way round at once.
+    fn learnDigits(p: *const Place, arena: Allocator, zon: []const u8, first: import.Side) !void {
+        var problem: nl.Problem = .{};
+        const pins = try import.digitPins(arena, &(board.parseFile(arena, zon, &problem) catch return));
+        if (pins.len == 0) return;
+        var list: std.ArrayList(import.KnownDigits) = .empty;
+        try list.append(arena, .{ .pins = pins, .first = first });
+        for (p.knownDigits(arena)) |x| if (!std.ascii.eqlIgnoreCase(x.pins, pins)) try list.append(arena, x);
+        try p.writeZon(arena, "digits.zon", list.items);
+    }
+
+    /// What open() would do with the same request, without doing it.
+    pub fn setup(p: *const Place, arena: Allocator, q: *const Request, problem: *nl.Problem) !Setup {
+        const paths = try arena.alloc([]const u8, q.paths.len);
+        for (paths, q.paths) |*to, from| {
+            to.* = try absolute(p.io, arena, from);
+            if (!exists(p.io, to.*)) return fail(arena, problem, "there is no {s}", .{from});
+        }
+        if (paths.len == 0) return fail(arena, problem, "which folder?", .{});
+        const c = try p.collect(arena, paths, q.top, problem);
+        const top = q.top orelse try p.likelyTop(arena, &c, try vhdl.tops(arena, c.files, c.chosen)) orelse
+            return fail(arena, problem, "none of these files has an entity with ports that is not part of another one", .{});
+        const needed = try vhdl.needed(arena, c.files, top, c.chosen);
+        const home_of = homeOf(c.files, needed, top);
+        var texts: std.ArrayList([]const u8) = .empty;
+        for (needed) |f| try texts.append(arena, Dir.cwd().readFileAlloc(p.io, f, arena, .limited(1 << 26)) catch continue);
+        const ports = try vhdl.ports(arena, texts.items, top);
+        const own_dir = try std.fs.path.join(arena, &.{ paths[0], file_name });
+        const last: ?Project = if (exists(p.io, own_dir)) try p.load(arena, own_dir, problem) else p.load(arena, try p.dirOf(arena, top, home_of), problem) catch |e| if (e == error.OutOfMemory) return e else null;
+
+        // Which board, in the order of find()
+        var pin_file: ?[]const u8 = null;
+        var name = q.board;
+        if (name == null and c.given_pins) name = c.pins[0];
+        if (name == null) if (last) |l| if (l.file.board) |b| {
+            var project = l;
+            try project.knownOrder(arena);
+            const text = Dir.cwd().readFileAlloc(p.io, try l.path(arena, b), arena, .limited(1 << 24)) catch "";
+            if (text.len != 0) return table(arena, text, &.{}, .last, ports, problem);
+        };
+        if (name == null and c.pins.len != 0) name = pick(try p.usablePins(arena, c.pins), &.{ std.fs.path.stem(home_of), top });
+        if (name) |n| if (n.len != 0) {
+            if (pinfile.formatOf(n) == null) return table(arena, try p.boardText(arena, n, problem), &.{}, .board, ports, problem);
+            pin_file = try absolute(p.io, arena, n);
+        };
+
+        const all = try arena.alloc(nl.Port, ports.len);
+        for (all, ports) |*to, x| {
+            const bits = try arena.alloc(nl.Bit, x.width);
+            @memset(bits, @enumFromInt(0));
+            to.* = .{ .name = x.name, .input = x.input, .bits = bits };
+        }
+        const o: import.Options = .{
+            .name = if (pin_file) |f| std.fs.path.stem(f) else made_board,
+            .otherwise_mhz = 50,
+            .mhz = q.mhz,
+            .ports = all,
+            .tested = try vhdl.tested(arena, texts.items),
+            .known = p.knownDigits(arena),
+        };
+        const made = if (pin_file) |f| try import.makeFromFile(p.io, arena, f, &o, problem) else made: {
+            var clocks: std.ArrayList([]const u8) = .empty;
+            for (ports) |x| if (x.clock) try clocks.append(arena, x.name);
+            const n: nl.Netlist = .{ .top = top, .ports = all, .cells = &.{}, .names = &.{}, .signals = &.{}, .initial = &.{} };
+            break :made try import.makeFromDesign(arena, &n, clocks.items, &o, problem);
+        };
+        return table(arena, made.zon, made.reasons, .guess, ports, problem);
+    }
+
+    /// A board file as a table.  `reasons` are for its parts, `otherwise` for the rest.
+    fn table(arena: Allocator, zon: []const u8, reasons: []const import.Reason, otherwise: Setup.Why, ports: []const vhdl.Port, problem: *nl.Problem) !Setup {
+        const f = try board.parseFile(arena, zon, problem);
+        const Table = struct {
+            arena: Allocator,
+            f: *const board.File,
+            reasons: []const import.Reason,
+            otherwise: Setup.Why,
+            rows: std.ArrayList(Setup.Row) = .empty,
+
+            fn why(t: *@This(), port: []const u8) Setup.Why {
+                for (t.reasons) |r| if (std.ascii.eqlIgnoreCase(r.port, port)) switch (r.why) {
+                    inline else => |x| return @field(Setup.Why, @tagName(x)),
+                };
+                return t.otherwise;
+            }
+
+            fn add(t: *@This(), part: Setup.Part, pin: []const u8, low: ?bool, hz: ?u64) !void {
+                const port = pin[0 .. std.mem.indexOfScalar(u8, pin, '[') orelse pin.len];
+                for (t.rows.items) |x| if (std.ascii.eqlIgnoreCase(x.port, port)) return;
+                var places: []const u8 = "";
+                var names = std.mem.tokenizeScalar(u8, port, ',');
+                while (names.next()) |one| for (t.f.locations) |l| {
+                    const base = l.pin[0 .. std.mem.indexOfScalar(u8, l.pin, '[') orelse l.pin.len];
+                    if (std.ascii.eqlIgnoreCase(base, one)) places = try std.fmt.allocPrint(t.arena, "{s}{s}{s}", .{ places, if (places.len == 0) "" else " ", l.at });
+                };
+                try t.rows.append(t.arena, .{ .port = port, .part = part, .pins = places, .low = low, .hz = hz, .why = t.why(port) });
+            }
+        };
+        var t: Table = .{ .arena = arena, .f = &f, .reasons = reasons, .otherwise = otherwise };
+        for (f.clocks) |x| try t.add(.clock, x.pin, null, x.hz);
+        if (f.reset) |x| try t.add(.reset, x.pin, x.active == .low, null);
+        for (f.buttons) |x| try t.add(.button, x.pin, x.active == .low, null);
+        for (f.switches) |x| try t.add(.@"switch", x.pin, x.active == .low, null);
+        for (f.leds) |x| try t.add(.light, x.pin, x.active == .low, null);
+        for (f.digits) |x| {
+            try t.add(.digit, x.pin, x.active == .low, null);
+            if (x.select) |s| try t.add(.turn, s, x.select_active == .low, null);
+        }
+        if (f.screen) |s| for ([_][]const u8{ s.hsync, s.vsync, s.red, s.green, s.blue }) |x| try t.add(.screen, x, null, null);
+
+        // Of a pin file with every pin of a board, only what this design has.  With other
+        // names than the design, all of it.
+        const used = struct {
+            fn used(names: []const u8, list: []const vhdl.Port) bool {
+                var all = std.mem.tokenizeScalar(u8, names, ',');
+                while (all.next()) |n| for (list) |x| if (std.ascii.eqlIgnoreCase(x.name, n)) return true;
+                return false;
+            }
+        }.used;
+        var rows: std.ArrayList(Setup.Row) = .empty;
+        for (t.rows.items) |r| if (used(r.port, ports)) try rows.append(arena, r);
+        const same = rows.items.len != 0;
+        if (same) {
+            next: for (ports) |x| {
+                for (rows.items) |r| if (used(r.port, &.{x})) continue :next;
+                try rows.append(arena, .{ .port = x.name, .part = .nothing });
+            }
+        } else rows = t.rows;
+
+        var names: std.ArrayList([]const u8) = .empty;
+        var i = f.digits.len;
+        while (i > 0) {
+            i -= 1;
+            const d = &f.digits[i];
+            const name = d.select orelse d.pin[0 .. std.mem.indexOfScalar(u8, d.pin, ',') orelse d.pin.len];
+            if (!same or used(name[0 .. std.mem.indexOfScalar(u8, name, '[') orelse name.len], ports)) try names.append(arena, name);
+        }
+        return .{
+            .board = f.name,
+            .rows = rows.items,
+            .digits = names.items,
+            .first_digit = if (f.digits.len == 0) .right else import.sideOf(f.digits),
+            .digits_why = if (f.digits.len != 0 and f.digits[0].select == null and reasons.len != 0) .name else t.why(import.first_digit_name),
+        };
+    }
+
     // Boards
 
     pub fn boards(p: *const Place, arena: Allocator) ![]const BoardInfo {
@@ -307,6 +488,7 @@ pub const Place = struct {
         else
             try p.find(arena, paths, q, problem);
 
+        try project.knownOrder(arena);
         if (q.name) |x| project.file.name = x;
         if (q.top) |x| project.file.top = x;
         if (q.mode) |x| project.file.mode = x;
@@ -314,7 +496,18 @@ pub const Place = struct {
         if (q.board) |x| if (x.len != 0) try project.setBoard(arena, x, q.mhz, problem) else {
             project.file.board = null;
             project.file.pins = null;
+            project.forgetCorrections();
         };
+        // The board of a pin file is made again after the build, so then they only wait.
+        const waits = project.pin_file != null or project.file.board == null;
+        if (q.low.len != 0 or q.high.len != 0 or q.first_digit != null or (q.mhz != null and !waits and project.dir.len != 0)) {
+            if (!waits) try project.correct(arena, q.low, q.high, q.first_digit, q.mhz, problem) else {
+                try project.addCorrections(arena, q.low, q.high, q.first_digit);
+                project.mhz = q.mhz;
+                if (q.first_digit) |side| if (project.pin_file != null) try p.learnDigits(arena, try p.boardText(arena, try project.path(arena, project.file.board.?), problem), side);
+            }
+        }
+        if (waits) project.mhz = q.mhz;
         if (q.pins) |x| project.file.pins = try absolute(p.io, arena, x);
         try project.save(arena);
         return project;
@@ -384,7 +577,11 @@ pub const Place = struct {
 
     /// Quartus writes the name of the design into its pin file.
     fn likelyTop(p: *const Place, arena: Allocator, c: *const Collection, tops: []const []const u8) !?[]const u8 {
-        for (c.pins) |path| if (try p.topIn(arena, path)) |t| for (tops) |x| if (std.ascii.eqlIgnoreCase(x, t)) return x;
+        for (c.pins) |path| if (try p.topIn(arena, path)) |t| for (tops) |x| {
+            if (!std.ascii.eqlIgnoreCase(x, t)) continue;
+            // Somebody who opens one file does not mean what a pin file beside it is for.
+            if (c.chosen.len == 0 or has(c.chosen, homeOf(c.files, try vhdl.needed(arena, c.files, x, c.chosen), x))) return x;
+        };
         return if (tops.len != 0) tops[0] else null;
     }
 
@@ -705,7 +902,7 @@ pub const Project = struct {
         var texts: std.ArrayList([]const u8) = .empty;
         for (p.file.files) |f| try texts.append(arena, Dir.cwd().readFileAlloc(p.place.io, try p.path(arena, f), arena, .limited(1 << 26)) catch continue);
         return .{
-            .name = std.fs.path.stem(p.pin_file.?),
+            .name = if (p.pin_file) |x| std.fs.path.stem(x) else made_board,
             .mhz = p.mhz,
             .otherwise_mhz = 50,
             .low = p.file.low,
@@ -713,21 +910,42 @@ pub const Project = struct {
             .first_digit = p.file.first_digit,
             .remembered = true,
             .tested = try vhdl.tested(arena, texts.items),
+            .known = p.place.knownDigits(arena),
         };
     }
 
     /// The person sees that a part is the wrong way round.  This stays, also if the pin
     /// file is read again.
-    pub fn correct(p: *Project, arena: Allocator, low: []const u8, high: []const u8, first_digit: ?import.Side, problem: *nl.Problem) !void {
+    pub fn correct(p: *Project, arena: Allocator, low: []const u8, high: []const u8, first_digit: ?import.Side, mhz: ?u64, problem: *nl.Problem) !void {
         const name = p.file.board orelse return fail(arena, problem, "the project has no board", .{});
         if (p.dir.len == 0) return fail(arena, problem, "a netlist without a project uses the board file as it is; change that file", .{});
         const old = try p.place.boardText(arena, try p.path(arena, name), problem);
         const digits = (try board.parseFile(arena, old, problem)).digits;
         const side: ?import.Side = if (first_digit != .other) first_digit else if (digits.len != 0 and import.sideOf(digits) == .left) .right else .left;
-        const zon = try import.correct(arena, old, low, high, side, problem);
+        const zon = try import.correct(arena, old, low, high, side, mhz, problem);
         const pins = p.file.pins;
         try p.setBoardText(arena, zon);
         p.file.pins = pins;
+        try p.addCorrections(arena, low, high, side);
+        if (side) |x| try p.place.learnDigits(arena, zon, x);
+    }
+
+    /// A board that was made before anybody knew the side of its first digit.  Only for our
+    /// own copies, and only while the person has not said it.
+    fn knownOrder(p: *Project, arena: Allocator) !void {
+        const name = p.file.board orelse return;
+        if (p.file.first_digit != null or p.dir.len == 0 or !std.mem.startsWith(u8, p.dir, p.place.home)) return;
+        const path_of_board = try p.path(arena, name);
+        const zon = Dir.cwd().readFileAlloc(p.place.io, path_of_board, arena, .limited(1 << 24)) catch return;
+        var problem: nl.Problem = .{};
+        const f = board.parseFile(arena, zon, &problem) catch return;
+        const pins = try import.digitPins(arena, &f);
+        const side = import.knownSide(p.place.knownDigits(arena), pins) orelse return;
+        if (pins.len == 0 or side == import.sideOf(f.digits)) return;
+        try p.setBoardText(arena, import.correct(arena, zon, "", "", side, null, &problem) catch return);
+    }
+
+    fn addCorrections(p: *Project, arena: Allocator, low: []const u8, high: []const u8, first_digit: ?import.Side) !void {
         const both = [_]*[]const u8{ &p.file.low, &p.file.high };
         for (both, [_][]const u8{ low, high }, 0..) |to, more, i| {
             var names = std.mem.tokenizeScalar(u8, more, ',');
@@ -736,7 +954,7 @@ pub const Project = struct {
                 both[1 - i].* = try without(arena, both[1 - i].*, x);
             }
         }
-        if (side) |x| p.file.first_digit = x;
+        if (first_digit) |x| p.file.first_digit = x;
     }
 
     fn with(arena: Allocator, list: []const u8, name: []const u8) ![]const u8 {
@@ -863,7 +1081,7 @@ pub const Project = struct {
         for (a.clocks) |c| if (c.from_input) try clocks.append(arena, c.name);
         if (clocks.items.len == 0) return;
         // Without a board it still runs.
-        const made = import.makeFromDesign(arena, &n, clocks.items, "Made for this design", null, problem) catch |e| {
+        const made = import.makeFromDesign(arena, &n, clocks.items, &try p.importOptions(arena), problem) catch |e| {
             if (e == error.BadNetlist) return;
             return e;
         };
@@ -873,7 +1091,22 @@ pub const Project = struct {
 
     pub fn log(p: *const Project, arena: Allocator) []const u8 {
         if (p.ready != null) return "";
-        return Dir.cwd().readFileAlloc(p.place.io, p.path(arena, ".tishtrya/build.log") catch return "", arena, .limited(1 << 24)) catch "";
+        const said = Dir.cwd().readFileAlloc(p.place.io, p.path(arena, ".tishtrya/build.log") catch return "", arena, .limited(1 << 24)) catch "";
+        return p.withNever(arena, said) catch said;
+    }
+
+    /// Not a part of the build, so designs that were built before have it as well.
+    fn withNever(p: *const Project, arena: Allocator, said: []const u8) ![]const u8 {
+        var text: std.Io.Writer.Allocating = .init(arena);
+        for (p.file.files) |f| {
+            const source = Dir.cwd().readFileAlloc(p.place.io, try p.path(arena, f), arena, .limited(1 << 26)) catch continue;
+            for (try vhdl.never(arena, source)) |n| {
+                if (text.written().len == 0) try text.writer.writeAll("Warning: an edge inside the edge of another signal never happens:\n");
+                try text.writer.print("  {s}:{d}: \"{s}\"\n", .{ std.fs.path.basename(f), n.line, n.signal });
+            }
+        }
+        try text.writer.writeAll(said);
+        return text.written();
     }
 };
 

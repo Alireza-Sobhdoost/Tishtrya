@@ -181,8 +181,8 @@ Tishtrya/
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
 | `src/digits.zig` | Zig | What a person reads on the digits. If they share their wires, a copy of the design runs ahead until every digit had its turn. Used by `serve.zig` and `player.zig` |
-| `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, ISE, Lattice and iCE40 tools, and what a comment behind it says |
-| `src/import.zig` | Zig | `tishtrya import`: makes a board file, by recognising parts from their names. Also corrects a board that has something the wrong way round |
+| `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, ISE, Lattice and iCE40 tools, what a comment behind it says, and pull-up resistors |
+| `src/import.zig` | Zig | `tishtrya import`: makes a board file, by recognising parts from their names. Says where each guess comes from, and corrects a board that has something the wrong way round |
 | `src/screen.zig` | Zig | Virtual VGA monitor: finds the syncs, reads every pixel in its middle, adjusts the position |
 | `src/png.zig` | Zig | Writes a picture as PNG |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
@@ -196,7 +196,7 @@ Tishtrya/
 | `src/mcp.zig` | Zig | `tishtrya mcp`: tools for AI agents. Each one becomes commands of the command line. See [below](#how-mcpzig-serves-agents) |
 | `src/skills.zig` | Zig | `tishtrya skills`: carries the files of `skills/` inside the program and copies them to `~/.claude/skills` and `~/.agents/skills` |
 | `src/project.zig` | Zig | Projects, what a folder contains, which files changed since the last build, boards that the user added, settings, and the list of the last projects |
-| `src/vhdl.zig` | Zig | Reads the names in VHDL files: which entity is the whole design, which files it needs, and whether it asks for 0 or 1 at a port |
+| `src/vhdl.zig` | Zig | Reads the names in VHDL files: which entity is the whole design, which files it needs, whether it asks for 0 or 1 at a port, the ports of an entity, and edges that never happen |
 | `src/tools.zig` | Zig | Finds GHDL, Yosys and Zig: on `PATH`, or where the person chose them in the settings |
 | `src/system.zig` | Zig | Loading a library, the number of the process and the person's folder, on Linux, macOS and Windows |
 | `src/template.zig` | Zig | Writes the first VHDL of a new project, for any board, and a board without a pin file |
@@ -449,7 +449,7 @@ the design never waits for the drawing.
 | `src/start.zig` | Zig | Without an open project: three doors, of which the one under the mouse or the keyboard grows, and the last projects |
 | `src/parts.zig` | Zig | The page of the board: screen, digits, lights, switches, buttons, and what the chosen one is connected to |
 | `src/dock.zig` | Zig | Below the board: waves, advice, terminal |
-| `src/dialogs.zig` | Zig | New project, which entity of a folder is the design, list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
+| `src/dialogs.zig` | Zig | New project, the page before a design opens (its top entity, and its board as a table), list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
 | `src/look.zig` | Zig | Colours of both themes, fonts, line drawings. Gold is what is chosen, turquoise is a live signal |
 | `src/files.zig` | Zig | File window, dropped files, clipboard, the editor of the user, pictures of the window, the entry with the icon on Linux |
 | `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it. Can also run the command line beside it, and check the longest gap between two pictures and how constant the speed is |

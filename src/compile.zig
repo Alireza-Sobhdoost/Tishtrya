@@ -693,7 +693,7 @@ pub const Compiler = struct {
         for (resets, 0..) |*r, i| if (r.loads) try w.print("    if (reset{d}) read_reset{d}(v, pending);\n", .{ i, i });
         try w.print("    var changed = false;\n{s}", .{commits.written()});
         for (0..resets.len) |i| try w.print("    if (reset{d}) changed = write_reset{d}(v, pending, active) or changed;\n", .{ i, i });
-        try w.writeAll("    _ = .{ &changed, pending, active };\n    return changed;\n}\n");
+        try w.writeAll("    _ = .{ &changed, v, pending, active };\n    return changed;\n}\n");
     }
 
     fn writeBanks(c: *Compiler, name: []const u8, clock: usize, rising: bool) !void {

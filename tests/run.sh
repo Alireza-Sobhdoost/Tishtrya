@@ -297,6 +297,16 @@ check_cli() {
     says 'done' run 100ms
     shown | rev | cmp - right.txt
     [ "$(tr -d ' ' < right.txt | wc -c)" -gt 3 ]
+    # What a board would be, before the design is open, and corrections on the way
+    says 'digits from left to right' setup "$root"/tests/digits.{vhd,ucf}
+    says 'is open' open "$root"/tests/digits.vhd --board "$root/tests/digits.ucf" --first-digit left --paused
+    says 'known board' setup "$root"/tests/digits.{vhd,ucf}
+    says 'is open' open "$root"/tests/digits.vhd --board "$root/tests/digits.ucf" --first-digit right --paused
+    # An edge inside the edge of another signal
+    says 'is open' open "$root/tests/stands.vhd" --paused
+    says 'stands' state
+    says 'done' run 500
+    says 'never happens' advice
     # The programs of others
     says 'yosys' tools
     refuses 'there is no ghdl in' settings --ghdl /nowhere

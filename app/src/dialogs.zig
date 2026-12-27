@@ -39,6 +39,10 @@ pub const State = struct {
     entity: usize = 0,
     /// Of the list of boards: 0 is what was found.
     pins: usize = 0,
+    /// What was dropped or chosen, for "open".
+    paths: []const []const u8 = &.{},
+    /// The board of the chosen entity as a table, and what the person changed in it.
+    sheet: Sheet = .{},
     rect: dvui.Rect = .{},
     id: dvui.Id = .zero,
 
@@ -60,16 +64,19 @@ pub const State = struct {
         ui.gpa.free(s.problem);
         if (s.made) |m| ui.gpa.free(m);
         if (s.survey) |x| x.deinit();
+        freeAll(ui.gpa, s.paths);
+        s.sheet.deinit(ui);
         if (s.tools) |x| x.deinit();
         // An answer that still comes frees itself, see poll().
         if (s.job) |j| if (j.done.load(.acquire)) ui.host.finish(j);
         s.* = .{};
     }
 
-    pub fn openSurvey(s: *State, ui: *Ui, folder: []const u8, answer_text: []const u8) void {
+    pub fn openSurvey(s: *State, ui: *Ui, paths: []const []const u8, answer_text: []const u8) void {
         s.open(ui, .entity);
         s.survey = std.json.parseFromSlice(Survey, ui.gpa, answer_text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return s.close(ui);
-        put(&s.folder, folder);
+        s.paths = dupeAll(ui.gpa, paths);
+        const folder = s.survey.?.value.folder;
         // The one that is open now
         for (s.survey.?.value.entities, 0..) |e, i| if (ui.working() and std.mem.eql(u8, folder, ui.now.folder) and std.ascii.eqlIgnoreCase(e.name, ui.now.top)) {
             s.entity = i;
@@ -123,6 +130,253 @@ pub const State = struct {
     }
 };
 
+pub fn dupeAll(gpa: std.mem.Allocator, list: []const []const u8) []const []const u8 {
+    const to = gpa.alloc([]const u8, list.len) catch return &.{};
+    for (to, list) |*x, from| x.* = gpa.dupe(u8, from) catch "";
+    return to;
+}
+
+pub fn freeAll(gpa: std.mem.Allocator, list: []const []const u8) void {
+    for (list) |x| gpa.free(x);
+    gpa.free(list);
+}
+
+const Setup = tishtrya.project.Setup;
+
+/// A design's board like a spreadsheet: a row for every port.
+const Sheet = struct {
+    const Found = struct { ok: bool = false, @"error": []const u8 = "", setup: Setup = .{} };
+
+    job: ?*tishtrya.host.Job = null,
+    found: ?std.json.Parsed(Found) = null,
+    /// The entity and the board that it is about.
+    of: ?[2]usize = null,
+    /// For every row: null as it was found, or on at 0.
+    low: []?bool = &.{},
+    turned: bool = false,
+    mhz: [20]u8 = @splat(0),
+    was: [20]u8 = @splat(0),
+
+    fn deinit(t: *Sheet, ui: *Ui) void {
+        if (t.job) |j| if (j.done.load(.acquire)) ui.host.finish(j);
+        t.forget(ui);
+        t.* = .{};
+    }
+
+    fn forget(t: *Sheet, ui: *Ui) void {
+        if (t.found) |x| x.deinit();
+        ui.gpa.free(t.low);
+        t.found = null;
+        t.low = &.{};
+    }
+
+    /// Asks again after another choice.
+    fn follow(t: *Sheet, ui: *Ui, now: [2]usize, paths: []const []const u8, top: []const u8, board: ?[]const u8) void {
+        if (t.job) |j| {
+            if (!j.done.load(.acquire)) return;
+            t.job = null;
+            defer ui.host.finish(j);
+            t.forget(ui);
+            t.found = std.json.parseFromSlice(Found, ui.gpa, j.answer, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch null;
+            const x = if (t.found) |*f| &f.value.setup else return;
+            t.low = ui.gpa.alloc(?bool, x.rows.len) catch &.{};
+            @memset(t.low, null);
+            t.turned = false;
+            put(&t.mhz, "");
+            for (x.rows) |r| if (r.hz) |hz| {
+                put(&t.mhz, std.fmt.allocPrint(ui.arena, "{d}", .{@as(f64, @floatFromInt(hz)) / 1e6}) catch "");
+                break;
+            };
+            t.was = t.mhz;
+        }
+        if (t.of) |of| if (of[0] == now[0] and of[1] == now[1]) return;
+        t.of = now;
+        t.job = ui.host.begun(.{ .do = "setup", .paths = paths, .top = top, .board = board });
+    }
+
+    fn newSpeed(t: *const Sheet) ?f64 {
+        if (std.mem.eql(u8, get(&t.mhz), get(&t.was))) return null;
+        return std.fmt.parseFloat(f64, get(&t.mhz)) catch null;
+    }
+
+    /// The ports that the person set to this level.
+    fn changed(t: *const Sheet, a: std.mem.Allocator, low: bool) []const u8 {
+        const f = if (t.found) |*x| &x.value.setup else return "";
+        var text: []const u8 = "";
+        for (f.rows, 0..) |r, i| if (i < t.low.len and t.low[i] != null and t.low[i].? == low and r.low != low) {
+            text = std.fmt.allocPrint(a, "{s}{s}{s}", .{ text, if (text.len == 0) "" else ",", r.port }) catch return text;
+        };
+        return text;
+    }
+
+    fn firstDigit(t: *const Sheet) ?[]const u8 {
+        const f = if (t.found) |*x| &x.value.setup else return null;
+        if (!t.turned) return null;
+        return if (f.first_digit == .left) "right" else "left";
+    }
+
+    const titles = [_][]const u8{ "Port", "Part", "Pins", "On at", "Where from" };
+    const widths = [_]f32{ 0.25, 0.17, 0.24, 0.17, 0.17 };
+
+    fn show(t: *Sheet, ui: *Ui, w: f32, h: f32) void {
+        const c = look.c;
+        const a = ui.arena;
+        const found = if (t.found) |*x| &x.value else return look.text(@src(), "Reading the ports", .{ .color = c.dim });
+        if (!found.ok) return look.paragraph(@src(), found.@"error", .{ .color = c.dim, .tag = "sheet problem" });
+        const x = &found.setup;
+        if (x.rows.len == 0) return look.paragraph(@src(), "This entity has no ports that a board could use.", .{ .color = c.dim });
+        const bar = 12;
+        {
+            var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .border = .{ .x = 1, .y = 1 }, .color_border = look.plain(c.line) });
+            defer head.deinit();
+            for (titles, widths, 0..) |name, part, k| {
+                var place = cell(k, (w - bar) * part, c.button);
+                defer place.deinit();
+                look.text(@src(), name, .{ .font = look.smallStrong(), .pad = pad });
+            }
+        }
+        {
+            var scroll = dvui.scrollArea(@src(), .{}, .{ .background = false, .padding = .{}, .min_size_content = .{ .w = w, .h = 0 }, .max_size_content = .{ .w = w, .h = h }, .tag = "sheet" });
+            defer scroll.deinit();
+            var clock = false;
+            for (x.rows, 0..) |*r, i| {
+                var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .border = .{ .x = 1 }, .color_border = look.plain(c.line) });
+                defer row.deinit();
+                const mine = t.low.len > i and t.low[i] != null and t.low[i] != r.low or r.hz != null and t.newSpeed() != null;
+                const has_value = r.low != null or r.hz != null;
+                const quiet = r.part == .nothing;
+                {
+                    var place = cell(0, (w - bar) * widths[0], c.input);
+                    defer place.deinit();
+                    look.text(@src(), ends(a, r.port, ','), .{ .font = look.mono(), .color = if (quiet) c.dim else c.ink, .pad = pad });
+                }
+                {
+                    var place = cell(1, (w - bar) * widths[1], c.input);
+                    defer place.deinit();
+                    look.text(@src(), switch (r.part) {
+                        .clock => "Clock",
+                        .reset => "Reset",
+                        .button => "Button",
+                        .@"switch" => "Switch",
+                        .light => "Light",
+                        .digit => "Digit",
+                        .turn => "Digit select",
+                        .screen => "Screen",
+                        .nothing => "Not connected",
+                    }, .{ .font = look.small(), .color = if (quiet) c.dim else c.ink, .pad = pad });
+                }
+                {
+                    var place = cell(2, (w - bar) * widths[2], c.input);
+                    defer place.deinit();
+                    look.text(@src(), ends(a, r.pins, ' '), .{ .font = look.smallMono(), .color = c.dim, .pad = pad });
+                }
+                {
+                    var place = cell(3, (w - bar) * widths[3], c.input);
+                    defer place.deinit();
+                    if (r.hz) |hz| {
+                        if (!clock) {
+                            clock = true;
+                            var both = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+                            defer both.deinit();
+                            var e = dvui.textEntry(@src(), .{ .text = .{ .buffer = &t.mhz } }, .{ .tag = "sheet mhz", .background = false, .border = .{}, .margin = .{}, .padding = pad, .min_size_content = .{ .w = look.em(34), .h = look.mono().lineHeight() }, .max_size_content = .{ .w = look.em(34), .h = look.mono().lineHeight() }, .gravity_y = 0.5, .font = look.mono() });
+                            if (dvui.focusedWidgetId() == e.data().id) ui.typing = true;
+                            e.deinit();
+                            look.text(@src(), "MHz", .{ .font = look.small(), .color = c.dim });
+                        } else look.text(@src(), std.fmt.allocPrint(a, "{d} MHz", .{t.newSpeed() orelse @as(f64, @floatFromInt(hz)) / 1e6}) catch "", .{ .font = look.mono(), .pad = pad });
+                    } else if (r.low) |was| if (i < t.low.len) {
+                        const low = t.low[i] orelse was;
+                        var both = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .both });
+                        defer both.deinit();
+                        for ([_]bool{ true, false }, 0..) |side, k| if (level(r.port, k, side == low)) {
+                            t.low[i] = side;
+                        };
+                    };
+                }
+                {
+                    var place = cell(4, (w - bar) * widths[4], c.input);
+                    defer place.deinit();
+                    if (has_value) source(if (mine) .you else r.why);
+                }
+            }
+        }
+        if (x.digits.len > 1) {
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .y = 14 } });
+            defer row.deinit();
+            {
+                var panel = dvui.box(@src(), .{ .dir = .horizontal }, .{ .background = true, .color_fill = look.plain(look.glass), .corners = .all(5), .padding = .{ .x = 10, .y = 8, .w = 4, .h = 8 }, .tag = "digit order" });
+                defer panel.deinit();
+                const n = @min(x.digits.len, 8);
+                for (0..n) |i| {
+                    const left = (x.first_digit == .left) != t.turned;
+                    var one = dvui.box(@src(), .{}, .{ .id_extra = i, .min_size_content = .{ .w = 24, .h = 32 } });
+                    defer one.deinit();
+                    var rs = one.data().contentRectScale();
+                    rs.s *= 0.72;
+                    look.digit(rs, shapes[(if (left) i else n - 1 - i) % 10]);
+                }
+            }
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(12) });
+            var words = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_y = 0.5 });
+            {
+                const first = x.digits[if (t.turned) x.digits.len - 1 else 0];
+                look.text(@src(), std.fmt.allocPrint(a, "{s} is on the left", .{first}) catch "", .{ .pad = .{ .h = 2 } });
+                source(if (t.turned) .you else x.digits_why);
+            }
+            words.deinit();
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(16) });
+            if (look.button(@src(), "Turn around", .{ .small = true, .tag = "turn order" })) t.turned = !t.turned;
+        }
+        look.paragraph(@src(), "On at 0: the pin is 0 while the button is pressed or the light is lit. Check the guesses, your files do not say it.", .{ .font = look.small(), .color = c.dim, .pad = .{ .y = 12 } });
+    }
+
+    const pad: dvui.Rect = .{ .x = 8, .y = 5, .w = 6, .h = 5 };
+    const shapes = [10]u8{ 0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f };
+
+    fn cell(id: usize, w: f32, fill: dvui.Color) *dvui.BoxWidget {
+        return dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .background = true, .color_fill = look.plain(fill), .border = .{ .w = 1, .h = 1 }, .color_border = look.plain(look.c.line), .corners = .all(0), .expand = .vertical, .min_size_content = .{ .w = w - 1, .h = look.em(27) }, .max_size_content = .width(w - 1) });
+    }
+
+    /// 0 or 1 in a cell.
+    fn level(port: []const u8, k: usize, now: bool) bool {
+        const c = look.c;
+        const a = dvui.currentWindow().arena();
+        var b: dvui.ButtonWidget = undefined;
+        b.init(@src(), .{}, .{ .id_extra = k, .tag = std.fmt.allocPrint(a, "level {s} {d}", .{ port, k }) catch "", .expand = .both, .margin = .{}, .padding = .{}, .border = .{}, .corners = .all(0), .color_fill = look.plain(if (now) c.edge.lerp(c.button, 0.55) else c.input), .color_fill_hover = look.plain(c.button) });
+        defer b.deinit();
+        b.processEvents();
+        b.drawBackground();
+        dvui.labelNoFmt(@src(), if (k == 0) "0" else "1", .{}, .{ .padding = .{}, .gravity_x = 0.5, .gravity_y = 0.5, .font = look.mono(), .color_text = look.plain(if (now) c.ink else c.dim) });
+        b.drawFocus();
+        return b.clicked();
+    }
+
+    fn source(from: Setup.Why) void {
+        look.text(@src(), switch (from) {
+            .you => "You",
+            .file => "Pin file",
+            .name => "Its name",
+            .code => "The VHDL",
+            .guess => "A guess",
+            .known => "Known board",
+            .last => "Last time",
+            .board => "The board",
+        }, .{ .font = if (from == .guess or from == .you) look.smallStrong() else look.small(), .color = switch (from) {
+            .guess => look.c.chosen,
+            .you => look.c.signal,
+            else => look.c.dim,
+        }, .pad = if (std.mem.eql(u8, dvui.parentGet().data().options.name orelse "", "Box") and dvui.parentGet().data().options.max_size_content != null) pad else .{} });
+    }
+
+    /// The first and the last of a long list.
+    fn ends(a: std.mem.Allocator, list: []const u8, by: u8) []const u8 {
+        const n = std.mem.count(u8, list, &.{by}) + 1;
+        if (n <= 3) return list;
+        const first = list[0..std.mem.indexOfScalar(u8, list, by).?];
+        const last = list[std.mem.lastIndexOfScalar(u8, list, by).? + 1 ..];
+        return std.fmt.allocPrint(a, "{s} … {s}", .{ first, last }) catch list;
+    }
+};
+
 const Survey = tishtrya.project.Survey;
 const ToolInfo = tishtrya.host.ToolInfo;
 
@@ -145,7 +399,7 @@ pub fn show(ui: *Ui) void {
     const heading = switch (s.kind) {
         .none => unreachable,
         .new => "New project",
-        .entity => "Which entity is the whole design?",
+        .entity => "Open a design",
         .boards => "Boards",
         .import => "A board from a pin file",
         .new_board => "A board without a pin file",
@@ -154,7 +408,11 @@ pub fn show(ui: *Ui) void {
         .about => "About Tishtrya",
     };
     const all = dvui.windowRect();
-    const w = @min(all.w - 40, look.em(if (s.kind == .keys) 860 else 600));
+    const w = @min(all.w - 40, look.em(switch (s.kind) {
+        .keys => 860,
+        .entity => 1060,
+        else => 600,
+    }));
     var open = true;
     // Always in the middle, also when it grows.
     if (s.fresh) s.rect = .{} else if (dvui.minSizeGet(s.id)) |m| {
@@ -189,7 +447,7 @@ pub fn show(ui: *Ui) void {
         switch (s.kind) {
             .none => {},
             .new => new(ui, s, &open),
-            .entity => entity(ui, s, &open),
+            .entity => entity(ui, s, &open, w, all.h),
             .boards => boards(ui, s, &open),
             .import => import(ui, s, &open),
             .new_board => newBoard(ui, s),
@@ -294,13 +552,18 @@ fn within(folder: []const u8, path: []const u8) []const u8 {
     return if (std.mem.startsWith(u8, path, folder)) std.mem.trimStart(u8, path[folder.len..], "/") else path;
 }
 
-fn entity(ui: *Ui, s: *State, open: *bool) void {
+fn entity(ui: *Ui, s: *State, open: *bool, w: f32, room: f32) void {
     const c = look.c;
     const found = (s.survey orelse return).value;
     const a = ui.arena;
     look.paragraph(@src(), found.folder, .{ .font = look.smallMono(), .color = c.dim, .pad = .{ .h = 10 }, .tag = "survey folder" });
+    var columns = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    const left = (w - 24) * 0.27;
     {
-        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .background = false, .max_size_content = .height(look.em(300)) });
+        var side = dvui.box(@src(), .{ .dir = .vertical }, .{ .min_size_content = .width(left), .max_size_content = .width(left) });
+        defer side.deinit();
+        look.text(@src(), "The whole design", .{ .font = look.strong(), .pad = .{ .h = 8 } });
+        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .background = false, .max_size_content = .height(@max(160, room - look.em(300))) });
         defer scroll.deinit();
         var parts = false;
         for (found.entities, 0..) |*e, i| {
@@ -321,7 +584,7 @@ fn entity(ui: *Ui, s: *State, open: *bool) void {
                 look.text(@src(), e.name, .{ .font = look.strong(), .color = if (now) c.on_chosen else c.ink });
                 look.text(@src(), within(found.folder, e.file), .{ .font = look.smallMono(), .color = if (now) c.on_chosen else c.dim, .pad = .{ .y = 2 } });
                 texts.deinit();
-                look.text(@src(), if (e.files == 1) "1 file" else std.fmt.allocPrint(a, "{d} files", .{e.files}) catch "", .{ .font = look.small(), .color = if (now) c.on_chosen else c.dim, .x = 1 });
+                if (left > look.em(240)) look.text(@src(), if (e.files == 1) "1 file" else std.fmt.allocPrint(a, "{d} files", .{e.files}) catch "", .{ .font = look.small(), .color = if (now) c.on_chosen else c.dim, .x = 1 });
             }
             b.drawFocus();
             if (b.clicked()) s.entity = i;
@@ -349,17 +612,26 @@ fn entity(ui: *Ui, s: *State, open: *bool) void {
     for (ui.lists.boards) |*b| Add.add(a, &names, &values, b.name, b.id);
     if (e.board != null or e.pins != null) Add.add(a, &names, &values, "None", "");
     s.pins = @min(s.pins, names.items.len - 1);
+    _ = dvui.spacer(@src(), .{ .min_size_content = .width(24) });
     {
-        const f = Field.init("Pins or board", 1);
-        defer f.deinit();
-        _ = dvui.dropdown(@src(), names.items, .{ .choice = &s.pins }, .{}, .{ .expand = .horizontal, .margin = .{}, .font = look.body(), .tag = "pins list" });
-        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
-        if (look.button(@src(), "Choose a pin file", .{ .small = true, .tag = "choose pins" })) files.choose(.pins, found.folder);
+        var side = dvui.box(@src(), .{ .dir = .vertical }, .{ .min_size_content = .width(w - left - 24), .max_size_content = .width(w - left - 24) });
+        defer side.deinit();
+        look.text(@src(), "The board", .{ .font = look.strong(), .pad = .{ .h = 8 } });
+        {
+            var f = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 10 } });
+            defer f.deinit();
+            _ = dvui.dropdown(@src(), names.items, .{ .choice = &s.pins }, .{}, .{ .expand = .horizontal, .margin = .{}, .font = look.body(), .tag = "pins list" });
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+            if (look.button(@src(), "Choose a pin file", .{ .small = true, .tag = "choose pins" })) files.choose(.pins, found.folder);
+        }
+        s.sheet.follow(ui, .{ s.entity, s.pins }, s.paths, e.name, values.items[s.pins]);
+        s.sheet.show(ui, w - left - 24, @max(150, room - look.em(430)));
     }
+    columns.deinit();
     var row = end();
     defer row.deinit();
     if (look.button(@src(), std.fmt.allocPrint(a, "Open {s}", .{e.name}) catch "Open", .{ .chosen = true, .tag = "open entity", .focus = s.fresh })) {
-        ui.host.later(.{ .do = "open", .paths = &[_][]const u8{found.folder}, .top = e.name, .board = values.items[s.pins] });
+        ui.host.later(.{ .do = "open", .paths = s.paths, .top = e.name, .board = values.items[s.pins], .low = s.sheet.changed(a, true), .high = s.sheet.changed(a, false), .first_digit = s.sheet.firstDigit(), .mhz = s.sheet.newSpeed() });
         open.* = false;
     }
 }

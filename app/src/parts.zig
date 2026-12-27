@@ -479,9 +479,12 @@ fn corrections(ui: *Ui, b: *const board.Board) void {
     look.text(@src(), "Is something the wrong way round?", .{ .color = look.c.dim, .pad = .{ .y = 10, .h = 6 } });
     var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
     defer row.deinit();
+    defer {
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+        if (look.button(@src(), "Show all pins", .{ .small = true, .tag = "all pins" })) ui.act(.top);
+    }
     if (ui.now.chosen == .digits) {
-        if (list.len < 2) return;
-        if (look.button(@src(), "Turn the order around", .{ .small = true, .tag = "turn digits" }))
+        if (list.len > 1 and look.button(@src(), "Turn the order around", .{ .small = true, .tag = "turn digits" }))
             ui.host.later(.{ .do = "correct_board", .first_digit = "other" });
         return;
     }

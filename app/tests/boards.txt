@@ -10,6 +10,8 @@ shot made.png
 click dialog close
 cli boards
 drop digits.vhd
+expect widget sheet
+click open entity
 expect project dut
 expect board digits
 wait 500
@@ -19,12 +21,25 @@ click btn
 wait 300
 # The same with a design whose pin file comes with it
 drop older.vhd older.ucf
+expect widget sheet
+click open entity
 expect project dut
 expect board older
 wait 500
 shot older.png
+# A table of all pins comes first, unless this design was open before
 cli open digits.vhd
 expect project dut
+click File
+click Top entity and board
+expect widget level btn 0
+click level btn 0
+click turn order
+wait 200
+shot sheet.png
+click open entity
+wait 1500
+expect open
 cli show board design
 # The first digit is on the other side of this board, and back
 cli show board digits

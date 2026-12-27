@@ -154,6 +154,172 @@ fn has(list: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+pub const Port = struct { name: []const u8, input: bool, width: u32, clock: bool = false };
+
+/// The ports of an entity, as far as the text alone says it: before GHDL has read it, a
+/// width that is calculated is taken as 1.  Empty if there is no such entity.
+pub fn ports(arena: Allocator, texts: []const []const u8, entity: []const u8) ![]const Port {
+    var list: std.ArrayList(Port) = .empty;
+    for (texts) |text| {
+        const tokens = try unread.split(arena, text);
+        var i = for (tokens, 0..) |t, k| {
+            if (k + 2 < tokens.len and is(t, "entity") and is(tokens[k + 1], entity) and is(tokens[k + 2], "is")) break k + 3;
+        } else continue;
+        while (i + 1 < tokens.len and !is(tokens[i], "port")) : (i += 1) if (is(tokens[i], "end")) break;
+        if (i + 1 >= tokens.len or !is(tokens[i], "port")) continue;
+        i += 2;
+        while (i < tokens.len and !is(tokens[i], ")")) {
+            const first = list.items.len;
+            while (i < tokens.len and !is(tokens[i], ":")) : (i += 1)
+                if (tokens[i].name and !is(tokens[i], "signal")) try list.append(arena, .{ .name = tokens[i].text, .input = true, .width = 1 });
+            i += 1;
+            if (i >= tokens.len) break;
+            const mode = tokens[i];
+            const start = i;
+            var depth: u32 = 0;
+            while (i < tokens.len) : (i += 1) {
+                if (is(tokens[i], "(")) depth += 1;
+                if (is(tokens[i], ")")) if (depth == 0) break else {
+                    depth -= 1;
+                };
+                if (depth == 0 and is(tokens[i], ";")) break;
+            }
+            const width = widthOf(tokens[start..i]);
+            if (is(mode, "inout")) list.shrinkRetainingCapacity(first);
+            for (list.items[first..]) |*p| {
+                p.input = !is(mode, "out") and !is(mode, "buffer");
+                p.width = width;
+            }
+            if (i < tokens.len and is(tokens[i], ";")) i += 1;
+        }
+        break;
+    }
+    // rising_edge(clk), clk'event
+    for (texts) |text| {
+        const tokens = try unread.split(arena, text);
+        for (tokens, 0..) |t, k| {
+            if (k + 2 >= tokens.len) break;
+            const name = if ((is(t, "rising_edge") or is(t, "falling_edge")) and is(tokens[k + 1], "(")) tokens[k + 2] else if (is(tokens[k + 1], "'") and is(tokens[k + 2], "event")) t else continue;
+            for (list.items) |*p| if (p.input and p.width == 1 and is(name, p.name)) {
+                p.clock = true;
+            };
+        }
+    }
+    return list.items;
+}
+
+pub const Never = struct { line: u32, signal: []const u8 };
+
+/// Edges of a signal that are tested while there is an edge of another one:
+///     if rising_edge(clk) then ... if rising_edge(tick) then ...
+/// Two signals never change in the same moment if one makes the other, so what is inside
+/// never happens.  GHDL makes a constant 0 of it without a word.
+pub fn never(arena: Allocator, text: []const u8) ![]const Never {
+    const tokens = try unread.split(arena, text);
+    var found: std.ArrayList(Never) = .empty;
+    // For every open if: the signal whose edge its branch waits for.
+    var open: std.ArrayList(?[]const u8) = .empty;
+    var i: usize = 0;
+    while (i < tokens.len) : (i += 1) {
+        const t = tokens[i];
+        if (is(t, "process")) open.clearRetainingCapacity();
+        if (is(t, "end")) {
+            if (i + 1 < tokens.len and is(tokens[i + 1], "if")) {
+                _ = open.pop();
+                i += 1;
+            }
+            continue;
+        }
+        if (is(t, "else") and open.items.len != 0) {
+            // Not of "a when b else c"
+            if (i > 0 and is(tokens[i - 1], ";")) open.items[open.items.len - 1] = null;
+            continue;
+        }
+        const other = is(t, "elsif");
+        if (!other and !is(t, "if")) continue;
+        var last = i + 1;
+        while (last < tokens.len and !is(tokens[last], "then") and !is(tokens[last], "generate") and !is(tokens[last], ";")) last += 1;
+        if (last == tokens.len or !is(tokens[last], "then")) continue;
+        if (other) _ = open.pop();
+        var edge: ?[]const u8 = null;
+        for (tokens[i + 1 .. last], i + 1..) |x, k| {
+            if (k + 2 >= last) break;
+            const signal = if ((is(x, "rising_edge") or is(x, "falling_edge")) and is(tokens[k + 1], "("))
+                tokens[k + 2]
+            else if (x.name and is(tokens[k + 1], "'") and is(tokens[k + 2], "event")) x else continue;
+            for (open.items) |outer| if (outer) |name| {
+                if (!is(signal, name)) try found.append(arena, .{ .line = signal.line, .signal = signal.text });
+                break;
+            };
+            edge = edge orelse signal.text;
+        }
+        try open.append(arena, edge);
+        i = last;
+    }
+    return found.items;
+}
+
+test "an edge inside the edge of another signal" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const list = try never(state.allocator(),
+        \\process (clk) begin
+        \\  if rising_edge(clk) then
+        \\    if reset = '0' then a <= 0;
+        \\    elsif rising_edge(tick) then a <= 1; end if;
+        \\    if clk'event then b <= 1; end if;
+        \\  end if;
+        \\  if falling_edge(other) then c <= 1; end if;
+        \\end process;
+        \\process (clk, reset) begin
+        \\  if reset = '1' then a <= 0;
+        \\  elsif clk'event and clk = '1' then
+        \\    if x then null; else if slow'event then a <= 2; end if; end if;
+        \\  end if;
+        \\end process;
+        \\g : if n = 1 generate process (z) begin if rising_edge(z) then a <= 1; end if; end process; end generate;
+    );
+    try std.testing.expectEqual(2, list.len);
+    try std.testing.expectEqualStrings("tick", list[0].signal);
+    try std.testing.expectEqual(4, list[0].line);
+    try std.testing.expectEqualStrings("slow", list[1].signal);
+}
+
+/// (7 downto 0) is 8.
+fn widthOf(tokens: []const Token) u32 {
+    for (tokens, 0..) |t, i| {
+        if (!is(t, "downto") and !is(t, "to") or i < 2 or i + 2 >= tokens.len) continue;
+        if (!is(tokens[i - 2], "(") or !is(tokens[i + 2], ")")) return 1;
+        const a = std.fmt.parseInt(u32, tokens[i - 1].text, 10) catch return 1;
+        const b = std.fmt.parseInt(u32, tokens[i + 1].text, 10) catch return 1;
+        return @min(@max(a, b) - @min(a, b) + 1, 1 << 16);
+    }
+    return 1;
+}
+
+test "ports from the text" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const list = try ports(state.allocator(), &.{
+        "entity other is port (x : in bit); end;",
+        \\entity Top is
+        \\  generic (n : integer := 3);
+        \\  port (clk, rst : in std_logic := '0'; -- comment
+        \\        sda : inout std_logic;
+        \\        HEX0, HEX1 : out std_logic_vector(6 downto 0);
+        \\        odd : out std_logic_vector(n - 1 downto 0);
+        \\        n2 : in integer range 0 to 7);
+        \\end Top;
+        \\architecture a of Top is begin process (clk) begin if rising_edge(clk) then end if; end process; end;
+    }, "top");
+    try std.testing.expectEqual(6, list.len);
+    try std.testing.expect(list[0].clock and list[0].input and !list[1].clock);
+    try std.testing.expectEqualStrings("HEX1", list[3].name);
+    try std.testing.expectEqual(7, list[3].width);
+    try std.testing.expect(!list[3].input);
+    try std.testing.expectEqual(1, list[4].width);
+}
+
 /// How often a design asks whether a signal is '0', and whether it is '1'.
 pub const Tested = struct { name: []const u8, zeros: u32 = 0, ones: u32 = 0 };
 

@@ -9,6 +9,8 @@ pub const Format = enum { qsf, xdc, ucf, lpf, pcf };
 pub const Location = struct { port: []const u8, at: []const u8 };
 pub const Speed = struct { port: []const u8, hz: u64 };
 /// What people write behind the pin of a port: "active-low", "24MHz on-board clock".
+/// A resistor that keeps a pin at 1 (up) or 0 while nobody presses the button.
+pub const Pull = struct { port: []const u8, up: bool };
 pub const Remark = struct { port: []const u8, low: ?bool, hz: ?u64 };
 
 pub const PinFile = struct {
@@ -17,9 +19,15 @@ pub const PinFile = struct {
     locations: []const Location = &.{},
     speeds: []const Speed = &.{},
     remarks: []const Remark = &.{},
+    pulls: []const Pull = &.{},
 
     pub fn speedOf(p: *const PinFile, port: []const u8) ?u64 {
         for (p.speeds) |s| if (std.ascii.eqlIgnoreCase(s.port, port)) return s.hz;
+        return null;
+    }
+
+    pub fn pulledUp(p: *const PinFile, port: []const u8) ?bool {
+        for (p.pulls) |x| if (std.ascii.eqlIgnoreCase(x.port, port)) return x.up;
         return null;
     }
 
@@ -45,6 +53,7 @@ pub fn parse(arena: Allocator, format: Format, text: []const u8) !PinFile {
     // Only .ucf: names for groups of nets, which can have a speed.
     var groups: std.ArrayList(struct { name: []const u8, port: []const u8 }) = .empty;
     var remarks: std.ArrayList(Remark) = .empty;
+    var pulls: std.ArrayList(Pull) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |whole| {
         const before = locations.items.len;
@@ -100,15 +109,34 @@ pub fn parse(arena: Allocator, format: Format, text: []const u8) !PinFile {
                 },
             }
         }
+        if (pullOf(words)) |up| if (switch (format) {
+            .qsf => after(words, "-to"),
+            .xdc => after(words, "get_ports"),
+            .ucf => after(words, "NET"),
+            .lpf => after(words, "PORT"),
+            .pcf => if (words.len > 2) words[words.len - 2] else null,
+        }) |port| try pulls.append(arena, .{ .port = port, .up = up });
         const comment = commentOf(whole);
         const low = isLow(comment);
         const hz = speedIn(comment);
         if (low != null or hz != null) for (locations.items[before..]) |l| try remarks.append(arena, .{ .port = l.port, .low = low, .hz = hz });
     }
     file.remarks = remarks.items;
+    file.pulls = pulls.items;
     file.locations = locations.items;
     file.speeds = speeds.items;
     return file;
+}
+
+/// PULLUP, PULLUP true, -pullup yes, PULLMODE=UP, WEAK_PULL_UP_RESISTOR ON
+fn pullOf(words: []const []const u8) ?bool {
+    for (words, 1..) |w, i| {
+        const up = is(w, "PULLUP") or is(w, "-pullup") or is(w, "PULLMODE=UP") or is(w, "WEAK_PULL_UP_RESISTOR");
+        if (!up and !is(w, "PULLDOWN") and !is(w, "PULLMODE=DOWN")) continue;
+        if (i < words.len) for ([_][]const u8{ "false", "no", "off", "none" }) |no| if (is(words[i], no)) return null;
+        return up;
+    }
+    return null;
 }
 
 /// The comment at the end of a line.
@@ -254,6 +282,8 @@ test "reads every format" {
         if (c[0] == .qsf) {
             try std.testing.expectEqualStrings("5CEBA4F23C7", p.chip.?);
         } else try std.testing.expectEqual(25_000_000, p.speedOf("CLK").?);
+        if (c[0] == .ucf or c[0] == .pcf) try std.testing.expectEqual(true, p.pulledUp("key[0]").?);
+        try std.testing.expectEqual(null, p.pulledUp("clk"));
     }
     for ([_][]const u8{ "NET clk PERIOD = 40ns;", "NET \"clk\" LOC = P50 | PERIOD = 25 MHz HIGH 50%;" }) |line|
         try std.testing.expectEqual(25_000_000, (try parse(arena.allocator(), .ucf, line)).speedOf("clk").?);
@@ -275,4 +305,19 @@ test "remarks behind a pin" {
     try std.testing.expectEqual(24_000_000, f.remarkOn("clk").?.hz.?);
     try std.testing.expectEqual(true, f.remarkOn("reset").?.low.?);
     try std.testing.expectEqual(false, f.remarkOn("btn").?.low.?);
+}
+
+test "resistors that keep a pin at one side" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_]struct { Format, []const u8, ?bool }{
+        .{ .ucf, "NET \"b\" IOSTANDARD = LVCMOS33 | PULLUP;", true },
+        .{ .ucf, "NET \"b\" PULLDOWN;", false },
+        .{ .xdc, "set_property PULLUP true [get_ports b]", true },
+        .{ .xdc, "set_property PULLUP false [get_ports b]", null },
+        .{ .qsf, "set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to b", true },
+        .{ .lpf, "IOBUF PORT \"b\" PULLMODE=DOWN IO_TYPE=LVCMOS33;", false },
+        .{ .pcf, "set_io -pullup no b 12", null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c[2], (try parse(arena.allocator(), c[0], c[1])).pulledUp("b"));
 }

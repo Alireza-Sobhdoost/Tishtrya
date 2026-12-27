@@ -43,10 +43,10 @@ pub const Who = enum { you, terminal, agent };
 pub const Entry = struct { who: Who, text: []const u8, answer: []const u8 };
 
 /// Commands of the Host itself.
-const Own = enum { hello, status, entities, open, new, build, close, projects, forget, boards, use_board, correct_board, import_board, new_board, remove_board, settings, tools, show, window, log, quit };
+const Own = enum { hello, status, entities, setup, open, new, build, close, projects, forget, boards, use_board, correct_board, import_board, new_board, remove_board, settings, tools, show, window, log, quit };
 
 /// What an agent may do as long as the person has not allowed more.
-const looking = [_][]const u8{ "hello", "status", "entities", "projects", "boards", "tools", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "advice" };
+const looking = [_][]const u8{ "hello", "status", "entities", "setup", "projects", "boards", "tools", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "advice" };
 
 const Fields = struct {
     do: []const u8 = "",
@@ -488,6 +488,7 @@ pub const Host = struct {
                 const found = try h.place.survey(arena, f.paths, problem);
                 inline for (@typeInfo(project.Survey).@"struct".fields) |x| try serve.field(&json, x.name, @field(found, x.name));
             },
+            .setup => try serve.field(&json, "setup", try h.place.setup(arena, &.{ .paths = f.paths, .top = f.top, .board = f.board, .mhz = if (f.mhz) |x| @intFromFloat(x) else null }, problem)),
             .boards => try serve.field(&json, "boards", try h.place.boards(arena)),
             .tools => {
                 h.lock.lockUncancelable(h.io);
@@ -682,6 +683,9 @@ pub const Host = struct {
             .clock = try dupe(keep, f.clock),
             .mhz = if (f.mhz) |m| @intFromFloat(m) else null,
             .mode = f.mode,
+            .low = try keep.dupe(u8, f.low),
+            .high = try keep.dupe(u8, f.high),
+            .first_digit = f.first_digit,
         }, problem);
         try h.launch(arena, x, p, false, problem);
     }
@@ -728,7 +732,7 @@ pub const Host = struct {
         defer h.work.unlock(h.io);
         h.paused = f.paused;
         const now = h.project orelse return project.fail(arena, problem, "no project is open", .{});
-        if (f.low.len == 0 and f.high.len == 0 and f.first_digit == null) return project.fail(arena, problem, "what is wrong? Say it with low, high or first_digit", .{});
+        if (f.low.len == 0 and f.high.len == 0 and f.first_digit == null and f.mhz == null) return project.fail(arena, problem, "what is wrong? Say it with low, high, first_digit or mhz", .{});
         try h.reopen(arena, now.dir, now.ready, null, null, f, problem);
     }
 
@@ -751,7 +755,7 @@ pub const Host = struct {
             const old = p.file;
             const old_text = if (p.dir.len == 0) null else std.Io.Dir.cwd().readFileAlloc(h.io, try p.path(arena, "board.zon"), arena, .limited(1 << 24)) catch null;
             if (new_board) |b| try p.setBoard(keep, try keep.dupe(u8, b), mhz, problem);
-            if (corrections) |c| try p.correct(keep, c.low, c.high, c.first_digit, problem);
+            if (corrections) |c| try p.correct(keep, try keep.dupe(u8, c.low), try keep.dupe(u8, c.high), c.first_digit, if (c.mhz) |f| @intFromFloat(f) else null, problem);
             try p.save(arena);
             // If the board does not fit, take the old one again.
             errdefer if (old_text) |t| {

@@ -33,11 +33,14 @@ pub const Advice = struct {
     file: []const u8 = "",
     line: u32 = 0,
     signals: []const []const u8 = &.{},
+    /// A part of the design can never run.
+    stuck: bool = false,
 };
 
-const Warning = struct { has: []const u8, kind: Kind, text: []const u8 };
+const Warning = struct { has: []const u8, kind: Kind, text: []const u8, stuck: bool = false };
 /// Which words of a warning in build.log mean what.
 const warnings = [_]Warning{
+    .{ .has = "never happens", .kind = .mistake, .stuck = true, .text = "This waits for the edge of a signal while it is already at the edge of another one. That never happens, so everything in this branch stands still, in a VHDL simulator as well. Instead, keep the old value in a register and compare: tick = '1' and tick_old = '0'." },
     .{ .has = "nothing reads them", .kind = .waste, .text = "Nobody reads these signals. They cost logic and do nothing." },
     .{ .has = "latches", .kind = .mistake, .text = "These keep their old value in some cases (a latch). Usually a branch of an if or a case is missing." },
     .{ .has = "feeds itself", .kind = .mistake, .text = "A register here feeds itself without waiting for a clock. On a real board it runs freely, like a random number." },
@@ -116,7 +119,7 @@ fn fromLog(arena: Allocator, log: []const u8, list: *std.ArrayList(Advice)) !voi
             if (name.len != 0) x.signals = try std.mem.concat(arena, []const u8, &.{ x.signals, &.{name} });
             continue;
         };
-        try list.append(arena, .{ .kind = w.kind, .text = w.text, .file = file, .line = number, .signals = if (name.len == 0) &.{} else try arena.dupe([]const u8, &.{name}) });
+        try list.append(arena, .{ .kind = w.kind, .text = w.text, .file = file, .line = number, .stuck = w.stuck, .signals = if (name.len == 0) &.{} else try arena.dupe([]const u8, &.{name}) });
     }
 }
 

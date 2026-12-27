@@ -15,7 +15,7 @@ expect board lamp
 expect gone dialog
 # Another entity of the same folder, without a board
 click File
-click Change the top entity
+click Top entity and board
 expect widget entity counter
 click entity counter
 wait 200

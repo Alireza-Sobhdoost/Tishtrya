@@ -344,7 +344,10 @@ fn advice(ui: *Ui) void {
     for (list) |*x| if (x.kind != .note) {
         better += 1;
     };
-    const verdict = switch (better) {
+    const stuck = for (list) |*x| {
+        if (x.stuck) break true;
+    } else false;
+    const verdict = if (stuck) "It runs, but a part of it stands still." else switch (better) {
         0 => "It works, and there is nothing to improve.",
         1 => "It works. One thing could be better.",
         else => std.fmt.allocPrint(ui.arena, "It works. {d} things could be better.", .{better}) catch "",

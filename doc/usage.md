@@ -58,13 +58,26 @@ tishtrya-window my-game/ board.qsf   # a folder, with a pin file
 | On the start page | What happens |
 | --- | --- |
 | New project | A folder in `~/Tishtrya` with a small design that already works on your board. Change it as you like |
-| Open a folder | Choose the folder of your project, or drop it on the window. Then say which entity is the whole design: the likely one is already chosen. Pin files in the folder are offered too |
+| Open a folder | Choose the folder of your project, or drop it on the window. Then a page asks which entity is the whole design (the likely one is already chosen) and shows its [board as a table](#the-table-of-the-board) |
 | Choose a pin file | Makes a board from the pin file of any project |
 | Your projects | Opens one again with its board and its settings, and tells which files changed since last time |
 
 The mouse, `Tab` or `←` and `→` choose a door, `Enter` opens it. Single VHDL files can be
 opened in the menu File: what they need is found in the folders around them. Every file
-window begins in the folder of your project. **File > Change the top entity** asks again.
+window begins in the folder of your project. **File > Top entity and board**
+shows the page again.
+
+### The table of the board
+
+Before a design runs for the first time, you see a row for every port: which part it is,
+its pins, whether it is on at 0 or at 1, the speed of the clock, and on which side the
+first digit is. Click a cell to change it.
+
+The last column says where a value comes from. **A guess** means that no file says it, so
+look at these: if buttons do nothing or lights are the wrong way round, it is one of them.
+Once you have turned the digits of a board around, every design with the same digit pins
+is right from the start. In a terminal, `tishtrya setup FOLDER` shows the same table, and
+`open` takes `--low`, `--high`, `--first-digit` and `--mhz`.
 
 Your VHDL stays where it is, and nothing is written next to it. The first time, Tishtrya
 builds machine code for your design, which takes about 5 seconds for a game.
@@ -90,6 +103,9 @@ builds machine code for your design, which takes about 5 seconds for a game.
 - **Waves** of any signal inside the design: type a part of its name in the field. Pause,
   then drag the line, or step with `←` and `→`.
 - **Advice** shows waste, slow logic and probable mistakes in your design.
+- **"A part of this design never runs"** stands above the board if the code waits for the
+  edge of one signal inside the edge of another, as `rising_edge(tick)` inside
+  `rising_edge(clk)`. What it controls stands still, in a VHDL simulator too.
 - At the bottom you see how the speed compares with the real board. It is never faster,
   and no clock is ever left out.
 - Every press shows 100 ms late, always the same. If your computer is too slow for the

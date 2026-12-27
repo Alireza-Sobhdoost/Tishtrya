@@ -145,7 +145,7 @@ pub const items = [_]Item{
     .{ .menu = .File, .name = "New project", .do = .new, .keys = "Ctrl+N", .key = .n, .ctrl = true, .open = false },
     .{ .menu = .File, .name = "Open a folder", .do = .open, .keys = "Ctrl+O", .key = .o, .ctrl = true, .open = false },
     .{ .menu = .File, .name = "Open VHDL files", .do = .open_files, .open = false },
-    .{ .menu = .File, .name = "Change the top entity", .do = .top },
+    .{ .menu = .File, .name = "Top entity and board", .do = .top },
     .{ .menu = .File, .name = "Choose a pin file", .do = .pins, .keys = "Ctrl+Shift+O", .key = .o, .ctrl = true, .shift = true, .open = false },
     .{ .menu = .File, .name = "Boards", .do = .boards, .open = false },
     .{ .menu = .File, .name = "Save picture", .do = .save_picture, .keys = "Ctrl+S", .key = .s, .ctrl = true },
@@ -235,7 +235,9 @@ pub const Ui = struct {
     survey: ?*tishtrya.host.Job = null,
     /// It is already open, so the person wants to choose in any case.
     survey_asks: bool = false,
-    survey_folder: []const u8 = "",
+    /// The warning that the person has read, see stuck().
+    stuck_read: u64 = 0,
+    survey_paths: []const []const u8 = &.{},
     /// The door that is large, and all three for the arrow keys.
     door: ?usize = null,
     doors: [3]?dvui.Id = @splat(null),
@@ -277,7 +279,7 @@ pub const Ui = struct {
         ui.dialog.close(ui);
         if (ui.found) |j| if (j.done.load(.acquire)) ui.host.finish(j);
         if (ui.survey) |j| if (j.done.load(.acquire)) ui.host.finish(j);
-        ui.gpa.free(ui.survey_folder);
+        dialogs.freeAll(ui.gpa, ui.survey_paths);
     }
 
     fn forget(ui: *Ui) void {
@@ -446,6 +448,7 @@ pub const Ui = struct {
             ui.header();
             look.line(@src(), 1);
             ui.changed();
+            ui.stuck();
             {
                 var work = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .min_size_content = .height(120) });
                 defer work.deinit();
@@ -568,6 +571,33 @@ pub const Ui = struct {
         if (look.button(@src(), "Remember", .{ .key = if (narrow) "" else "F5", .tag = "save" })) ui.act(.remember);
         _ = dvui.spacer(@src(), gap);
         if (look.button(@src(), "Go back", .{ .key = if (narrow) "" else "F9", .off = !v.saved, .tag = "load" })) ui.act(.back);
+    }
+
+    /// Without this, a counter that never counts looks like a fault of the board.
+    fn stuck(ui: *Ui) void {
+        if (ui.now.phase != .open) return;
+        const x = for (ui.player.?.advice) |*x| {
+            if (x.stuck) break x;
+        } else return;
+        const this = std.hash.Wyhash.hash(x.line, ui.now.folder);
+        if (ui.stuck_read == this) return;
+        const c = look.c;
+        var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(c.panel), .padding = .{ .x = 16, .y = 10, .w = 16, .h = 10 }, .tag = "stuck" });
+        defer box.deinit();
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer row.deinit();
+        var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .gravity_y = 0.5 });
+        if (look.button(@src(), "Why", .{ .small = true, .chosen = true, .tag = "stuck why" })) {
+            ui.stuck_read = this;
+            ui.act(.advice);
+        }
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+        if (look.button(@src(), "OK", .{ .small = true, .tag = "stuck close" })) ui.stuck_read = this;
+        right.deinit();
+        var words = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        defer words.deinit();
+        look.text(@src(), "A part of this design never runs", .{ .font = look.strong(), .pad = .{ .h = 3 } });
+        look.text(@src(), std.fmt.allocPrint(ui.arena, "{s}, line {d}: the edge of {s} is inside the edge of another signal.", .{ x.file, x.line, if (x.signals.len != 0) x.signals[0] else "a signal" }) catch "", .{ .color = c.dim });
     }
 
     /// Which files are not as they were: since this project was open last, or since the
@@ -693,7 +723,8 @@ pub const Ui = struct {
             .new => ui.dialog.open(ui, .new),
             .open => files.choose(.design, ui.folder()),
             .open_files => files.choose(.vhdl, ui.folder()),
-            .top => ui.lookInto(ui.now.folder, true),
+            // Its own files first: others in the folder may have entities of the same name.
+            .top => ui.lookInto(std.mem.concat(ui.arena, []const u8, &.{ &.{ui.now.folder}, ui.now.files }) catch &.{ui.now.folder}, true),
             .pins => files.choose(.pins, ui.folder()),
             .boards => ui.dialog.open(ui, .boards),
             .save_picture => p.?.send(.write_picture),
@@ -774,12 +805,12 @@ pub const Ui = struct {
     }
 
     /// Opens a folder.  If more than one entity could be the design, the person chooses.
-    fn lookInto(ui: *Ui, path: []const u8, asks: bool) void {
+    fn lookInto(ui: *Ui, paths: []const []const u8, asks: bool) void {
         if (ui.survey != null) return;
-        ui.gpa.free(ui.survey_folder);
-        ui.survey_folder = ui.gpa.dupe(u8, path) catch "";
+        dialogs.freeAll(ui.gpa, ui.survey_paths);
+        ui.survey_paths = dialogs.dupeAll(ui.gpa, paths);
         ui.survey_asks = asks;
-        ui.survey = ui.host.begun(.{ .do = "entities", .paths = &[_][]const u8{path} });
+        ui.survey = ui.host.begun(.{ .do = "entities", .paths = ui.survey_paths });
     }
 
     fn takeSurvey(ui: *Ui) void {
@@ -787,14 +818,16 @@ pub const Ui = struct {
         if (!j.done.load(.acquire)) return;
         ui.survey = null;
         defer ui.host.finish(j);
-        const Found = struct { ok: bool = false, project: bool = false, entities: []const struct {} = &.{} };
+        const Found = struct { ok: bool = false, project: bool = false, entities: []const struct { board: ?[]const u8 = null } = &.{} };
         const found = std.json.parseFromSliceLeaky(Found, ui.arena, j.answer, .{ .ignore_unknown_fields = true }) catch Found{};
-        // Without a choice, or with a mistake that opening tells about as well.
-        if (!found.ok or !ui.survey_asks and (found.project or found.entities.len == 1)) {
+        const whole_folder = ui.survey_paths.len == 1 and !tishtrya.vhdl.isVhdl(ui.survey_paths[0]);
+        const known = found.project or found.entities.len != 0 and found.entities[0].board != null and (found.entities.len == 1 or !whole_folder);
+        // Without a question, or with a mistake that opening tells about as well.
+        if (!found.ok or !ui.survey_asks and known) {
             ui.dialog.close(ui);
-            return ui.host.later(.{ .do = "open", .paths = &[_][]const u8{ui.survey_folder} });
+            return ui.host.later(.{ .do = "open", .paths = ui.survey_paths });
         }
-        ui.dialog.openSurvey(ui, ui.survey_folder, j.answer);
+        ui.dialog.openSurvey(ui, ui.survey_paths, j.answer);
     }
 
     /// Files that were chosen in the file window, or dropped on this one.
@@ -811,14 +844,15 @@ pub const Ui = struct {
         } else false;
         switch (got.why) {
             .folder => ui.dialog.setFolder(first),
-            .design => ui.lookInto(first, false),
+            .design => ui.lookInto(&.{first}, false),
             inline .ghdl, .yosys, .zig => |t| ui.dialog.setTool(ui, @field(tishtrya.tools.Tool, @tagName(t)), first),
             .vhdl, .pins, .dropped => {
                 // With VHDL it is a whole project.  Alone it can be a new board, or the
                 // one for the design that is open.
                 if (code) {
-                    if (got.paths.len == 1 and (if (std.Io.Dir.cwd().statFile(ui.io, first, .{})) |s| s.kind == .directory else |_| false)) return ui.lookInto(first, false);
-                    ui.host.later(.{ .do = "open", .paths = got.paths, .board = if (ui.dialog.kind == .import) ui.dialog.made else null });
+                    const made = if (ui.dialog.kind == .import) ui.dialog.made else null;
+                    if (made == null and !std.ascii.endsWithIgnoreCase(first, ".json")) return ui.lookInto(got.paths, false);
+                    ui.host.later(.{ .do = "open", .paths = got.paths, .board = made });
                     ui.dialog.close(ui);
                 } else if (ui.dialog.kind == .entity) {
                     ui.dialog.addPins(first);

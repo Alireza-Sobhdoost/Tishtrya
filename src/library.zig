@@ -11,6 +11,7 @@ pub const project = @import("project.zig");
 pub const template = @import("template.zig");
 pub const import = @import("import.zig");
 pub const pinfile = @import("pinfile.zig");
+pub const vhdl = @import("vhdl.zig");
 pub const advice = @import("advice.zig");
 pub const history = @import("history.zig");
 pub const host = @import("host.zig");

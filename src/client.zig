@@ -143,7 +143,7 @@ pub fn run(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map
 /// False for lists and settings, which are files.
 pub fn needsBoard(verb: words.Verb) bool {
     return switch (verb) {
-        .entities, .boards, .board, .projects, .forget, .theme, .settings, .tools => false,
+        .entities, .setup, .boards, .board, .projects, .forget, .theme, .settings, .tools => false,
         else => true,
     };
 }

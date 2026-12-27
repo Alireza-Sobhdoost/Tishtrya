@@ -13,7 +13,10 @@ pub const usage =
     \\
     \\  open FILE.vhd... [--board B]   open VHDL files, a folder, a project, or a pin file with
     \\                                 its VHDL.  B is a board, a .zon file or a pin file.
-    \\                                 Also --top, --name, --pins, --clock, --mhz, --mode
+    \\                                 Also --top, --name, --pins, --clock, --mhz, --mode,
+    \\                                 --low, --high and --first-digit as in board fix
+    \\  setup FOLDER [--top E] [--board B]
+    \\                                 the pins, levels and speed that open would use, and why
     \\  entities FOLDER                which entities could be the --top of open, and pin files
     \\  new NAME [--board B]           a new project with an example that works.  Also
     \\                                 --example lights|screen|empty, --folder DIR
@@ -29,7 +32,8 @@ pub const usage =
     \\                                 --leds --digits N, --no-screen, --low btn
     \\  board use NAME | board remove NAME
     \\  board fix                      if parts of the open board are the wrong way round:
-    \\                                 --low A,B (on at 0)  --high A,B  --first-digit left|right|other
+    \\                                 --low A,B (on at 0)  --high A,B  --first-digit left|right|other,
+    \\                                 --mhz N
     \\
     \\  state                          what the board shows, has and does
     \\  go | pause | next | reset      run at real speed, stop, one picture, reset button
@@ -61,7 +65,7 @@ pub const usage =
     \\
 ;
 
-pub const Verb = enum { open, entities, new, build, close, projects, forget, boards, board, state, go, pause, next, reset, press, release, set, run, until, play, back, remember, @"go-back", look, signals, read, waves, watch, picture, window, recording, advice, log, show, theme, settings, tools, do, quit };
+pub const Verb = enum { open, entities, setup, new, build, close, projects, forget, boards, board, state, go, pause, next, reset, press, release, set, run, until, play, back, remember, @"go-back", look, signals, read, waves, watch, picture, window, recording, advice, log, show, theme, settings, tools, do, quit };
 
 pub const Step = struct { verb: Verb, text: []const u8, json: []const u8 };
 
@@ -229,8 +233,17 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                 .clock = w.option("clock"),
                 .mhz = try w.number(f64, "mhz"),
                 .mode = w.option("mode"),
+                .low = w.option("low"),
+                .high = w.option("high"),
+                .first_digit = w.option("first-digit"),
                 .paused = if (w.flag("paused")) true else null,
             });
+        },
+        .setup => setup: {
+            const paths = try arena.alloc([]const u8, @max(1, w.free.len));
+            paths[0] = try w.path(".");
+            for (paths[0..w.free.len], w.free) |*to, from| to.* = try w.path(from);
+            break :setup try w.json(.{ .do = "setup", .paths = paths, .top = w.option("top"), .board = try w.board(w.option("board")), .mhz = try w.number(f64, "mhz") });
         },
         .entities => entities: {
             const paths = try arena.alloc([]const u8, @max(1, w.free.len));
@@ -284,6 +297,7 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                     .low = w.option("low"),
                     .high = w.option("high"),
                     .first_digit = w.option("first-digit"),
+                    .mhz = try w.number(f64, "mhz"),
                     .paused = if (w.flag("paused")) true else null,
                 }),
                 .remove => try w.json(.{ .do = "remove_board", .name = name }),
@@ -522,6 +536,24 @@ pub fn show(arena: Allocator, w: *std.Io.Writer, verb: Verb, answer: []const u8)
             const why = textOf(o.get("stopped"));
             try w.print("{s}, now at clock {f}\n", .{ if (verb == .until and std.mem.eql(u8, why, "clocks")) "It did not happen in that time" else if (std.mem.eql(u8, why, "asked")) "Stopped early" else "Done", Value{ .v = o.get("clock").? } });
         },
+        .setup => {
+            const s = o.get("setup").?.object;
+            try w.print("board {s}\n", .{textOf(s.get("board"))});
+            for (s.get("rows").?.array.items) |x| {
+                const low = x.object.get("low") orelse .null;
+                const hz = x.object.get("hz") orelse .null;
+                try w.print("{s:<20}{s:<9}", .{ textOf(x.object.get("port")), textOf(x.object.get("part")) });
+                if (hz == .integer) try w.print("{d} MHz", .{@as(f64, @floatFromInt(hz.integer)) / 1e6}) else if (low == .bool) try w.print("on at {d} ", .{@intFromBool(!low.bool)}) else try w.writeAll("       ");
+                if (hz == .integer or low == .bool) try w.print("  {s:<7}", .{whyName(textOf(x.object.get("why")))}) else try w.writeAll("         ");
+                try w.print("  {s}\n", .{textOf(x.object.get("pins"))});
+            }
+            const digits = s.get("digits").?.array.items;
+            if (digits.len > 1) {
+                try w.writeAll("digits from left to right:");
+                for (digits) |x| try w.print(" {s}", .{textOf(x)});
+                try w.print("  ({s})\n", .{whyName(textOf(s.get("digits_why")))});
+            }
+        },
         .tools => for (o.get("tools").?.array.items) |x| {
             const path = textOf(x.object.get("path"));
             try w.print("{s:<8}{s}\n", .{ textOf(x.object.get("name")), if (path.len == 0) "is not on PATH" else path });
@@ -532,6 +564,21 @@ pub fn show(arena: Allocator, w: *std.Io.Writer, verb: Verb, answer: []const u8)
         else => try w.print("Done, at clock {f}\n", .{Value{ .v = o.get("clock") orelse .null }}),
     }
     return true;
+}
+
+/// Of project.Setup.Why
+pub fn whyName(name: []const u8) []const u8 {
+    const x = std.meta.stringToEnum(project.Setup.Why, name) orelse return name;
+    return switch (x) {
+        .you => "you",
+        .file => "pin file",
+        .name => "name",
+        .code => "VHDL",
+        .guess => "a guess",
+        .known => "known board",
+        .last => "last time",
+        .board => "board",
+    };
 }
 
 fn runs(mode: []const u8) []const u8 {
