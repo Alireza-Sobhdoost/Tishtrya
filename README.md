@@ -70,13 +70,14 @@ The GUI and agents use the same commands.
 | 1 | Netlist loader and CPU/GPU split report | done |
 | 2 | CPU engine that matches GHDL on every clock | done |
 | 3 | First live view: screen, buttons, interface for agents | done |
-| 4 | CUDA engine | under development: works in `tishtrya run` |
-| 5 | Comparison with a real FPGA board | |
-| 6 | Full app | |
+| 4 | CUDA engine | nearly done: runs live in the window at the speed of the board |
+| 5 | Comparison with a real FPGA board | waits for a board |
+| 6 | Full app: one program with a window and a command line, waveforms, MCP for AI agents | |
 | 7 | AMD and integrated GPUs | |
 | 8 | Faster synthesis: all CPU cores first, then the GPU | |
 
 The plan and the reasons behind it are in [doc/roadmap.md](doc/roadmap.md).
+Smaller ideas and open problems are in [TODO.md](TODO.md).
 
 Related papers and their code are listed in
 [doc/previous-work/list.md](doc/previous-work/list.md).

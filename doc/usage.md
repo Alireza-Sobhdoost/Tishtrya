@@ -199,7 +199,7 @@ This reads commands, one JSON object per line, and answers each with one line:
 | `look` | | Lights, digits and pressed buttons |
 | `picture` | `file` | The last complete picture; without `file`, as base64 in `png` |
 | `signals` | `match` | Names of signals inside the design that contain this text |
-| `read` | `signals` | Their values |
+| `read` | `signals` | Their values. `null` if a value is not known, see below |
 | `save`, `load` | `name` | Remembers everything, and goes back to it. Only until `quit` |
 | `quit` | | Ends. The end of the input does the same |
 
@@ -208,6 +208,11 @@ This reads commands, one JSON object per line, and answers each with one line:
 - An `id` in a command comes back in its answer.
 - Numbers of more than 53 bits are text, like `"0x1F..."`, because many languages
   would round them.
+- `null` is rare. Some variables always get a new value before they are used, so their old
+  value changes nothing, and many pieces of time run without checking it. If you read one,
+  Tishtrya runs the last clocks again to find its value. Only when it had no new value
+  since then, for example just after `load`, the answer is `null`, never a wrong number.
+  With `--threads 1` every value is always known.
 - `until` looks at every clock. That costs little for a register, but for the result
   of a lot of logic it can be slower than a plain `run`.
 

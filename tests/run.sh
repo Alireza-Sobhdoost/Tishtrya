@@ -238,6 +238,66 @@ check_spin() {
     fi
 }
 
+# Balls that move teach the predictor a group that is too wide.  The counter in it must
+# still have a formula, or nearly every piece is wrong from then on.
+check_wide() {
+    mkdir "$work/wide" && cd "$work/wide"
+    "$root/scripts/netlist.sh" dut dut.json "$root/tests/wide.vhd"
+    "$root/zig-out/bin/tishtrya" run dut.json 3000000 --mode compiled --threads 1 --trace one.trace
+    [ -z "${gpu:-}" ] && return
+    on_gpu dut.json 3000000 --trace gpu.trace
+    cmp one.trace gpu.trace
+    # The balls move 59 times.
+    on_gpu dut.json 60000000 > long.txt
+    cat long.txt
+    [ "$(sed -n 's/^GPU: .* batches, \([0-9]*\) wrong.*/\1/p' long.txt)" -le 150 ]
+    [ "$(sed -n 's/^GPU: \([0-9]*\) pieces.*/\1/p' long.txt)" -ge 1000 ]
+}
+
+# Exactly `dx` may be found.  The outputs must stay the same, no more pieces of time are
+# wrong, and whoever asks for `dx` gets the right value or null, never a wrong one.
+check_fleeting() {
+    mkdir "$work/fleeting" && cd "$work/fleeting"
+    "$root/scripts/netlist.sh" dut dut.json "$root/tests/fleeting.vhd"
+    grep -c '^  "tishtrya_fleeting": \["[^,]*"\],$' dut.json
+    sed 2d dut.json > plain.json
+    local tool="$root/zig-out/bin/tishtrya" mode x wrong=() inputs="--set stop=0 --set stop=1@700000-900000"
+    # shellcheck disable=SC2086
+    "$tool" run dut.json 1000000 $inputs --mode compiled --threads 1 --trace one.trace
+    for x in plain dut; do
+        # shellcheck disable=SC2086
+        "$tool" run $x.json 1000000 $inputs --mode compiled --threads 4 --piece 700 --trace many.trace 2> many.txt
+        cmp one.trace many.trace
+        cat many.txt
+        wrong+=("$(sed -n 's/^.* pieces of .*, \([0-9]*\) wrong.*/\1/p' many.txt)")
+    done
+    # A register that is not predicted must not spoil the formulas of the others.
+    [ "${wrong[1]}" -le $((wrong[0] + 20)) ]
+    if [ -n "${gpu:-}" ]; then
+        # shellcheck disable=SC2086
+        on_gpu dut.json 1000000 $inputs --trace gpu.trace
+        cmp one.trace gpu.trace
+    fi
+    local name ask
+    name=$(echo '{"do":"signals","match":"dx"}' | "$tool" serve dut.json | grep -o '"[a-z0-9_]*dx"')
+    ask="{\"do\":\"read\",\"signals\":[$name,\"x\"]}"
+    # After "load", nothing is known about the time before.
+    printf '%s\n' '{"do":"run","clocks":2000000}' '{"do":"save","name":"a"}' "$ask" '{"do":"run","clocks":1234567}' "$ask" \
+        '{"do":"set","name":"stop","value":1}' '{"do":"run","clocks":3000}' "$ask" '{"do":"load","name":"a"}' "$ask" \
+        '{"do":"run","clocks":500000}' "$ask" > commands.jsonl
+    for mode in "compiled --threads 1" "compiled --threads 4 --piece 3000" ${gpu:+gpu}; do
+        # shellcheck disable=SC2086
+        "$tool" serve dut.json --mode $mode < commands.jsonl | grep values > "$mode.answers"
+        cat "$mode.answers"
+        [ "$(wc -l < "$mode.answers")" -eq 5 ]
+        # All others must be the same as without pieces.
+        diff "compiled --threads 1.answers" "$mode.answers" > different.txt || [ "$(grep '^>' different.txt | grep -vc ':null,"x"')" -eq 0 ]
+        # The first two and the last can be found out.
+        [ "$(sed -n '1p;2p;5p' "$mode.answers" | grep -c null)" -eq 0 ]
+    done
+    grep -q null "compiled --threads 4 --piece 3000.answers"
+}
+
 # A register without a formula: nothing may go wrong, and predicting must stop to jump.
 # What was learned must be used by the second run.
 check_chaos() {
@@ -282,8 +342,9 @@ check_formulas() {
         grep -q 'ball: changes at most 1 times in 50000 clocks' "$ahead.txt"
         grep -q 'ticks: waits for another one' "$ahead.txt"
         # Three registers become runners after three mistakes.  Nothing else may be
-        # wrong, not even once.
-        [ "$(grep -c 'wrong 3 times: .*, now predicted$' "$ahead.txt")" -eq "$(grep -c 'wrong' "$ahead.txt")" ]
+        # wrong, not even once.  Only `coin` may be, when it begins to move again.
+        [ "$(grep -c 'wrong 3 times: .*, now predicted$' "$ahead.txt")" -eq "$(grep 'wrong' "$ahead.txt" | grep -vc ' coin, ')" ]
+        ! grep -q "wrong \([3-9]\|[0-9][0-9]\+\) times: coin, " "$ahead.txt"
     done
 }
 
@@ -304,6 +365,10 @@ digits=$!
 older=$!
 ( set -e; check_spin ) > "$work/spin.log" 2>&1 &
 spin=$!
+( set -e; check_fleeting ) > "$work/fleeting.log" 2>&1 &
+fleeting=$!
+( set -e; check_wide ) > "$work/wide.log" 2>&1 &
+wide=$!
 cell_pids=()
 for seed in 1 2 3; do
     ( set -e; check_cells $seed ) > "$work/cells$seed.log" 2>&1 &
@@ -348,6 +413,22 @@ if wait $older; then
 else
     echo "older VHDL: FAILED"
     sed 's/^/    /' "$work/older.log" "$work"/older/*.txt | tail -20
+    failed=1
+fi
+
+if wait $fleeting; then
+    echo "fleeting: only what never matters is left out, and nobody gets a wrong value"
+else
+    echo "fleeting: FAILED"
+    sed 's/^/    /' "$work/fleeting.log" | tail -20
+    failed=1
+fi
+
+if wait $wide; then
+    echo "wide: a counter in a group that is too wide keeps its formula"
+else
+    echo "wide: FAILED"
+    sed 's/^/    /' "$work/wide.log" | tail -20
     failed=1
 fi
 

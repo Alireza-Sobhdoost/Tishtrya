@@ -24,6 +24,7 @@ architecture rtl of dut is
     signal steps  : unsigned(5 downto 0);
     signal slow   : unsigned(23 downto 0);
     signal dice   : std_logic_vector(22 downto 0);
+    signal coin   : std_logic_vector(4 downto 0);
 begin
     process (clk)
     begin
@@ -37,6 +38,10 @@ begin
                 ticks <= ticks + 1;
             else
                 timer <= timer + 1;
+            end if;
+            -- moves in every clock, but stops now and then because of another one
+            if ticks(1 downto 0) /= 3 then
+                coin <= coin(3 downto 0) & (coin(4) xor coin(2));
             end if;
             -- counts down; the button changes how fast
             if down < 7 then
@@ -79,6 +84,7 @@ begin
                 down <= to_unsigned(1000, 27);
                 free <= (others => '0'); steps <= (others => '0');
                 slow <= (others => '0'); dice <= (0 => '1', others => '0');
+                coin <= "00001";
             end if;
         end if;
     end process;
@@ -86,5 +92,6 @@ begin
     q <= random xor std_logic_vector(resize(timer & ticks, 32)) xor std_logic_vector(resize(down & "00000", 32))
          xor std_logic_vector(ball & line & column & "000") xor std_logic_vector(steps & free & half)
          xor std_logic_vector(resize(slow, 32)) xor (dice & "000000000")
+         xor std_logic_vector(resize(unsigned(coin & "00000000"), 32))
          xor (short & "0000000000000000000000000");
 end architecture;

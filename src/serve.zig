@@ -16,6 +16,7 @@ const png = @import("png.zig");
 const screen = @import("screen.zig");
 const run = @import("run.zig");
 const pieces = @import("pieces.zig");
+const Doubt = @import("doubt.zig").Doubt;
 const Ahead = @import("ahead.zig").Ahead;
 const Allocator = std.mem.Allocator;
 const Json = std.json.Stringify;
@@ -78,6 +79,7 @@ const State = struct {
     random_value: u32,
     clock: u64,
     monitor: ?screen.Monitor,
+    doubt: []bool,
 };
 
 const Signal = struct { probe: engine.Engine.Probe, value: []u64 };
@@ -93,6 +95,7 @@ pub const Session = struct {
     states: std.StringHashMapUnmanaged(State) = .empty,
     probes: std.StringHashMapUnmanaged(Signal) = .empty,
     problem: *nl.Problem,
+    doubt: Doubt,
     /// Made when it is needed for the first time.
     many: ?*pieces.Pieces = null,
     /// The same in gpu mode.
@@ -118,6 +121,7 @@ pub const Session = struct {
                 const width = s.r.engine.inputs[input].value.width;
                 if (width < 64 and value >> @intCast(width) != 0) return s.fail(scratch, "{s} has only {d} bits", .{ c.name, width });
                 s.r.levels[input] = value;
+                s.doubt.forget();
             },
             .look => try s.look(out),
             .picture => |c| {
@@ -150,8 +154,12 @@ pub const Session = struct {
                 try out.beginObject();
                 for (c.signals) |name| {
                     const x = try s.find(scratch, name);
-                    s.r.engine.readProbe(&x.probe, x.value);
                     try out.objectField(name);
+                    if (!try s.isKnown(x)) {
+                        try out.write(null);
+                        continue;
+                    }
+                    s.r.engine.readProbe(&x.probe, x.value);
                     try writeNumber(out, x.value, x.probe.value.width);
                 }
                 try out.endObject();
@@ -190,6 +198,14 @@ pub const Session = struct {
         }
     }
 
+    /// Whether the design has the right value of this signal.  If not, tries to find it.
+    fn isKnown(s: *Session, x: *const Signal) !bool {
+        const e = &s.r.engine;
+        if (!try s.doubt.concerns(e, &x.probe.value)) return true;
+        try s.doubt.resolve(&s.r, s.clock);
+        return !try s.doubt.concerns(e, &x.probe.value);
+    }
+
     fn runClocks(s: *Session, scratch: Allocator, c: @FieldType(Command, "run"), out: *Json) !void {
         const screen_on = s.monitor != null;
         if (c.pictures != null and !screen_on) return s.fail(scratch, "no screen is connected, so there are no pictures", .{});
@@ -204,6 +220,8 @@ pub const Session = struct {
             if (x.?.probe.value.width > 64) return s.fail(scratch, "{s} has more than 64 bits; leave out \"is\"", .{u.signal});
             wanted = toNumber(v) orelse return s.fail(scratch, "\"is\" must be a whole number, or text like \"0xFF\"", .{});
         };
+        if (x) |p| if (!try s.isKnown(p))
+            return s.fail(scratch, "the value of {s} is not known here, because it does not matter to the design. Run some more clocks first", .{c.until.?.signal});
         const before: []u64 = if (x) |p| try scratch.dupe(u64, p.value) else &.{};
         if (x) |p| s.r.engine.readProbe(&p.probe, before);
         var stopped: []const u8 = "clocks";
@@ -242,6 +260,7 @@ pub const Session = struct {
     pub fn setPart(s: *Session, p: *const board.Part, on: bool) void {
         const level = &s.r.levels[p.pin.port];
         level.* = (level.* & ~p.pin.mask()) | p.bits(on);
+        s.doubt.forget();
     }
 
     /// Whether a button is pressed, or a switch on.
@@ -306,6 +325,7 @@ pub const Session = struct {
 
     /// Runs one clock.  Returns true if there is a new picture.
     pub fn step(s: *Session) !bool {
+        s.doubt.before(&s.r, s.clock);
         const new_picture = try s.r.clock(s.clock, null, if (s.monitor) |*m| m else null);
         s.clock += 1;
         return new_picture;
@@ -313,11 +333,13 @@ pub const Session = struct {
 
     /// Runs some clocks, many at once if that helps.  `to` needs no monitor.
     pub fn advance(s: *Session, to: pieces.Goal) !void {
+        s.doubt.before(&s.r, s.clock);
         if (s.r.gpu != null) {
             if (s.on_gpu == null) s.on_gpu = try .create(s.io, &s.r, s.r.batch, @intCast(s.r.piece), .{ .text = false, .samples = s.monitor != null });
             var goal = to;
             if (s.monitor) |*m| goal.monitor = m;
             s.clock = try s.on_gpu.?.next(&s.r, s.clock, &goal);
+            s.doubt.spread();
             return;
         }
         if (s.r.threads < 2) {
@@ -332,6 +354,7 @@ pub const Session = struct {
         var goal = to;
         if (s.monitor) |*m| goal.monitor = m;
         s.clock = try s.many.?.next(&s.r, s.clock, &goal);
+        s.doubt.spread();
     }
 
     pub fn close(s: *Session) void {
@@ -351,6 +374,8 @@ pub const Session = struct {
         @memcpy(s.r.levels, from.levels);
         s.r.random_value = from.random_value;
         s.clock = from.clock;
+        s.doubt.forget();
+        @memcpy(s.doubt.wrong, from.doubt);
         if (s.monitor) |*m| copyMonitor(m, &from.monitor.?);
     }
 
@@ -362,6 +387,7 @@ pub const Session = struct {
                 .random_value = undefined,
                 .clock = undefined,
                 .monitor = if (s.monitor != null) try .init(s.arena) else null,
+                .doubt = try s.arena.alloc(bool, s.doubt.wrong.len),
             };
             try s.states.put(s.arena, try s.arena.dupe(u8, name), state);
             break :new s.states.getPtr(name).?;
@@ -370,6 +396,7 @@ pub const Session = struct {
         @memcpy(to.levels, s.r.levels);
         to.random_value = s.r.random_value;
         to.clock = s.clock;
+        @memcpy(to.doubt, s.doubt.wrong);
         if (s.monitor) |*m| copyMonitor(&to.monitor.?, m);
     }
 };
@@ -412,6 +439,7 @@ pub fn open(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Ma
         .r = r,
         .monitor = if (r.board != null and r.board.?.screen != null) try .init(arena) else null,
         .problem = problem,
+        .doubt = try .init(arena, &r),
     };
 }
 
@@ -587,7 +615,7 @@ test "commands" {
     const n = try nl.load(arena, test_design, &problem);
     const a = try analysis.analyse(arena, &n, &problem);
     var levels = [_]u64{ 0, 0 };
-    var s: Session = .{ .io = std.testing.io, .arena = arena, .n = &n, .monitor = null, .problem = &problem, .r = .{
+    var s: Session = .{ .io = std.testing.io, .arena = arena, .n = &n, .monitor = null, .problem = &problem, .doubt = undefined, .r = .{
         .engine = try .init(arena, &n, &a, .changed, &problem),
         .board = null,
         .clocks = &.{0},
@@ -599,6 +627,7 @@ test "commands" {
         .buffer = &.{},
         .skip = 0,
     } };
+    s.doubt = try .init(arena, &s.r);
     const cases = [_][2][]const u8{
         .{ "{\"do\":\"signals\"}", "{\"ok\":true,\"signals\":[{\"name\":\"q\",\"bits\":2},{\"name\":\"next\",\"bits\":2}],\"clock\":0}" },
         .{ "{\"do\":\"set\",\"name\":\"en\",\"value\":1}", "{\"ok\":true,\"clock\":0}" },

@@ -82,6 +82,8 @@ pub const Register = struct {
     load: ?Operand = null,
     reset_value: []const u64,
     pending: u32,
+    /// The old value never matters, see fleeting.zig.
+    fleeting: bool = false,
 };
 
 const WritePort = struct { memory: u32, address: Operand, data: Operand, enable: Operand, pending: u32 };
@@ -102,7 +104,7 @@ pub const Pin = struct { name: []const u8, value: Operand, word: u32, slot: u32,
 pub fn wordsFor(width: usize) u32 {
     return @intCast((width + 63) / 64);
 }
-fn maskOf(width: u32) u64 {
+pub fn maskOf(width: u32) u64 {
     return if (width >= 64) ~@as(u64, 0) else (@as(u64, 1) << @intCast(width)) - 1;
 }
 
@@ -1110,6 +1112,7 @@ const Builder = struct {
             .load = if (loads) try b.operand(c.pin("AD")) else null,
             .reset_value = try b.bitsOf(c, if (asynchronous) "ARST_VALUE" else "SRST_VALUE", width),
             .pending = pending,
+            .fleeting = c.fleeting,
         };
     }
 };

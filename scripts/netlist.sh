@@ -108,10 +108,11 @@ if grep -q 'found logic loop' yosys.log; then
     echo "freely, like a random number. Here it makes one step per clock of the board:" >&2
     loop_lines
 fi
-# GHDL does not tell this.  Without the program, only this warning is missing.
+# Without the program, a warning is missing, and some designs run slower.
 if [ -x "$root/zig-out/bin/tishtrya" ]; then
     unread=$("$root/zig-out/bin/tishtrya" unread "${files[@]}" | sed 's/^/  /')
     [ -z "$unread" ] || printf 'Warning: these get a value, but nothing reads them:\n%s\n' "$unread" >&2
+    "$root/zig-out/bin/tishtrya" prove out.json
 fi
 mkdir -p "$(dirname "$out")"
 mv out.json "$out"

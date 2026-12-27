@@ -12,7 +12,11 @@
 //!   still      waits for one of the      the same as before
 //!              above
 //!
-//! Registers that depend on each other form a group.  A group is looked at when all
+//! A register that waits for another one can still move by itself, like a random
+//! generator that stops when the game is over.  So it is watched for a moment first.
+//!
+//! Registers that depend on each other form a group, if they have at most 64 bits
+//! together.  Otherwise each one is watched by itself.  A group is looked at when all
 //! groups that it depends on are known.  The formulas are learned by watching the
 //! small copy run; nothing here proves that they stay right.  They need not be,
 //! because every prediction is compared with the real state.
@@ -36,6 +40,8 @@ const most_ticks = 16;
 /// Samples to learn a matrix from: 64 for the matrix, the others to check it.
 const sample_count = 160;
 const wrong_limit = 3;
+/// A register that needs one that waits is first watched for so many clocks.
+const watched_clocks = 1024;
 
 const Matrix = [64]u64; // the image of every bit
 
@@ -118,6 +124,17 @@ const Group = struct {
     /// So many samples in a row changed by the same amount.
     same: u64 = 0,
     tries: u32 = 0,
+
+    /// It needs a group that waits, but does not only wait for it: a random generator
+    /// that stops when the game is over.  Its formula is right until the other group
+    /// changes.
+    moves: bool = false,
+    /// Looks for a formula that needs no other group at all.
+    alone: bool = false,
+    /// There is none.
+    not_alone: bool = false,
+    /// Part of a group that was too wide.
+    divided: bool = false,
 };
 
 pub const Formulas = struct {
@@ -308,13 +325,23 @@ pub const Formulas = struct {
             for (row, reach[via]) |*to, x| to.* = to.* or x;
         };
 
+        // All registers of a group that is too wide get a group of their own.
+        const wide = try arena.alloc(bool, count);
+        for (wide, reach, 0..) |*w, row, i| {
+            var width: u64 = 0;
+            for (row, reach, e.registers, 0..) |there, back, *r, j| if (j == i or (there and back[i])) {
+                width += r.d.width;
+            };
+            w.* = width > 64;
+        }
+
         const group_of = try arena.alloc(u32, count);
         @memset(group_of, nothing);
         const Entry = struct { first: usize, size: usize };
         var order: std.ArrayList(Entry) = .empty;
         for (reach, 0..) |row, i| {
             var first = i;
-            for (0..i) |j| if (row[j] and reach[j][i]) {
+            if (!wide[i]) for (0..i) |j| if (row[j] and reach[j][i]) {
                 first = j;
                 break;
             };
@@ -332,17 +359,17 @@ pub const Formulas = struct {
             var registers: std.ArrayList(u32) = .empty;
             var fixed: std.ArrayList(Mask) = .empty;
             var width: u32 = 0;
-            for (0..count) |j| if (j == i or (reach[i][j] and reach[j][i])) {
+            for (0..count) |j| if (j == i or (!wide[i] and reach[i][j] and reach[j][i])) {
                 try registers.append(arena, @intCast(j));
                 group_of[j] = @intCast(number);
                 width += e.registers[j].d.width;
                 try fixed.appendSlice(arena, cones[j].fixed.items);
             };
             var needs: std.ArrayList(u32) = .empty;
-            for (reach[i], 0..) |needed, j| if (needed and group_of[j] != number) {
+            for (reach[i], 0..) |needed, j| if (needed and group_of[j] != number and !(wide[i] and reach[j][i])) {
                 if (std.mem.indexOfScalar(u32, needs.items, group_of[j]) == null) try needs.append(arena, group_of[j]);
             };
-            g.* = .{ .registers = registers.items, .width = width, .needs = needs.items, .fixed = fixed.items, .uses = &.{} };
+            g.* = .{ .registers = registers.items, .width = width, .needs = needs.items, .fixed = fixed.items, .uses = &.{}, .divided = wide[i] };
         }
         f.group_of = group_of;
         const uses = try arena.alloc(std.ArrayList(Use), f.groups.len);
@@ -491,6 +518,7 @@ pub const Formulas = struct {
             if (i != number and std.mem.indexOfScalar(u32, g.needs, @intCast(number)) == null) continue;
             f.freeKind(g);
             g.learning = false;
+            g.not_alone = false;
             g.tries = 0;
         }
         f.ready = false;
@@ -508,7 +536,7 @@ pub const Formulas = struct {
                 g.wrong = 0;
             }
             if (!continues) g.learning = false;
-            if (g.kind == .periodic and stateAt(g, clock) != pack(g, e)) f.forget(i);
+            if ((g.kind == .periodic and stateAt(g, clock) != pack(g, e)) or hasMoved(g, e)) f.forget(i);
         }
         f.logic.restore(e.values);
         for (f.needed) |i| _ = f.logic.run(&f.logic.steps[i]);
@@ -525,6 +553,7 @@ pub const Formulas = struct {
             // The others only go wrong when the design itself did something new.
             // Then begin() sees it.
             if (g.kind != .counter and g.kind != .still and g.kind != .rare) return;
+            if (g.kind == .still) g.moves = true;
             f.forget(number);
             g.wrong += 1;
         };
@@ -613,13 +642,11 @@ pub const Formulas = struct {
                     .periodic => g.step = @min(longest_period + 1, g.step / std.math.gcd(g.step, f.groups[i].period) * f.groups[i].period),
                     .still, .held, .counter, .shuffle, .rare => waits = true,
                 };
+                g.alone = (waits or g.moves or g.divided) and !g.not_alone;
+                if (g.alone) g.step = 1;
                 if (g.width > 64 or g.step > longest_period or g.wrong >= wrong_limit) g.kind = .none;
                 if (g.kind == .none) {
                     if (f.holds) g.kind = .held else f.hopeless = true;
-                    continue;
-                }
-                if (waits) {
-                    g.kind = .still;
                     continue;
                 }
                 if (f.hurried and g.step >= quiet_clocks) {
@@ -683,6 +710,16 @@ pub const Formulas = struct {
             const equal = (sample(g, 0) -% sample(g, 1) -% sample(g, 1) +% sample(g, 2)) & maskOf(g.width) == 0;
             g.same = if (equal) g.same + 1 else 0;
         }
+        if (g.alone) {
+            if (offset < watched_clocks) return;
+            if (try f.explain(g)) |kind| {
+                g.kind = kind;
+            } else {
+                g.not_alone = true;
+                g.learning = false;
+            }
+            return;
+        }
         if (state == g.changes.items[0].state and g.changes.items.len < most_changes) {
             g.period = offset;
             // If it came back to the start just now, that belongs to the next period.
@@ -706,6 +743,26 @@ pub const Formulas = struct {
         }
         g.tries += 1;
         if (g.tries == 4) g.kind = .none else try f.startLearning(g, state, clock);
+    }
+
+    /// Finds a formula for everything that the group did while it was watched.
+    fn explain(f: *Formulas, g: *Group) !?Kind {
+        if (g.changed == 0) return .still;
+        g.moves = true;
+        var states: [watched_clocks + 1]u64 = undefined;
+        var next: usize = 0;
+        for (&states, 0..) |*s, i| {
+            if (next < g.changes.items.len and g.changes.items[next].offset == i) next += 1;
+            s.* = g.changes.items[next - 1].state;
+        }
+        for (1..watched_clocks / 2) |period| {
+            if (!std.mem.eql(u64, states[0 .. states.len - period], states[period..])) continue;
+            g.period = period;
+            while (g.changes.getLast().offset >= period) _ = g.changes.pop();
+            return .periodic;
+        }
+        if (g.same + 2 < watched_clocks) g.same = 0;
+        return f.guess(g);
     }
 
     fn sample(g: *const Group, back: u64) u64 {
@@ -805,6 +862,11 @@ pub const Formulas = struct {
     pub fn jump(f: *Formulas, e: *Engine, clock: u64, goal: u64) u64 {
         var clocks = goal - clock;
         var walk: u64 = 16;
+        // The group that it needs may have changed in the last clocks.
+        for (f.groups, 0..) |*g, i| if (hasMoved(g, e) or (g.moves and g.kind == .periodic and stateAt(g, clock) != pack(g, e))) {
+            f.forget(i);
+            return 0;
+        };
         for (f.groups) |*g| switch (g.kind) {
             .counter => |change| {
                 const free = safe(g, e, change) *| g.step;
@@ -848,6 +910,11 @@ pub const Formulas = struct {
         e.realign();
         f.jumps += 1;
         return clocks;
+    }
+
+    /// Whether a group stood still, but not any more.
+    fn hasMoved(g: *const Group, e: *const Engine) bool {
+        return g.moves and g.kind == .still and pack(g, e) != g.last;
     }
 
     /// How many steps a counter can go before its value decides something.

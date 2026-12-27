@@ -5,6 +5,7 @@
 //!   tishtrya run NETLIST.json CLOCKS [options]
 //!   tishtrya serve NETLIST.json [options]
 //!   tishtrya unread FILE.vhd...
+//!   tishtrya prove NETLIST.json
 const std = @import("std");
 const netlist = @import("netlist.zig");
 const analysis = @import("analysis.zig");
@@ -13,6 +14,7 @@ const serve = @import("serve.zig");
 const board = @import("board.zig");
 const import = @import("import.zig");
 const unread = @import("unread.zig");
+const fleeting = @import("fleeting.zig");
 const Engine = @import("engine.zig").Engine;
 
 const usage =
@@ -32,9 +34,11 @@ const usage =
     \\
 ++ serve.usage ++
     \\
-++ unread.usage;
+++ unread.usage ++
+    \\
+++ fleeting.usage;
 
-const Command = enum { report, board, run, serve, import, unread };
+const Command = enum { report, board, run, serve, import, unread, prove };
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
@@ -43,6 +47,14 @@ pub fn main(init: std.process.Init) !u8 {
     var problem: netlist.Problem = .{};
     if (command == .unread) {
         try unread.run(init.io, arena, args[2..]);
+        return 0;
+    }
+    if (command == .prove) {
+        fleeting.run(init.io, arena, args[2], &problem) catch |e| {
+            if (e != error.BadNetlist) return e;
+            std.debug.print("tishtrya: {s}: {s}\n", .{ args[2], problem.text });
+            return 1;
+        };
         return 0;
     }
     if (command == .import) {

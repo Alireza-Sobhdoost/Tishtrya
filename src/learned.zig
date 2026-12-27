@@ -20,7 +20,7 @@ const most = 256;
 pub fn pathOf(arena: Allocator, cache: []const u8, e: *const engine.Engine) ![]const u8 {
     var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
     for (e.registers) |*r| {
-        hash.update(std.mem.asBytes(&[_]u32{ r.q, r.d.width }));
+        hash.update(std.mem.asBytes(&[_]u32{ r.q, r.d.width, @intFromBool(r.fleeting) }));
         add(&hash, &r.d);
         if (r.load) |*o| add(&hash, o);
     }

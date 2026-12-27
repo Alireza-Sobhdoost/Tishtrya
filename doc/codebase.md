@@ -12,6 +12,7 @@ command, on the GPU (Phase 4).
 Tishtrya/
 ├── README.md             what Tishtrya is, setup, roadmap
 ├── CLAUDE.md             rules for working in this repository
+├── TODO.md               small ideas and open problems
 ├── assets/               logos
 ├── build.zig             builds and tests src/
 ├── build.zig.zon         the Zig packages we use (none yet) and the Zig version
@@ -20,6 +21,7 @@ Tishtrya/
 │   ├── netlist.zig       loads and checks a netlist
 │   ├── loads.zig         registers that feed themselves without a clock
 │   ├── unread.zig        finds signals that are assigned but never read
+│   ├── fleeting.zig      proves which registers need not be predicted
 │   ├── analysis.zig      splits a design for CPU and GPU
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
@@ -43,6 +45,7 @@ Tishtrya/
 │   ├── png.zig           writes PNG files
 │   ├── run.zig           the run command: inputs, trace, pictures, speed
 │   ├── serve.zig         the serve command: a program or agent plays
+│   ├── doubt.zig         finds the values of those registers when somebody asks
 │   ├── player.zig        runs a design on its own thread, for the window
 │   └── library.zig       the parts of src/ that the window uses
 ├── app/                  the window; a package of its own
@@ -70,6 +73,8 @@ Tishtrya/
 │   ├── older.vhd, .ucf   older VHDL that FPGA tools accept, and its pin file
 │   ├── loop.vhd          logic that never settles, which must be refused
 │   ├── spin.vhd          a register that feeds itself without a clock
+│   ├── wide.vhd          a counter, a flag and a wide register that depend on each other
+│   ├── fleeting.vhd      a register whose old value never matters, and three that matter
 │   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
 │   └── expected/         the report expected for each design
 ├── doc/
@@ -125,6 +130,7 @@ Tishtrya/
 | `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches, loops and registers that feed themselves. Keeps every DSP multiply and memory as one cell |
 | `src/netlist.zig` | Zig | Loads the netlist, with the names of all signals. Refuses unknown cells, wrong widths, and nets with no driver or two |
 | `src/unread.zig` | Zig | `tishtrya unread`, called by `netlist.sh`: finds signals that are assigned but never read. Reads the VHDL text, because GHDL drops them without a word |
+| `src/fleeting.zig` | Zig | `tishtrya prove`, called by `netlist.sh`: lets Yosys prove which registers have an old value that never matters, and writes their names into the netlist. See [below](#registers-that-nobody-needs-to-predict) |
 | `src/loads.zig` | Zig | Called by `netlist.zig`. A register that feeds itself without a clock becomes two ordinary ones, which make one step per clock of the board. A latch becomes a register whose clock never moves. Registers that load anything else stay: the engine, `compile.zig` and `cuda.zig` treat the load as a reset with a changing value |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
@@ -148,6 +154,7 @@ Tishtrya/
 | `src/png.zig` | Zig | Writes a picture as PNG |
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/serve.zig` | Zig | `tishtrya serve`: carries out commands from a program, one JSON line each. Uses `run.zig` for the clock |
+| `src/doubt.zig` | Zig | Used by `serve.zig`: finds the right value of such a register when somebody reads it, or says that it is not known |
 | `src/player.zig` | Zig | Runs a design for the window: own thread, a queue of pictures, one constant speed, a fixed delay for every press, pause, recording. Uses `serve.zig` |
 | `src/library.zig` | Zig | Names the files above that `app/` may use |
 | `src/main.zig` | Zig | Command line; prints the report |
@@ -407,6 +414,40 @@ both set and reset, and divisions wider than 64 bits are refused.
   The CPU and the GPU share the list. The file is named after the logic, so a changed
   design begins afresh. Formulas are not kept: they are found again in the first moments.
 
+### Registers that nobody needs to predict
+
+```vhdl
+for i in balls'range loop
+    if balls(i).present then
+        dx := x - balls(i).x;      -- always a new value before it is used
+```
+
+`dx` keeps its value between clocks, so it is a register, and it differs in every line of
+the picture. A predicted start would nearly always be wrong because of it. But its old
+value never changes anything else. We call such a register *fleeting*.
+
+```
+ netlist.sh ──► fleeting.zig                       predict.zig, cuda.zig
+                registers read only by             do not compare it
+                multiplexers, one by one                  │
+                    │                                     ▼
+                    ▼                              serve.zig: "read dx"
+                Yosys: two copies of the                  │
+                logic behind it, with              doubt.zig: run the last million clocks
+                different old values               again, once from 0 and once from 1
+                    │                                ├─ both end the same ──► the value
+                    ▼                                └─ they differ ────────► null
+                always the same? ──► netlist
+```
+
+- **It is proven, not guessed.** Numbers that come from elsewhere may have any value in
+  the proof, so it needs only a small part of the design. What cannot be proven in 10
+  seconds is predicted like every other register.
+- The proof also says that the register gets the same new value in both copies, or keeps
+  its old one in both. That is why two runs with the same end are enough for `doubt.zig`.
+- In the small copy these registers are 0. Otherwise every start would look new to
+  `formulas.zig`, and it would learn everything again.
+
 ### How `formulas.zig` works
 
 The small copy would have to run every clock, which is too slow for a GPU. So this file
@@ -441,6 +482,13 @@ watches it run, finds formulas, and then jumps.
   before them; then a few clocks run one by one.
 - **Synthesis splits counters.** Yosys can put the bits of one counter in several
   registers, in any order. The adder shows the right order.
+- **A register that waits for another one can still move by itself**, like a random
+  generator that stops when the game is over. So it is first watched alone for 1024
+  clocks. If a short period, a counter or a matrix explains all of them, that is its
+  formula, until the other register changes. Before every jump this is checked.
+- **Registers that depend on each other** need one formula together, and more than 64 bits
+  cannot have one. Then each of them is watched alone. In a game this happens as soon as
+  the array of balls is predicted: the clock of the game must not get lost in it.
 - **When fixed values change**, for example after a button press, only the groups that
   read them are learned again.
 - **Random inputs** (`--random`) switch formulas off.
@@ -600,6 +648,8 @@ For every design in `bench/designs`:
  older.vhd ─────► accepted, with a warning? right digits?
  loop.vhd ──────► refused, with the right line?
  spin.vhd ──────► accepted, with a warning? one step per clock, in every mode?
+ wide.vhd ──────► few wrong pieces on the GPU, although the group is too wide?
+ fleeting.vhd ──► only `dx` proven? same outputs? value of `dx` right, or null?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 

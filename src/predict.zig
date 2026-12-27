@@ -118,7 +118,7 @@ pub const Predictor = struct {
             for ([_]*const engine.Operand{ &s.a, &s.b, &s.s }) |o| want(wanted, o);
             for (s.choices) |*o| want(wanted, o);
         }
-        for (wanted, register_of) |on, source| if (on and source != nothing and e.registers[source].d.width == 1) p.addRunner(source);
+        for (wanted, register_of) |on, source| if (on and source != nothing and e.registers[source].d.width == 1 and !e.registers[source].fleeting) p.addRunner(source);
     }
 
     const nothing = std.math.maxInt(u32);
@@ -171,6 +171,9 @@ pub const Predictor = struct {
         p.continues = p.arrive(r, clock);
         p.fresh = true;
         copy.engine.restore(r.engine.values);
+        // Their values do not matter here.  But if they were different at every start, the
+        // formulas would seem to be old each time.
+        for (p.plain.registers) |*x| if (x.fleeting) @memset(copy.engine.values[x.q..][0..engine.wordsFor(x.d.width)], 0);
         @memcpy(p.levels, r.levels);
         copy.random_value = r.random_value;
         p.clock = clock;
@@ -249,6 +252,7 @@ pub const Predictor = struct {
     pub fn check(p: *Predictor, real: []const u64, predicted: []const u64) bool {
         var equal = true;
         for (p.plain.registers, p.misses, p.recent, 0..) |*r, *misses, *recent, i| {
+            if (r.fleeting) continue;
             if (sameWords(real, predicted, r.q, r.d.width)) continue;
             equal = false;
             misses.* += 1;
@@ -278,10 +282,10 @@ pub const Predictor = struct {
     }
 };
 
-/// Whether two states of a design are the same.  Everything else in the values
-/// follows from the registers, memories and inputs.
+/// Whether two states of a design are the same, apart from fleeting registers.
+/// Everything else in the values follows from the registers, memories and inputs.
 pub fn same(e: *const Engine, a: []const u64, b: []const u64) bool {
-    for (e.registers) |*r| if (!sameWords(a, b, r.q, r.d.width)) return false;
+    for (e.registers) |*r| if (!r.fleeting and !sameWords(a, b, r.q, r.d.width)) return false;
     return sameMemories(e, a, b);
 }
 
@@ -328,7 +332,7 @@ pub const Watch = struct {
     }
 
     pub fn finish(w: *const Watch, p: *Predictor) void {
-        for (w.changes, w.feedback, 0..) |n, feedback, i| if (feedback and n > 1) p.addRunner(i);
+        for (w.changes, w.feedback, 0..) |n, feedback, i| if (feedback and n > 1 and !p.plain.registers[i].fleeting) p.addRunner(i);
     }
 };
 

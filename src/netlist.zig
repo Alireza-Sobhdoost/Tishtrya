@@ -119,6 +119,8 @@ pub const Cell = struct {
     kind: Kind,
     pins: []const Pin,
     params: []const Param,
+    /// Proven: the old value of this register never matters, see fleeting.zig.
+    fleeting: bool = false,
 
     pub fn pin(c: *const Cell, name: []const u8) []const Bit {
         for (c.pins) |p| if (std.mem.eql(u8, p.name, name)) return p.bits;
@@ -184,7 +186,12 @@ const FileModule = struct {
     cells: json.ArrayHashMap(FileCell) = .{},
     netnames: json.ArrayHashMap(FileNet) = .{},
 };
-const File = struct { modules: json.ArrayHashMap(FileModule) };
+const File = struct {
+    modules: json.ArrayHashMap(FileModule),
+    /// The names of cells, written by fleeting.zig
+    tishtrya_fleeting: []const []const u8 = &.{},
+};
+pub const fleeting_key = "tishtrya_fleeting";
 
 /// Everything returned lives in `arena`.
 pub fn load(arena: Allocator, text: []const u8, problem: *Problem) !Netlist {
@@ -201,6 +208,10 @@ pub fn load(arena: Allocator, text: []const u8, problem: *Problem) !Netlist {
     const cells = try arena.alloc(Cell, module.cells.map.count());
     for (cells, module.cells.map.keys(), module.cells.map.values()) |*c, name, *f|
         c.* = try loadCell(arena, name, f, problem);
+    for (file.tishtrya_fleeting) |name| {
+        const i = module.cells.map.getIndex(name) orelse return problem.set(arena, "there is no register {s}", .{name});
+        cells[i].fleeting = true;
+    }
 
     const ports = try arena.alloc(Port, module.ports.map.count());
     for (ports, module.ports.map.keys(), module.ports.map.values()) |*p, name, f| {

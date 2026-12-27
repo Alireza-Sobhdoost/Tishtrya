@@ -59,13 +59,7 @@ pub fn write(arena: Allocator, e: *const Engine, record: ?*const cuts.Record, gr
 
     var words: std.ArrayList(u32) = .empty;
     var places: std.ArrayList(Place) = .empty;
-    for (e.registers) |*r| {
-        const at = w.values.at(r.q, r.d.width);
-        for (0..engine.wordsFor(r.d.width)) |i| {
-            try words.append(arena, r.q + @as(u32, @intCast(i)));
-            try places.append(arena, .{ .at = at + @as(u32, @intCast(8 * i)), .size = lastSize(r.d.width, i) });
-        }
-    }
+    for (e.registers) |*r| if (!r.fleeting) try w.keep(r, &words, &places);
     // Memories go after everything else.
     var head: std.Io.Writer.Allocating = .init(arena);
     try head.writer.print("// Written by tishtrya.\n#define ACTIVE_WORDS {d}\n#define TEXT_WORDS {d}\n", .{ @max(1, w.active_words), @max(1, text_words) });
@@ -80,6 +74,7 @@ pub fn write(arena: Allocator, e: *const Engine, record: ?*const cuts.Record, gr
         };
     }
     const compared: u32 = @intCast(words.items.len);
+    for (e.registers) |*r| if (r.fleeting) try w.keep(r, &words, &places);
     for (e.clocks) |*k| {
         try words.append(arena, k.previous);
         try places.append(arena, .{ .at = w.values.at(k.previous, 1), .size = 1 });
@@ -508,6 +503,15 @@ const Writer = struct {
             try w.w.writeAll("    return changed;\n}\n");
         }
         return lists;
+    }
+
+    /// The words of a register belong to the state of a piece.
+    fn keep(w: *Writer, r: *const engine.Register, words: *std.ArrayList(u32), places: *std.ArrayList(Place)) !void {
+        const at = w.values.at(r.q, r.d.width);
+        for (0..engine.wordsFor(r.d.width)) |i| {
+            try words.append(w.arena, r.q + @as(u32, @intCast(i)));
+            try places.append(w.arena, .{ .at = at + @as(u32, @intCast(8 * i)), .size = lastSize(r.d.width, i) });
+        }
     }
 
     fn anyLoads(w: *const Writer, registers: []const u32) bool {

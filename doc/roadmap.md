@@ -9,9 +9,9 @@ Decisions marked *proposed* are not final. Measurements are from
 | 1 | Netlist loader and CPU/GPU split report | done |
 | 2 | CPU engine that matches GHDL on every clock | done |
 | 3 | First live view: screen, buttons, interface for agents | done, sound follows |
-| 4 | CUDA engine: whole pictures, and many runs | next |
-| 5 | Comparison with a real board | |
-| 6 | Full app | |
+| 4 | CUDA engine: whole pictures, and many runs | nearly done, see [next steps](#next-steps) |
+| 5 | Comparison with a real board | waits for hardware |
+| 6 | Full app: one program with a window and a command line | |
 | 7 | AMD and integrated GPUs | |
 | 8 | Faster synthesis | |
 
@@ -434,21 +434,44 @@ thread instead of twelve:
 Not known yet: how well other designs can be predicted. A processor that computes all
 the time has few quiet clocks.
 
-After Phase 4 comes a **test of shooting** in Butterfly-Escape: hits, explosions and
-special balls, compared with GHDL. A shot at an empty field is already equal, in all
-72 pictures. Until then, no test hits a ball.
+**Shooting** in Butterfly-Escape was tested by hand in the window, and works. A shot at an
+empty field was also compared with GHDL: equal, in all 72 pictures. No automatic test
+hits a ball yet.
 
-## To do later
+### Measured: old values that do not matter
 
-Found by running a second project: a digital lock for a Posedge LogiX1 board (Spartan-6,
-24 MHz). It runs at the real speed on the CPU and on the GPU. Its `.ucf` file can be
-imported and its digits, which share their wires, can be read since then. Still missing:
+A second game, for a 24 MHz board, draws its balls in a loop. Its variables `dx` and `dy`
+always get a new value before they are used, but they are registers, and predicting them
+failed in every line of the picture. Now Yosys proves that their old value never matters,
+and they are not compared any more
+([how](codebase.md#registers-that-nobody-needs-to-predict)).
 
-| Missing | Details |
-| --- | --- |
-| **A `rising_edge` inside another one** | GHDL makes it a constant 0 without a word, and in simulation it never happens either. We could warn |
-| **Old values that do not matter** | In a drawing loop, `dx` gets a new value before each use, so its old value changes nothing. But we predict it, wrongly in every line of the picture, and throw the work away. Measured without `dx` and `dy`: the window reaches the 24 M clocks/s of the board instead of 4 M. Yosys can prove it: two copies of the logic behind these registers, with different old values, always agree (2.3 s; with the whole design around it, no answer in 80 s). For `shot_dx`, which matters, it finds a difference |
-| **Advice for the author** | People and AI agents who write VHDL with Tishtrya should hear early what is wasteful, not only what is wrong: a report after each change with warnings, size, depth, and which logic works for nothing in most clocks. All three parts of that exist or are measured already, but not in one place. Power would first be an estimate from how often signals change |
-| **Work for nothing** | A maze game makes its maze once, but its random number changes in every clock, and all the logic of the generator follows it. So 2400 steps are calculated per clock, and the CPU reaches 0.3 to 0.5 M clocks/s instead of 50 M |
-| **Digits of large designs** | With digits that share their wires, `look` runs up to 1/50 second of the board ahead. That can take a while for a large design, and the window then shows them later |
-| **Play a recording in the window** | Today only `serve` can play it, and shows nothing |
+| | Before | Now |
+| --- | ---: | ---: |
+| Window on the GPU, clocks per second, nobody plays | 4.2 million | 24.0 million, the speed of the board |
+| The same with 45 button presses in 25 seconds | 3.8 million, with the proof only | 24.0 million, after a dip in the first seconds |
+| Time for the proof, once per netlist | | 2.9 seconds |
+
+Of 59 registers, exactly these two are proven. In a maze game and in a digital lock there
+is none, and looking for them takes 1.4 seconds or less.
+
+The proof alone was not enough. As soon as somebody played, the array of balls was
+predicted too. It depends on the counter that times the game, and the other way round, so
+both became one group that is too wide for a formula, and every piece was wrong. Worse,
+this was remembered for the next start. Now each register of such a group is
+[watched alone](codebase.md#how-formulaszig-works).
+
+## Next steps
+
+| Order | What | State |
+| --- | --- | --- |
+| 1 | [Old values that do not matter](#measured-old-values-that-do-not-matter) | Done |
+| 2 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Next |
+| 3 | The last short standstills: the very first press, and a press that shows after 3 pictures instead of 2. Then Phase 4 is done | |
+| 4 | Sound | |
+| 5 | MCP, so that AI agents can write hardware with Tishtrya: a thin layer on the commands of `serve` | |
+| 6 | Advice for the author: warnings, size, depth and wasted work in one report | |
+| 7 | Phase 6: one app for everything, as a window and as a command line, with a better screen and waveforms | To be planned |
+| – | Phase 5: comparison with a real board | Waits for hardware |
+
+Smaller ideas and open problems are in [TODO.md](../TODO.md).
