@@ -22,6 +22,7 @@ const import = @import("import.zig");
 const tools = @import("tools.zig");
 const player = @import("player.zig");
 const project = @import("project.zig");
+const reads = @import("data.zig");
 const run = @import("run.zig");
 const serve = @import("serve.zig");
 const template = @import("template.zig");
@@ -822,6 +823,7 @@ pub const Host = struct {
             p.file.board = try dupe(keep, p.file.board);
             try h.check(arena, &p, problem);
         };
+        p.data = try reads.copy(keep, p.data);
 
         x.options = .{ .clocks = 0 };
         if (p.file.board) |b| x.options.board = try p.path(keep, b);

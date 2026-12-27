@@ -323,8 +323,12 @@ check_cli() {
     says 'is open' open program/rtl/lamps.vhd --paused
     says 'done' run 3
     says 'led.*4' read led
-    sleep 0.01
+    says 'done' run 2ms
+    sleep 1
     printf '%s\n' 10000000 01000000 00100000 00010000 > program/program.data
+    # Without asking for it, by the thread that looks at the files all the time
+    for _ in $(seq 60); do t do '{"do":"status"}' | grep -q '"files_changed":true' && break; sleep 0.05; done
+    says '"files_changed":true' do '{"do":"status"}'
     says 'is open' build --paused
     says 'done' run 3
     says 'led.*32' read led

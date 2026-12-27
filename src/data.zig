@@ -37,6 +37,16 @@ pub fn find(io: Io, arena: Allocator, sources: []const []const u8) ![]const Data
     return found.items;
 }
 
+/// For somebody who needs the list longer than `find` had its memory.
+pub fn copy(arena: Allocator, list: []const Data) ![]const Data {
+    const to = try arena.dupe(Data, list);
+    for (to) |*x| {
+        x.name = try arena.dupe(u8, x.name);
+        x.path = try arena.dupe(u8, x.path);
+    }
+    return to;
+}
+
 /// Puts those that GHDL would not find into its folder, under the name in the VHDL.
 pub fn bring(io: Io, arena: Allocator, list: []const Data, folder: []const u8) !void {
     for (list) |x| {
