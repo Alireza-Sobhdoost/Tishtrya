@@ -175,6 +175,20 @@ check_cells() {
     fi
 }
 
+# Digits that share their wires, with a board file made from a .ucf file.
+check_digits() {
+    mkdir "$work/digits" && cd "$work/digits"
+    "$root/scripts/netlist.sh" dut dut.json "$root/tests/digits.vhd"
+    "$root/zig-out/bin/tishtrya" import "$root/tests/digits.ucf" board.zon
+    local mode
+    for mode in everything changed compiled; do
+        printf '%s\n' '{"do":"run","clocks":100}' '{"do":"look"}' '{"do":"press","name":"btn"}' '{"do":"run","clocks":2345}' '{"do":"look"}' |
+            "$root/zig-out/bin/tishtrya" serve dut.json --board board.zon --mode $mode > $mode.txt
+        grep '"digit0":"0","digit1":"0","digit2":"C.","digit3":"-"' $mode.txt
+        grep '"digit0":"1","digit1":"0","digit2":"C.","digit3":"-"' $mode.txt
+    done
+}
+
 # A register without a formula: nothing may go wrong, and predicting must stop to jump.
 # What was learned must be used by the second run.
 check_chaos() {
@@ -235,6 +249,8 @@ done
 formulas=$!
 ( set -e; check_chaos ) > "$work/chaos.log" 2>&1 &
 chaos=$!
+( set -e; check_digits ) > "$work/digits.log" 2>&1 &
+digits=$!
 cell_pids=()
 for seed in 1 2 3; do
     ( set -e; check_cells $seed ) > "$work/cells$seed.log" 2>&1 &
@@ -263,6 +279,14 @@ if wait $chaos; then
 else
     echo "chaos: FAILED"
     sed 's/^/    /' "$work/chaos.log" | tail -20
+    failed=1
+fi
+
+if wait $digits; then
+    echo "digits: right, although they share their wires"
+else
+    echo "digits: FAILED"
+    sed 's/^/    /' "$work/digits.log" | tail -20
     failed=1
 fi
 

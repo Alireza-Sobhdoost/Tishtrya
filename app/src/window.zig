@@ -16,7 +16,7 @@ const usage =
     \\Show a design on a virtual board.
     \\
     \\  --board FILE     the board; without one there is no screen and no button
-    \\  --pins FILE      your .qsf, .xdc, .lpf or .pcf file, if your names differ
+    \\  --pins FILE      your .qsf, .xdc, .ucf, .lpf or .pcf file, if your names differ
     \\  --mode MODE      compiled (default), changed or everything
     \\  --clock NAME     input that is the clock
     \\

@@ -13,19 +13,21 @@ const Active = board.Active;
 pub const usage =
     \\       tishtrya import PINFILE BOARD.zon [options]
     \\
-    \\Make a board file from a .qsf, .xdc, .lpf or .pcf file.
+    \\Make a board file from a .qsf, .xdc, .ucf, .lpf or .pcf file.
     \\
     \\  --name TEXT              name of the board
     \\  --mhz N                  speed of the clocks, if the file does not say it
     \\  --low A,B,...            these ports are on when they are 0
     \\  --high A,B,...           these ports are on when they are 1
+    \\  --first-digit left       if digits share their wires: digit 0 is on the left
     \\
     \\
 ;
 
-const Options = struct { name: ?[]const u8 = null, mhz: ?u64 = null, low: []const u8 = "", high: []const u8 = "" };
+const Options = struct { name: ?[]const u8 = null, mhz: ?u64 = null, low: []const u8 = "", high: []const u8 = "", first_digit: Side = .right };
+const Side = enum { left, right };
 
-const Kind = enum { clock, reset, button, @"switch", led, digit, hsync, vsync, red, green, blue, other };
+const Kind = enum { clock, reset, button, @"switch", led, digit, select, hsync, vsync, red, green, blue, other };
 
 /// A port with all its bits, in order.
 const Port = struct {
@@ -45,17 +47,18 @@ pub fn run(io: std.Io, arena: Allocator, args: []const [:0]const u8, problem: *n
     var o: Options = .{};
     var i: usize = 2;
     while (i < args.len) : (i += 2) {
-        const Name = enum { @"--name", @"--mhz", @"--low", @"--high" };
+        const Name = enum { @"--name", @"--mhz", @"--low", @"--high", @"--first-digit" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return false) {
             .@"--name" => o.name = args[i + 1],
             .@"--mhz" => o.mhz = std.fmt.parseInt(u64, args[i + 1], 10) catch return false,
             .@"--low" => o.low = args[i + 1],
             .@"--high" => o.high = args[i + 1],
+            .@"--first-digit" => o.first_digit = std.meta.stringToEnum(Side, args[i + 1]) orelse return false,
         }
     }
     const from = args[0];
     const to = args[1];
-    const format = pinfile.formatOf(from) orelse return fail(arena, problem, "{s} is not a .qsf, .xdc, .lpf or .pcf file", .{from});
+    const format = pinfile.formatOf(from) orelse return fail(arena, problem, "{s} is not a .qsf, .xdc, .ucf, .lpf or .pcf file", .{from});
     const text = std.Io.Dir.cwd().readFileAlloc(io, from, arena, .limited(1 << 26)) catch |e|
         return fail(arena, problem, "cannot read {s}: {s}", .{ from, @errorName(e) });
     const pins = try pinfile.parse(arena, format, text);
@@ -115,15 +118,26 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
     if (clocks == 0) return fail(arena, problem, "no port looks like a clock (CLOCK_50, clk, ...)", .{});
     try w.writeAll("    },\n");
 
-    // Digits that share their wires need the engine to follow the scanning.
-    const scanned = for (ports) |*p| {
-        if (one(try std.ascii.allocLowerString(arena, p.name), &.{ "an", "anode", "anodes", "dig", "digit_sel" })) break true;
-    } else false;
+    // Digits that share their wires: one port for the segments, and one bit per digit.
+    const turns = try turnsOf(arena, ports);
+    var segments: ?*Port = null;
     var left_digits = false;
-    if (scanned) for (ports) |*p| if (p.kind == .digit) {
-        p.kind = .other;
-        left_digits = true;
-    };
+    if (turns.len != 0) {
+        for (ports) |*p| if (p.kind == .digit) {
+            if (segments != null) left_digits = true;
+            segments = p;
+        };
+        // With several of them, the file does not say what belongs together.
+        if (left_digits) {
+            for (ports) |*p| if (p.kind == .digit) {
+                p.kind = .other;
+            };
+            segments = null;
+        }
+        if (segments == null) for (ports) |*p| if (p.kind == .select) {
+            p.kind = .other;
+        };
+    }
 
     // Only one reset: the first.
     var reset: ?*Port = null;
@@ -138,7 +152,7 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
 
     inline for (.{ .{ Kind.button, "buttons" }, .{ Kind.@"switch", "switches" }, .{ Kind.led, "leds" }, .{ Kind.digit, "digits" } }) |list| {
         var any = false;
-        for (ports) |*p| if (p.kind == list[0]) {
+        for (ports) |*p| if (p.kind == list[0] and p != segments) {
             if (!any) try w.writeAll("    ." ++ list[1] ++ " = .{\n");
             any = true;
             const active = levelOf(o, p);
@@ -158,6 +172,21 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
                 try w.writeAll(" },\n");
             }
             try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ @tagName(p.kind), p.name, count, @tagName(active) });
+        };
+        if (list[0] == .digit) if (segments) |p| {
+            const active = levelOf(o, p);
+            const select_active = levelOf(o, turns[0].port);
+            try w.writeAll("    .digits = .{\n");
+            // The window has the first part of a kind on the right.
+            for (0..turns.len) |number| {
+                const x = turns[if (o.first_digit == .left) turns.len - 1 - number else number];
+                try w.print("        .{{ .name = \"digit{d}\", .pin = \"{f}\", .active = .{s}, .select = \"{f}\", .select_active = .{s} }},\n", .{
+                    number, std.zig.fmtString(p.name), @tagName(active), std.zig.fmtString(x.bit.name), @tagName(select_active),
+                });
+            }
+            any = true;
+            try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ "digit", p.name, turns.len, @tagName(active) });
+            try report.print("  {s:<10}{s:<14}says whose turn it is, active {s}\n", .{ "", turns[0].port.name, @tagName(select_active) });
         };
         if (any) try w.writeAll("    },\n");
     }
@@ -190,9 +219,29 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
         skipped = true;
     };
     if (skipped) try report.writeAll("\n");
-    if (left_digits) try report.writeAll("The digits share their wires, which is not possible yet.\n");
+    if (left_digits) try report.writeAll("The digits share their wires, but the file does not say which belong together.\nYou can add them to the board file by hand.\n");
+    if (segments != null and turns.len > 1) try report.print("\n{s} is taken as the digit on the {s}. If it is on the other side, use --first-digit {s}.\n", .{
+        turns[0].bit.name, @tagName(o.first_digit), if (o.first_digit == .right) "left" else "right",
+    });
     try report.writeAll("\nPlease check the active levels: a pin file does not contain them.\nIf one is wrong, run this again with --low or --high.\n");
     if (guessed_speed) try report.writeAll("The clock speeds come from the names. If one is wrong, use --mhz.\n");
+}
+
+const Turn = struct { port: *const Port, bit: Port.Bit, number: u32 };
+
+/// The bits that select a digit, the lowest number first.  They are one port, or several.
+fn turnsOf(arena: Allocator, ports: []const Port) ![]Turn {
+    var turns: std.ArrayList(Turn) = .empty;
+    for (ports) |*p| if (p.kind == .select) for (p.bits.items) |b| {
+        const digits = std.mem.trimStart(u8, p.name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_");
+        try turns.append(arena, .{ .port = p, .bit = b, .number = b.index orelse std.fmt.parseInt(u32, digits, 10) catch 0 });
+    };
+    std.mem.sort(Turn, turns.items, {}, struct {
+        fn earlier(_: void, a: Turn, b: Turn) bool {
+            return a.number < b.number;
+        }
+    }.earlier);
+    return turns.items;
 }
 
 fn collect(arena: Allocator, pins: *const pinfile.PinFile) ![]Port {
@@ -228,6 +277,7 @@ fn kindOf(arena: Allocator, p: *const Port) !Kind {
     if (one(word, &.{ "sw", "switch", "switches", "dip", "dip_sw", "dipsw" })) return .@"switch";
     if (starts(word, &.{"led"})) return .led;
     if (one(word, &.{ "hex", "seg", "sseg", "seven_seg" }) and (bits == 7 or bits == 8)) return .digit;
+    if (one(word, &.{ "an", "anode", "anodes", "dig", "digit_sel", "seg_sel" })) return .select;
 
     const signal = std.mem.trimStart(u8, if (std.mem.startsWith(u8, lower, "vga")) lower[3..] else lower, "_");
     if (one(signal, &.{ "hs", "hsync", "h_sync" })) return .hsync;
@@ -257,7 +307,7 @@ fn levelOf(o: *const Options, p: *const Port) Active {
         .reset => if (std.ascii.endsWithIgnoreCase(p.name, "n") or std.ascii.startsWithIgnoreCase(p.name, "n")) .low else .high,
         // Terasic's names for parts that are on at 0.
         .button => if (std.ascii.startsWithIgnoreCase(p.name, "key")) .low else .high,
-        .digit => .low,
+        .digit, .select => .low,
         else => .high,
     };
 }
@@ -341,4 +391,27 @@ test "a pin file becomes a board file that can be read" {
     try std.testing.expectEqual(null, f.screen);
     try std.testing.expectEqual(10, f.locations.len);
     try std.testing.expect(std.mem.indexOf(u8, report.written(), "Left out: hsync, uart_tx") != null);
+}
+
+test "digits that share their wires" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.Io.Writer.Allocating = .init(a);
+    for (0..7) |i| try text.writer.print("NET \"seg<{d}>\" LOC = A{d};\n", .{ i, i });
+    try text.writer.writeAll("NET \"an<1>\" LOC = B1;\nNET \"an<0>\" LOC = B0;\nNET clk LOC = C1;\n");
+    const pins = try pinfile.parse(a, .ucf, text.written());
+    var problem: nl.Problem = .{};
+    for ([_]Side{ .right, .left }) |side| {
+        var written: std.Io.Writer.Allocating = .init(a);
+        var report: std.Io.Writer.Allocating = .init(a);
+        try convert(a, &pins, &.{ .name = "x", .mhz = 24, .first_digit = side }, &written.writer, &report.writer, &problem);
+        const f = try board.parseFile(a, written.written(), &problem);
+        try std.testing.expectEqual(2, f.digits.len);
+        try std.testing.expectEqualStrings("digit0", f.digits[0].name);
+        try std.testing.expectEqualStrings(if (side == .right) "an[0]" else "an[1]", f.digits[0].select.?);
+        try std.testing.expectEqualStrings("seg", f.digits[1].pin);
+        try std.testing.expectEqual(Active.low, f.digits[1].select_active);
+        try std.testing.expectEqual(10, f.locations.len);
+    }
 }

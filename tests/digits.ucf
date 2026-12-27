@@ -1,0 +1,16 @@
+# The pins of tests/digits.vhd, as ISE would have them.
+NET "clk" LOC = "P50" | TNM_NET = "clk";
+TIMESPEC "TS_clk" = PERIOD "clk" 1000 ns HIGH 50%;
+NET "btn" LOC = "P78";
+NET "seg<0>" LOC = "P1";
+NET "seg<1>" LOC = "P2";
+NET "seg<2>" LOC = "P3";
+NET "seg<3>" LOC = "P4";
+NET "seg<4>" LOC = "P5";
+NET "seg<5>" LOC = "P6";
+NET "seg<6>" LOC = "P7";
+NET "seg<7>" LOC = "P8";
+NET "an<0>" LOC = "P20";
+NET "an<1>" LOC = "P21";
+NET "an<2>" LOC = "P22";
+NET "an<3>" LOC = "P23";

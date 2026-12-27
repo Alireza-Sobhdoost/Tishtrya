@@ -24,7 +24,7 @@ pub const usage =
     \\
     \\  --board FILE             use the clocks, reset and buttons of a board file
     \\  --pins FILE              which port of the design is which pin of the board;
-    \\                           needed only if the names differ.  Takes the .qsf, .xdc,
+    \\                           needed only if the names differ.  Takes the .qsf, .xdc, .ucf,
     \\                           .lpf or .pcf file of your project, or our own .zon
     \\  --press NAME             press a button or switch of the board
     \\  --press NAME@A-B         the same, only in clocks A to B

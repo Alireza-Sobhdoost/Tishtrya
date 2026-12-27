@@ -93,6 +93,7 @@ tishtrya board game.json boards/de0-cv.zon Butterfly_Escape.qsf
 | --- | --- |
 | `.qsf` | Quartus |
 | `.xdc` | Vivado |
+| `.ucf` | ISE, for Spartan-6 and older |
 | `.lpf` | Lattice tools, nextpnr-ecp5 |
 | `.pcf` | iCE40 tools |
 
@@ -135,7 +136,7 @@ screen adjusts itself, like a real monitor.
 | Option | Meaning |
 | --- | --- |
 | `--board FILE` | The board |
-| `--pins FILE` | Your `.qsf`, `.xdc`, `.lpf` or `.pcf` file, or a pins file, if your names differ |
+| `--pins FILE` | Your `.qsf`, `.xdc`, `.ucf`, `.lpf` or `.pcf` file, or a pins file, if your names differ |
 | `--press KEY2@A-B` | Hold a button, or switch on a switch, from clock A to B |
 | `--press SW0` | The same, all the time |
 | `--mode compiled` | Fastest. The first run of a design first builds it, which took 26 seconds for Butterfly-Escape |
@@ -257,6 +258,7 @@ them. If something is wrong, delete the file and run it again with:
 | --- | --- |
 | `--low KEY,LEDR` | These are pressed or lit when they are 0 |
 | `--high KEY` | These when they are 1 |
+| `--first-digit left` | Digits that share their wires: digit 0 is on the left |
 | `--mhz 25` | Speed of the clocks, if the file does not say it |
 
 If the maker's file has a `#` in front of every line, remove it from the lines
@@ -273,6 +275,19 @@ You can also change the board file by hand:
 | `leds`, `digits` | Name and pin. A digit has 7 or 8 bits, and segment a (top) is bit 0 |
 | `screen` | VGA pins: `hsync`, `vsync`, `red`, `green`, `blue` |
 | `locations` | Where every pin is on the chip. Needed to use a `.qsf` or similar file |
+
+**Digits that share their wires** have the same `pin`, and `select` says whose turn it is:
+
+```
+.digits = .{
+    .{ .name = "digit0", .pin = "seg", .active = .low, .select = "an[0]", .select_active = .low },
+    .{ .name = "digit1", .pin = "seg", .active = .low, .select = "an[1]", .select_active = .low },
+},
+```
+
+`tishtrya import` writes this if it finds one port for the segments and one called `an` or
+similar. It takes bit 0 as the digit on the right. If it is on the left of your board, add
+`--first-digit left`. The first digit in the file is shown on the right.
 
 Only `name` and `clocks` are required. `active = .low` means that 0 is pressed
 or lit; without it, 1 is.

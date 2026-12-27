@@ -1,10 +1,10 @@
 //! Reads the pin files of the usual FPGA tools: .qsf (Quartus), .xdc (Vivado),
-//! .lpf (Lattice, nextpnr-ecp5) and .pcf (iCE40).  They say which port of a
+//! .ucf (ISE), .lpf (Lattice, nextpnr-ecp5) and .pcf (iCE40).  They say which port of a
 //! design is at which pin of the chip.  Everything else in them is skipped.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-pub const Format = enum { qsf, xdc, lpf, pcf };
+pub const Format = enum { qsf, xdc, ucf, lpf, pcf };
 
 pub const Location = struct { port: []const u8, at: []const u8 };
 pub const Speed = struct { port: []const u8, hz: u64 };
@@ -34,8 +34,11 @@ pub fn parse(arena: Allocator, format: Format, text: []const u8) !PinFile {
     var file: PinFile = .{};
     var locations: std.ArrayList(Location) = .empty;
     var speeds: std.ArrayList(Speed) = .empty;
+    // Only .ucf: names for groups of nets, which can have a speed.
+    var groups: std.ArrayList(struct { name: []const u8, port: []const u8 }) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
+    while (lines.next()) |whole| {
+        const line = if (format == .ucf) try plain(arena, whole) else whole;
         const words = try split(arena, line);
         for (words, 0..) |word, i| {
             const rest = words[i + 1 ..];
@@ -57,6 +60,18 @@ pub fn parse(arena: Allocator, format: Format, text: []const u8) !PinFile {
                     const period = std.fmt.parseFloat(f64, after(rest, "-period") orelse continue) catch continue;
                     const port = after(rest, "get_ports") orelse continue;
                     if (hertz(1000 / period)) |hz| try speeds.append(arena, .{ .port = port, .hz = hz });
+                },
+                // NET "clk" LOC = "P50" | PERIOD = 20 ns;  or, with a name for the clock:
+                // NET "clk" TNM_NET = "c";  TIMESPEC "TS_c" = PERIOD "c" 50 MHz;
+                .ucf => if (is(word, "NET") and rest.len >= 2) {
+                    const more = until(rest[1..], "NET");
+                    if (after(more, "LOC")) |at| try locations.append(arena, .{ .port = rest[0], .at = at });
+                    if (after(more, "TNM_NET") orelse after(more, "TNM")) |name| try groups.append(arena, .{ .name = name, .port = rest[0] });
+                    if (more.len != 0 and !has(more, "TIMESPEC")) if (speedAfter(more, "PERIOD")) |hz| try speeds.append(arena, .{ .port = rest[0], .hz = hz });
+                } else if (is(word, "TIMESPEC")) {
+                    const name = after(rest, "PERIOD") orelse continue;
+                    const hz = speedAfter(rest, name) orelse continue;
+                    for (groups.items) |g| if (is(g.name, name)) try speeds.append(arena, .{ .port = g.port, .hz = hz });
                 },
                 .lpf => if (is(word, "LOCATE")) {
                     const port = after(rest, "COMP") orelse continue;
@@ -88,6 +103,47 @@ fn is(a: []const u8, b: []const u8) bool {
 fn after(words: []const []const u8, name: []const u8) ?[]const u8 {
     for (words, 1..) |w, i| if (is(w, name)) return if (i < words.len) words[i] else null;
     return null;
+}
+
+fn has(words: []const []const u8, name: []const u8) bool {
+    for (words) |w| if (is(w, name)) return true;
+    return false;
+}
+
+fn until(words: []const []const u8, name: []const u8) []const []const u8 {
+    for (words, 0..) |w, i| if (is(w, name)) return words[0..i];
+    return words;
+}
+
+/// The number after a word: "20 ns", "20ns", "50 MHz".  Without a unit it is nanoseconds.
+fn speedAfter(words: []const []const u8, name: []const u8) ?u64 {
+    const at = for (words, 0..) |w, i| {
+        if (is(w, name)) break i + 1;
+    } else return null;
+    if (at >= words.len) return null;
+    const word = words[at];
+    const end = for (word, 0..) |c, i| {
+        if (!std.ascii.isDigit(c) and c != '.') break i;
+    } else word.len;
+    const number = std.fmt.parseFloat(f64, word[0..end]) catch return null;
+    const unit = if (end != word.len) word[end..] else if (at + 1 < words.len) words[at + 1] else "";
+    if (is(unit, "MHz")) return hertz(number);
+    if (is(unit, "kHz")) return hertz(number / 1000);
+    if (is(unit, "ps")) return hertz(1e6 / number);
+    if (is(unit, "us")) return hertz(1 / number);
+    return hertz(1000 / number);
+}
+
+/// A line of a .ucf file, written like the others.
+fn plain(arena: Allocator, line: []const u8) ![]const u8 {
+    const copy = try arena.dupe(u8, line);
+    for (copy) |*c| c.* = switch (c.*) {
+        '=', '|' => ' ',
+        '<', '(' => '[',
+        '>', ')' => ']',
+        else => c.*,
+    };
+    return copy;
 }
 
 fn hertz(mhz: f64) ?u64 {
@@ -133,6 +189,14 @@ test "reads every format" {
             \\set_property IOSTANDARD LVCMOS33 [get_ports {key[0]}]
         },
         .{
+            .ucf,
+            \\# NET "nothing" LOC = A1;
+            \\NET "clk" LOC = "M9" | IOSTANDARD = LVCMOS33;
+            \\NET "clk" TNM_NET = sys;
+            \\TIMESPEC TS_sys = PERIOD "sys" 40 ns HIGH 50%;
+            \\NET "key<0>" LOC=U7 | PULLUP; # a button
+        },
+        .{
             .lpf,
             \\// LOCATE COMP "nothing" SITE "A1";
             \\LOCATE COMP "clk" SITE "M9"; IOBUF PORT "clk" IO_TYPE=LVCMOS33;
@@ -154,6 +218,8 @@ test "reads every format" {
             try std.testing.expectEqualStrings("5CEBA4F23C7", p.chip.?);
         } else try std.testing.expectEqual(25_000_000, p.speedOf("CLK").?);
     }
+    for ([_][]const u8{ "NET clk PERIOD = 40ns;", "NET \"clk\" LOC = P50 | PERIOD = 25 MHz HIGH 50%;" }) |line|
+        try std.testing.expectEqual(25_000_000, (try parse(arena.allocator(), .ucf, line)).speedOf("clk").?);
     try std.testing.expectEqual(Format.lpf, formatOf("a/b.LPF").?);
     try std.testing.expectEqual(null, formatOf("pins.zon"));
 }

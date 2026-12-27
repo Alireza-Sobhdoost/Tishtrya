@@ -9,6 +9,7 @@
 const std = @import("std");
 const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
+const digits = @import("digits.zig");
 const engine = @import("engine.zig");
 const board = @import("board.zig");
 const png = @import("png.zig");
@@ -96,6 +97,8 @@ pub const Session = struct {
     many: ?*pieces.Pieces = null,
     /// The same in gpu mode.
     on_gpu: ?*Ahead = null,
+    /// The same, for digits that share their wires.
+    looker: ?digits.Looker = null,
 
     fn fail(s: *Session, scratch: Allocator, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
         s.problem.text = try std.fmt.allocPrint(scratch, fmt, args);
@@ -250,11 +253,15 @@ pub const Session = struct {
         return s.r.engine.get(p.pin.port) & p.pin.mask() == p.bits(true);
     }
 
-    /// The lit segments of a digit.  Bit 0 is segment a, bit 7 the point.
-    pub fn segments(s: *const Session, p: *const board.Part) u8 {
-        const all = p.pin.mask() >> p.pin.shift;
-        const levels = s.r.engine.get(p.pin.port) >> p.pin.shift & all;
-        return @intCast(if (p.active == .high) levels else levels ^ all);
+    /// The lit segments of every digit.  Bit 0 is segment a, bit 7 the point.
+    pub fn readDigits(s: *Session, lit: []u8) !void {
+        const b = &s.r.board.?;
+        if (!digits.share(b)) {
+            for (b.digits, lit) |*p, *to| to.* = digits.segments(&s.r, p);
+            return;
+        }
+        if (s.looker == null) s.looker = try .init(s.arena, &s.r);
+        s.looker.?.look(&s.r, s.clock, lit);
     }
 
     fn look(s: *Session, out: *Json) !void {
@@ -265,10 +272,12 @@ pub const Session = struct {
         try out.endObject();
         try out.objectField("digits");
         try out.beginObject();
-        for (b.digits) |*p| {
+        var lit: [64]u8 = undefined;
+        try s.readDigits(lit[0..b.digits.len]);
+        for (b.digits, lit[0..b.digits.len]) |*p, segments| {
             try out.objectField(p.name);
             var buffer: [8]u8 = undefined;
-            try out.write(digitText(s.segments(p), &buffer));
+            try out.write(digitText(segments, &buffer));
         }
         try out.endObject();
         try out.objectField("pressed");
@@ -534,9 +543,9 @@ fn toNumber(v: std.json.Value) ?u64 {
 /// What a person reads on a digit, or the names of the lit segments.  Bit 0 is
 /// segment a, bit 7 the point.
 fn digitText(lit: u8, buffer: *[8]u8) []const u8 {
-    const shapes = [_]u8{ 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x77, 0x7C, 0x39, 0x5E, 0x79, 0x71, 0x40, 0x00 };
+    const shapes = [_]u8{ 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x77, 0x7C, 0x39, 0x5E, 0x79, 0x71, 0x40, 0x00, 0x73, 0x76, 0x38, 0x3E };
     const point = lit & 0x80 != 0;
-    for (shapes, "0123456789AbCdEF- ") |shape, c| if (shape == lit & 0x7F) {
+    for (shapes, "0123456789AbCdEF- PHLU") |shape, c| if (shape == lit & 0x7F) {
         buffer[0] = c;
         buffer[1] = '.';
         return buffer[0..if (point) 2 else 1];

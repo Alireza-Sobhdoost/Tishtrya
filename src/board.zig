@@ -30,7 +30,7 @@ pub const File = struct {
     leds: []const Named = &.{},
     /// Seven-segment digits.  Bit 0 is segment a (top), bit 6 is g (middle), an
     /// eighth bit is the point.
-    digits: []const Named = &.{},
+    digits: []const Digit = &.{},
     screen: ?Monitor = null,
     /// Where the pins are on the chip, bit by bit.
     locations: []const Location = &.{},
@@ -40,6 +40,8 @@ pub const File = struct {
     /// Active during the first `clocks` clocks.
     pub const Reset = struct { pin: []const u8, active: Active = .high, clocks: u64 = 4 };
     pub const Named = struct { name: []const u8, pin: []const u8, active: Active = .high };
+    /// Digits that share their wires have the same `pin`, and `select` says whose turn it is.
+    pub const Digit = struct { name: []const u8, pin: []const u8, active: Active = .high, select: ?[]const u8 = null, select_active: Active = .high };
     pub const Monitor = struct { hsync: []const u8, vsync: []const u8, red: []const u8, green: []const u8, blue: []const u8 };
 };
 
@@ -62,6 +64,17 @@ pub const Part = struct {
     name: []const u8,
     pin: Pin,
     active: Active,
+    /// Only for digits that share their wires: on while it is this one's turn.
+    select: ?Select = null,
+
+    pub const Select = struct {
+        pin: Pin,
+        active: Active,
+
+        pub fn bits(x: *const Select, on: bool) u64 {
+            return if (on == (x.active == .high)) x.pin.mask() else 0;
+        }
+    };
 
     /// The bits of the port when it is on or off.
     pub fn bits(p: *const Part, on: bool) u64 {
@@ -133,7 +146,14 @@ fn locate(arena: Allocator, f: *const File, p: *const pinfile.PinFile, e: *const
     var pins: std.ArrayList([]const u8) = .empty;
     for (f.clocks) |c| try pins.append(arena, c.pin);
     if (f.reset) |x| try pins.append(arena, x.pin);
-    for ([_][]const File.Named{ f.buttons, f.switches, f.leds, f.digits }) |list| for (list) |x| try pins.append(arena, x.pin);
+    for ([_][]const File.Named{ f.buttons, f.switches, f.leds }) |list| for (list) |x| try pins.append(arena, x.pin);
+    for (f.digits) |x| {
+        // Digits that share their wires name them all again.
+        for (pins.items) |pin| {
+            if (same(pin, x.pin)) break;
+        } else try pins.append(arena, x.pin);
+        if (x.select) |pin| try pins.append(arena, pin);
+    }
     if (f.screen) |s| try pins.appendSlice(arena, &.{ s.hsync, s.vsync, s.red, s.green, s.blue });
 
     var list: std.ArrayList(Connection) = .empty;
@@ -252,7 +272,7 @@ pub fn connect(arena: Allocator, f: *const File, connections: []const Connection
         .buttons = try r.parts(f.buttons, true, 1, 1),
         .switches = try r.parts(f.switches, true, 1, 1),
         .leds = try r.parts(f.leds, false, 1, 1),
-        .digits = try r.parts(f.digits, false, 7, 8),
+        .digits = try r.digits(f.digits),
         .screen = if (f.screen) |*s| try r.monitor(s) else null,
         .missing = undefined,
         .unused = try r.unused(),
@@ -290,6 +310,28 @@ const Reader = struct {
             if ((try r.names.getOrPut(r.arena, x.name)).found_existing) return r.fail("two parts are called {s}", .{x.name});
             const pin = if (inputs) try r.input(x.pin, least, most) else try r.find(x.pin, false, least, most);
             if (pin) |p| try to.append(r.arena, .{ .name = x.name, .pin = p, .active = x.active }) else try r.missing.append(r.arena, x.name);
+        }
+        return to.items;
+    }
+
+    fn digits(r: *Reader, from: []const File.Digit) ![]const Part {
+        if (from.len > 64) return r.fail("a board can have 64 digits, not {d}", .{from.len});
+        var to: std.ArrayList(Part) = .empty;
+        for (from) |x| {
+            if ((try r.names.getOrPut(r.arena, x.name)).found_existing) return r.fail("two parts are called {s}", .{x.name});
+            const pin = try r.find(x.pin, false, 7, 8);
+            const select = if (x.select) |text| try r.find(text, false, 1, 1) else null;
+            // Without its select pin, nobody can say what it shows.
+            if (pin == null or (x.select != null and select == null)) {
+                try r.missing.append(r.arena, x.name);
+                continue;
+            }
+            try to.append(r.arena, .{
+                .name = x.name,
+                .pin = pin.?,
+                .active = x.active,
+                .select = if (select) |p| .{ .pin = p, .active = x.select_active } else null,
+            });
         }
         return to.items;
     }
@@ -427,7 +469,13 @@ fn printParts(w: *std.Io.Writer, kind: []const u8, parts: []const Part, ports: a
     for (parts) |*p| {
         try w.print("  {s:<10}", .{kind});
         try printPin(w, ports, p.pin);
-        try w.print("{s}, active {s}\n", .{ p.name, @tagName(p.active) });
+        try w.print("{s}, active {s}", .{ p.name, @tagName(p.active) });
+        if (p.select) |x| {
+            try w.print(", its turn while {s}", .{ports[x.pin.port].name});
+            if (ports[x.pin.port].value.width != 1) try w.print("[{d}]", .{x.pin.shift});
+            try w.print(" is {d}", .{@intFromBool(x.active == .high)});
+        }
+        try w.writeByte('\n');
     }
 }
 

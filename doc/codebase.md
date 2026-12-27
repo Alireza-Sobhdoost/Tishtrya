@@ -34,7 +34,8 @@ Tishtrya/
 │   │   └── pieces.cu     the program of every GPU thread
 │   ├── operations.zig    what every kind of cell calculates, for that code
 │   ├── board.zig         connects a board to a design
-│   ├── pinfile.zig       reads .qsf, .xdc, .lpf and .pcf files
+│   ├── digits.zig        reads seven-segment digits, also those that share their wires
+│   ├── pinfile.zig       reads .qsf, .xdc, .ucf, .lpf and .pcf files
 │   ├── import.zig        the import command: pin file to board file
 │   ├── screen.zig        virtual VGA monitor: signals to pictures
 │   ├── png.zig           writes PNG files
@@ -63,6 +64,7 @@ Tishtrya/
 │   ├── play.jsonl        a recording for the serve command
 │   ├── formulas.vhd      a design with a register for every kind of formula
 │   ├── chaos.vhd         a design with a register that has no formula
+│   ├── digits.vhd, .ucf  four digits that share their wires, and their pin file
 │   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
 │   └── expected/         the report expected for each design
 ├── doc/
@@ -132,7 +134,8 @@ Tishtrya/
 | `src/gpu/pieces.cu` | CUDA | The kernels: run a piece and record it, compare each start with the end before it, fetch the states of some pieces |
 | `src/operations.zig` | Zig | The cell operations that the written code calls; copied next to it |
 | `src/board.zig` | Zig | Reads a board file and an optional pins file, finds the ports of the design and explains mistakes |
-| `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, Lattice and iCE40 tools |
+| `src/digits.zig` | Zig | What a person reads on the digits. If they share their wires, a copy of the design runs ahead until every digit had its turn. Used by `serve.zig` and `player.zig` |
+| `src/pinfile.zig` | Zig | Reads which port is at which pin of the chip, from the files of Quartus, Vivado, ISE, Lattice and iCE40 tools |
 | `src/import.zig` | Zig | `tishtrya import`: makes a board file, by recognising parts from their names |
 | `src/screen.zig` | Zig | Virtual VGA monitor: finds the syncs, reads every pixel in its middle, adjusts the position |
 | `src/png.zig` | Zig | Writes a picture as PNG |
@@ -230,6 +233,23 @@ that a design does not use are left out. The formats are described in
 
 It sees only the pins, so it works for every design and does not need to know
 how the design makes its pixel clock.
+
+### How `digits.zig` reads digits that share their wires
+
+```
+ select     │ digit 0 │ digit 1 │ digit 2 │ digit 3 │ digit 0 │
+ segments   │   "8"   │   "0"   │   "1"   │   "2"   │   "8"   │
+                ▲                                 │
+                the state we have     a copy runs ┘ until the same digit comes again
+```
+
+- **It runs ahead, not back**, so the answer depends only on the state, and is the same in
+  every mode. The design itself does not move.
+- **A segment counts** if it was on for at least one eighth of its digit's turns. Wrong
+  segments for one clock, when the digit changes, are not seen on a real board either.
+- **It stops** after one round, or after 1/50 of a second of the board's time.
+- **The window does not wait for it.** A thread looks at the digits, and until it is done
+  the last ones are shown. After a pause or a jump the player waits, so that they are right.
 
 ### How `serve.zig` works
 
@@ -569,6 +589,7 @@ For every design in `bench/designs`:
 
  formulas.vhd ──► one formula of every kind found? every prediction right?
  chaos.vhd ─────► no formula: still equal? few wrong predictions?
+ digits.vhd ────► digits.ucf to a board file: right digits in every mode?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 

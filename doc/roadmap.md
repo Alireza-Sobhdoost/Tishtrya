@@ -441,11 +441,11 @@ special balls, compared with GHDL. A shot at an empty field is already equal, in
 ## To do later
 
 Found by running a second project: a digital lock for a Posedge LogiX1 board (Spartan-6,
-24 MHz). It runs at the real speed on the CPU and on the GPU, but:
+24 MHz). It runs at the real speed on the CPU and on the GPU. Its `.ucf` file can be
+imported and its digits, which share their wires, can be read since then. Still missing:
 
 | Missing | Details |
 | --- | --- |
-| **Digits that share their wires** | Many boards have one `seg` for all digits, and `an` says whose turn it is. We leave them out, so this lock shows only its LEDs. Idea: when the digits are needed, a copy of the design runs a little ahead until every digit had its turn. This gives the same answer in every mode. The board file needs a select pin for each digit. Open: large designs, where this takes too long |
-| **`.ucf` files** | The pin files of Xilinx ISE, for Spartan-6 and older. Until then they must be turned into `.xdc` |
 | **A `rising_edge` inside another one** | GHDL makes it a constant 0 without a word, and in simulation it never happens either. We could warn |
+| **Digits of large designs** | With digits that share their wires, `look` runs up to 1/50 second of the board ahead. That can take a while for a large design, and the window then shows them later |
 | **Play a recording in the window** | Today only `serve` can play it, and shows nothing |

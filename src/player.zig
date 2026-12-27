@@ -21,6 +21,7 @@ const std = @import("std");
 const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const board = @import("board.zig");
+const digits = @import("digits.zig");
 const run = @import("run.zig");
 const screen = @import("screen.zig");
 const serve = @import("serve.zig");
@@ -256,6 +257,8 @@ pub const Player = struct {
     first: usize = 0,
     waiting: usize = 0,
     pace: Pace = undefined,
+    /// Only for digits that share their wires.
+    eyes: ?*digits.Eyes = null,
 
     pub fn init(io: std.Io, gpa: Allocator, environ: *const std.process.Environ.Map, path: []const u8, options: *const run.Options, notify: *const fn (*Player) void) Player {
         return .{
@@ -317,6 +320,7 @@ pub const Player = struct {
         try p.open(problem);
         const s = &p.session;
         defer s.close();
+        defer if (p.eyes) |x| x.destroy();
         const hz: ?u64 = if (p.board) |b| b.hz else null;
         var paused = false;
         p.pace = .init(hz orelse 1, s.clock, p.time());
@@ -359,7 +363,9 @@ pub const Player = struct {
                     measured_time = p.time();
                     measured_clock = s.clock;
                 }
-                if (a == .load or a == .set) p.keep();
+                // Nothing more will come, so it must be right.
+                if (paused and !was_paused) try p.keepExactly();
+                if (a == .load) try p.keepExactly() else if (a == .set) p.keep();
                 p.lock.lockUncancelable(p.io);
                 p.view.paused = paused;
                 p.lock.unlock(p.io);
@@ -391,7 +397,9 @@ pub const Player = struct {
                 now = p.time();
                 waits = s.clock == before;
                 const new_picture = if (s.monitor) |*m| m.pictures != pictures else false;
-                if (new_picture or s.clock - p.queued >= (hz orelse 0) / (std.time.ns_per_s / between)) p.keep();
+                if (new_picture or s.clock - p.queued >= (hz orelse 0) / (std.time.ns_per_s / between)) {
+                    if (new_picture and p.to_next_picture) try p.keepExactly() else p.keep();
+                }
                 if (new_picture and p.to_next_picture) {
                     p.to_next_picture = false;
                     paused = true;
@@ -451,7 +459,10 @@ pub const Player = struct {
         const a = try analysis.analyse(arena, n, problem);
         p.session = try serve.open(p.io, arena, p.environ, n, &a, p.options, problem);
         try p.connect(n.top);
-        p.keep();
+        if (p.board) |b| if (digits.share(b)) {
+            p.eyes = try .create(p.io, arena, &p.session.r);
+        };
+        try p.keepExactly();
         p.showNow();
     }
 
@@ -553,6 +564,16 @@ pub const Player = struct {
         p.lock.unlock(p.io);
     }
 
+    /// The same as keep(), but waits for digits that share their wires.
+    fn keepExactly(p: *Player) !void {
+        const x = p.eyes orelse return p.keep();
+        const lit = try p.gpa.alloc(u8, p.board.?.digits.len);
+        defer p.gpa.free(lit);
+        try p.session.readDigits(lit);
+        x.replace(lit);
+        p.keep();
+    }
+
     /// Puts what there is to see now at the end of the queue.
     fn keep(p: *Player) void {
         const s = &p.session;
@@ -564,7 +585,9 @@ pub const Player = struct {
         m.new = false;
         if (p.board) |b| {
             for (b.leds, m.leds) |*part, *on| on.* = s.isLit(part);
-            for (b.digits, m.digits) |*part, *lit| lit.* = s.segments(part);
+            if (p.eyes) |x| {
+                x.glance(&s.r, s.clock, m.digits);
+            } else for (b.digits, m.digits) |*part, *lit| lit.* = digits.segments(&s.r, part);
         }
         if (s.monitor) |*x| if (x.pictures != p.queued_picture) {
             p.queued_picture = x.pictures;
