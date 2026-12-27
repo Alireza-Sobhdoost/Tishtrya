@@ -1,0 +1,59 @@
+# A person makes a project.  Then the command line works on it, and the window shows it.
+expect empty
+shot start.png
+click New project
+expect widget dialog
+wait 200
+click name
+key Ctrl+a
+type Ball game
+click example Screen
+shot new.png
+click create
+expect project Ball game
+expect running
+wait picture 20
+shot window.png
+cli pause
+expect paused
+cli show waves
+expect page waves
+cli watch VGA_HS --add
+expect watched VGA_HS
+cli watch VGA_HS --remove
+cli show advice screen
+expect page advice
+expect chosen screen
+cli press KEY2 --for 100ms
+cli press KEY2
+expect KEY2 on
+cli release KEY2
+expect KEY2 off
+cli set SW3 on
+expect SW3 on
+cli remember
+cli set SW3 off
+expect SW3 off
+cli go-back
+expect SW3 on
+refused press KEY7
+refused opne x.vhd
+cli theme light
+expect theme light
+cli show terminal
+expect page terminal
+shot light.png
+cli window seen.png
+cli picture picture.png
+cli close
+expect empty
+click project Ball game
+expect project Ball game
+key Ctrl+W
+expect empty
+cli forget Ball game
+expect gone project Ball game
+cli new "Second one" --board de0-cv --example lights
+expect project Second one
+wait 600
+shot second.png

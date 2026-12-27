@@ -14,12 +14,18 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(b.addExecutable(.{ .name = "tishtrya", .root_module = root }));
 
     // For the window in app/
-    _ = b.addModule("tishtrya", .{
+    const library = b.addModule("tishtrya", .{
         .root_source_file = b.path("src/library.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
+
+    // Files that the program carries inside itself, so that it works from any folder.
+    for ([_]*std.Build.Module{ root, library }) |m| {
+        for ([_][]const u8{ "scripts/netlist.sh", "boards/de0-cv.zon" }) |path|
+            m.addAnonymousImport(path, .{ .root_source_file = b.path(path) });
+    }
 
     const tests = b.addTest(.{ .root_module = root });
     b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);

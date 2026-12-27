@@ -19,12 +19,12 @@
 A GPU-accelerated virtual FPGA board: write VHDL, watch it run on virtual
 hardware (VGA, audio, buttons), then check it against a real board.
 
-**Status: under development.** The CPU engine runs VHDL designs and matches GHDL
-clock by clock. Programs and AI agents can press buttons, see the screen and read
-signals, and people can play in a window. The GPU engine and the real board check
-are not there yet.
+**Status: under development.** Open your VHDL files and play with them on a virtual
+board, in a window or from the command line. Every clock is the same as in GHDL. Large
+games run at the speed of the real board on an NVIDIA GPU. The check against a real board
+is not there yet.
 
-[**How to use it**](doc/usage.md): run a design on a virtual board.
+[**How to use it**](doc/usage.md): make a project, or open your own VHDL.
 
 ## Name
 
@@ -72,8 +72,8 @@ The GUI and agents use the same commands.
 | 3 | First live view: screen, buttons, interface for agents | done |
 | 4 | CUDA engine | nearly done: runs live in the window at the speed of the board |
 | 5 | Comparison with a real FPGA board | waits for a board |
-| 6 | Full app: one program with a window and a command line, waveforms, MCP for AI agents | |
-| 7 | AMD and integrated GPUs | |
+| 6 | Full app: projects, boards, waveforms, a window and a command line for the same board; MCP for AI agents | app done, MCP next |
+| 7 | AMD and integrated GPUs | after MCP |
 | 8 | Faster synthesis: all CPU cores first, then the GPU | |
 
 The plan and the reasons behind it are in [doc/roadmap.md](doc/roadmap.md).

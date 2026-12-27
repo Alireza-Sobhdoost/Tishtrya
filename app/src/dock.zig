@@ -1,0 +1,457 @@
+//! The pages below the board: waves, advice and the terminal.
+const std = @import("std");
+const dvui = @import("dvui");
+const tishtrya = @import("tishtrya");
+const look = @import("look.zig");
+const parts = @import("parts.zig");
+const Ui = @import("window.zig").Ui;
+const words = tishtrya.words;
+const Signal = tishtrya.history.Signal;
+
+pub fn show(ui: *Ui, room: f32) !void {
+    const share: f32 = if (ui.now.page == .terminal) 0.3 else 0.42;
+    const h = std.math.clamp(room * share, 150, 460);
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .height(h), .max_size_content = .height(h), .background = true, .color_fill = look.plain(look.c.input.lerp(look.c.ground, 0.4)), .padding = .{ .x = 16, .y = 8, .w = 16, .h = 8 } });
+    defer box.deinit();
+    switch (ui.now.page) {
+        .board => {},
+        .waves => waves(ui),
+        .advice => advice(ui),
+        .terminal => terminal(ui),
+    }
+}
+
+// Waves
+
+fn waves(ui: *Ui) void {
+    const c = look.c;
+    const v = &ui.view;
+    const h = ui.host;
+    const t: ?*const tishtrya.player.Trace = if (ui.trace) |*x| (if (v.paused and x.clocks() != 0) x else null) else null;
+    const cursor: usize = if (t) |x| @intCast(std.math.clamp((ui.dragged orelse v.clock) -| x.from, 0, x.clocks() - 1)) else 0;
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
+        defer row.deinit();
+        look.text(@src(), "Waves", .{ .font = look.strong(), .pad = .{ .w = 14 } });
+        var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &ui.find }, .placeholder = "find a signal" }, .{ .min_size_content = .{ .w = look.em(150), .h = look.mono().lineHeight() }, .font = look.mono(), .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .gravity_y = 0.5, .tag = "find", .color_fill = look.plain(c.input) });
+        const id = entry.data().id;
+        const enter = entry.enter_pressed;
+        entry.deinit();
+        if (ui.wants_find) dvui.focusWidget(id, null, null);
+        ui.wants_find = false;
+        const focused = dvui.focusedWidgetId();
+        if (focused == id) ui.typing = true;
+        // Enter takes the first one that was found.
+        if (enter) if (found(ui)) |list| if (list.len != 0) watch(ui, list[0].name);
+        const gap: dvui.Options = .{ .min_size_content = .width(8) };
+        _ = dvui.spacer(@src(), gap);
+        if (look.button(@src(), "Clock before", .{ .small = true })) ui.act(.before);
+        _ = dvui.spacer(@src(), gap);
+        if (look.button(@src(), "Next clock", .{ .small = true })) ui.act(.after);
+        _ = dvui.spacer(@src(), gap);
+        if (look.button(@src(), "Next change", .{ .small = true, .off = t == null })) nextChange(ui, t.?, cursor);
+        _ = dvui.spacer(@src(), gap);
+        const span = if (t) |x| x.clocks() else 100;
+        if (look.button(@src(), "Closer", .{ .small = true })) h.later(.{ .do = "span", .clocks = @max(10, span / 2) });
+        _ = dvui.spacer(@src(), gap);
+        if (look.button(@src(), "Wider", .{ .small = true })) h.later(.{ .do = "span", .clocks = @min(20_000, span * 2) });
+        const where = if (!v.paused) "Pause to see where these clocks are" else if (v.position) |p|
+            (if (p[0] < 640 and p[1] < 480) std.fmt.allocPrint(ui.arena, "Pixel {d}, line {d}: the gold cross in the picture", .{ p[0], p[1] }) catch "" else "Between two lines or two pictures")
+        else
+            "";
+        look.text(@src(), where, .{ .color = c.dim, .pad = .{ .x = 16 }, .tag = "where" });
+    }
+    if (ui.find[0] != 0) return results(ui);
+    const x = t orelse {
+        look.text(@src(), if (v.paused) "No waves yet" else "The board runs. Pause it, then you can walk through every clock.", .{ .color = c.dim, .x = 0.5, .pad = .all(20), .tag = "no waves" });
+        if (!v.paused) {
+            var row = dvui.box(@src(), .{}, .{ .gravity_x = 0.5 });
+            defer row.deinit();
+            if (look.button(@src(), "Pause", .{ .key = "Space", .tag = "pause for waves" })) ui.act(.pause);
+        }
+        return;
+    };
+    drawWaves(ui, x, cursor);
+}
+
+/// To the next clock where one of the shown signals is different.
+fn nextChange(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
+    var i = cursor + 1;
+    while (i < t.clocks()) : (i += 1) for (t.signals) |*s| {
+        if (isClock(ui, s)) continue;
+        const a = s.at(i - 1) orelse continue;
+        const b = s.at(i) orelse continue;
+        if (!std.mem.eql(u64, a, b)) return ui.move(t.from + i);
+    };
+    ui.say("Nothing changes in the clocks shown here. Wider shows more of them");
+}
+
+fn isClock(ui: *Ui, s: *const Signal) bool {
+    const b = ui.player.?.board orelse return false;
+    const t = &ui.trace.?;
+    const i = (@intFromPtr(s) - @intFromPtr(t.signals.ptr)) / @sizeOf(Signal);
+    for (b.clocks) |c| if (std.mem.eql(u8, ui.player.?.input_names[c], t.names[i])) return true;
+    return false;
+}
+
+fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
+    const c = look.c;
+    const f = look.mono();
+    // Whole pixels, so that all lines look the same.
+    const scale = dvui.parentGet().screenRectScale(.{}).s;
+    const row_h = @round((f.lineHeight() + 7) * scale) / scale;
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+    defer scroll.deinit();
+    const n = t.clocks();
+    const total: f32 = @as(f32, @floatFromInt(t.names.len + 1)) * row_h;
+    var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .height(total), .tag = "waves" });
+    defer box.deinit();
+    const rs = box.data().contentRectScale();
+    const w = box.data().contentRect().w;
+    if (w < 200) return;
+    const name_w = std.math.clamp(w * 0.16, 110, 220);
+    const value_w = std.math.clamp(w * 0.08, 70, 130);
+    const x0 = name_w + value_w + 12;
+    const wave_w = w - x0 - 2;
+    const step = wave_w / @as(f32, @floatFromInt(n));
+
+    // The whole field of waves is one handle for the clock.
+    const field = rs.rectToPhysical(.{ .x = x0, .w = wave_w, .h = total });
+    for (dvui.events()) |*e| {
+        if (!dvui.eventMatch(e, .{ .id = box.data().id, .r = field })) continue;
+        if (e.evt != .mouse) continue;
+        const m = e.evt.mouse;
+        const i: usize = @intFromFloat(std.math.clamp((m.p.x - field.x) / rs.s / step, 0, @as(f32, @floatFromInt(n - 1))));
+        if (m.action == .press and m.button.pointer()) {
+            e.handle(@src(), box.data());
+            dvui.captureMouse(box.data(), e.num);
+            ui.dragged = t.from + i;
+        } else if (m.action == .motion and dvui.captured(box.data().id)) {
+            e.handle(@src(), box.data());
+            ui.dragged = t.from + i;
+        } else if (m.action == .release and dvui.captured(box.data().id)) {
+            e.handle(@src(), box.data());
+            dvui.captureMouse(null, e.num);
+        }
+    }
+    if (ui.dragged) |to| {
+        // The design follows as fast as it can.
+        ui.move(to);
+        if (!dvui.captured(box.data().id) and ui.view.clock == to) ui.dragged = null;
+        dvui.refresh(null, @src(), null);
+    }
+
+    var mesh: look.Mesh = .{};
+    // The first line: where the cursor is
+    const now: f32 = @as(f32, @floatFromInt(cursor)) * step + step / 2;
+    parts.cell(rs, 0, name_w, row_h, "Clock", c.dim);
+    const clock_text = std.fmt.allocPrint(ui.arena, "{d}", .{t.from + cursor}) catch "";
+    parts.cell(rs, name_w + value_w - f.textSize(clock_text).w, value_w, row_h, clock_text, c.ink);
+    const bar = rs.rectToPhysical(.{ .x = x0, .y = row_h / 2 - 3, .w = wave_w, .h = 6 });
+    bar.fill(look.round(3 * rs.s), .{ .color = look.plain(c.button) });
+    var done = bar;
+    done.w = now * rs.s;
+    done.fill(look.round(3 * rs.s), .{ .color = look.plain(c.chosen) });
+    const knob = 6.5 * rs.s;
+    (dvui.Rect.Physical{ .x = bar.x + done.w - knob, .y = bar.y + bar.h / 2 - knob, .w = 2 * knob, .h = 2 * knob }).fill(look.round(knob), .{ .color = look.plain(c.chosen), .fade = 1 });
+
+    for (t.names, t.signals, 0..) |name, *s, k| {
+        const y = @as(f32, @floatFromInt(k + 1)) * row_h;
+        var top = rs;
+        top.r = rs.rectToPhysical(.{ .y = y, .w = w, .h = row_h });
+        (dvui.Rect.Physical{ .x = top.r.x, .y = top.r.y, .w = top.r.w, .h = @max(1, rs.s) }).fill(.{}, .{ .color = look.plain(c.line.lerp(c.ground, 0.4)) });
+        {
+            var b: dvui.ButtonWidget = undefined;
+            const tag = std.fmt.allocPrint(ui.arena, "signal {s}", .{name}) catch "";
+            b.init(@src(), .{}, .{ .id_extra = k, .rect = .{ .y = y, .w = name_w + value_w, .h = row_h }, .background = false, .margin = .{}, .padding = .{}, .tag = tag });
+            defer b.deinit();
+            b.processEvents();
+            const chosen = parts.belongs(ui, name);
+            var room = name_w;
+            if (b.hovered()) {
+                // Under the mouse, a cross takes it away.
+                room -= 18;
+                const m = b.data().contentRectScale();
+                var cross = m;
+                cross.r = m.rectToPhysical(.{ .x = room + 3, .y = row_h / 2 - 5, .w = 10, .h = 10 });
+                look.stroke(cross, &.{ .{ 0, 0 }, .{ 10, 10 } }, 1.5, c.dim);
+                look.stroke(cross, &.{ .{ 10, 0 }, .{ 0, 10 } }, 1.5, c.dim);
+            }
+            parts.cell(top, 0, room, row_h, name, if (chosen) c.chosen else c.ink);
+            const value = valueText(ui.arena, s, cursor);
+            const vw = f.textSize(value).w;
+            parts.cell(top, name_w + @max(0, value_w - vw), value_w, row_h, value, c.signal);
+            if (b.clicked()) {
+                const mouse = b.data().contentRectScale().pointFromPhysical(dvui.currentWindow().mouse_pt);
+                if (mouse.x > name_w - 18 and mouse.x < name_w + 2) ui.host.later(.{ .do = "watch", .signals = &[_][]const u8{name}, .remove = true }) else parts.chooseSignal(ui, name);
+            }
+        }
+        const lane = rs.rectToPhysical(.{ .x = x0, .y = y + 4, .w = wave_w, .h = row_h - 7 });
+        wave(ui, &mesh, lane, rs.s, s, n);
+    }
+    mesh.draw();
+    var line = rs.rectToPhysical(.{ .x = x0 + now, .y = row_h - 4, .w = 0, .h = total - row_h + 4 });
+    line.w = @max(1, @round(1.5 * rs.s));
+    line.x = @round(line.x - line.w / 2);
+    line.fill(.{}, .{ .color = look.plain(c.chosen) });
+}
+
+fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const Signal, n: usize) void {
+    const c = look.c;
+    const step = r.w / @as(f32, @floatFromInt(n));
+    const thick = @max(1, @round(1.4 * scale));
+    const bit = s.probe.value.width == 1;
+    const bottom = r.y + r.h;
+    if (bit and isClock(ui, s)) {
+        // Its level is always the same when the design is looked at, but a person knows
+        // a clock by its edges.
+        if (step < 4 * scale) return mesh.rect(r.x, r.y, r.w, r.h, c.signal.opacity(0.35));
+        for (0..n) |i| {
+            const x = r.x + @as(f32, @floatFromInt(i)) * step;
+            mesh.rect(x, r.y, step / 2, thick, c.signal);
+            mesh.rect(x + step / 2, bottom - thick, step / 2, thick, c.signal);
+            mesh.rect(x, r.y, thick, r.h, c.signal);
+            mesh.rect(x + step / 2, r.y, thick, r.h, c.signal);
+        }
+        return;
+    }
+    var i: usize = 0;
+    var last_edge: f32 = -10;
+    while (i < n) {
+        const value = s.at(i);
+        var end = i + 1;
+        while (end < n) : (end += 1) {
+            const next = s.at(end);
+            if (value == null and next == null) continue;
+            if (value == null or next == null or !std.mem.eql(u64, value.?, next.?)) break;
+        }
+        const x = r.x + @as(f32, @floatFromInt(i)) * step;
+        const w = @as(f32, @floatFromInt(end - i)) * step;
+        defer i = end;
+        const v = value orelse {
+            mesh.rect(x, r.y, w, r.h, c.edge.opacity(0.35));
+            continue;
+        };
+        if (bit) {
+            const high = v[0] & 1 != 0;
+            mesh.rect(x, if (high) r.y else bottom - thick, w, thick, c.signal);
+            if (i != 0 and x - last_edge >= 0.7) {
+                mesh.rect(x, r.y, thick, r.h, c.signal);
+                last_edge = x;
+            }
+            continue;
+        }
+        // Too narrow to see each value
+        if (w < 3 * scale) {
+            mesh.rect(x, r.y, @max(w, 0.5), r.h, c.bus.opacity(0.4));
+            continue;
+        }
+        const slope = @min(w / 2 - 0.5, 3.5 * scale);
+        const mid = r.y + r.h / 2;
+        mesh.rect(x + slope, r.y, w - 2 * slope + thick, thick, c.bus);
+        mesh.rect(x + slope, bottom - thick, w - 2 * slope + thick, thick, c.bus);
+        mesh.slant(x, mid, x + slope, r.y, thick, c.bus);
+        mesh.slant(x, mid, x + slope, bottom, thick, c.bus);
+        mesh.slant(x + w - slope, r.y, x + w, mid, thick, c.bus);
+        mesh.slant(x + w - slope, bottom, x + w, mid, thick, c.bus);
+        const f = look.smallMono();
+        const text = valueText(ui.arena, s, i);
+        const need = f.textSize(text);
+        if (need.w * scale < w - 2 * slope - 4 * scale) dvui.renderText(.{
+            .font = f,
+            .text = text,
+            .rs = .{ .r = .{ .x = x + slope + 3 * scale, .y = mid - need.h * scale / 2, .w = w, .h = need.h * scale }, .s = scale },
+            .color = c.bus,
+        }) catch {};
+    }
+}
+
+/// Decimal, or hexadecimal if it is longer than 64 bits.
+pub fn valueText(a: std.mem.Allocator, s: *const Signal, i: usize) []const u8 {
+    if (i >= s.known.len) return "";
+    const v = s.at(i) orelse return "?";
+    if (v.len == 1) return std.fmt.allocPrint(a, "{d}", .{v[0]}) catch "";
+    var out: std.ArrayList(u8) = .empty;
+    var k = v.len;
+    while (k > 0) {
+        k -= 1;
+        (if (k == v.len - 1) out.print(a, "x{x}", .{v[k]}) else out.print(a, "{x:0>16}", .{v[k]})) catch {};
+    }
+    return out.items;
+}
+
+const Found = struct { name: []const u8 = "", bits: u32 = 0 };
+
+/// What fits to the text in the field, if the answer is there.
+fn found(ui: *Ui) ?[]const Found {
+    if (!std.mem.eql(u8, &ui.find, &ui.found_for)) {
+        if (ui.found) |j| {
+            if (!j.done.load(.acquire)) return null;
+            ui.host.finish(j);
+        }
+        ui.found_for = ui.find;
+        ui.found = ui.host.begun(.{ .do = "signals", .match = std.mem.sliceTo(&ui.find, 0) });
+    }
+    const j = ui.found orelse return null;
+    if (!j.done.load(.acquire)) return null;
+    const Answer = struct { signals: []const Found = &.{} };
+    const answer = std.json.parseFromSliceLeaky(Answer, ui.arena, j.answer, .{ .ignore_unknown_fields = true }) catch return &.{};
+    return answer.signals;
+}
+
+fn watch(ui: *Ui, name: []const u8) void {
+    ui.host.later(.{ .do = "watch", .signals = &[_][]const u8{name}, .add = true });
+    ui.find = @splat(0);
+    ui.found_for = @splat(0);
+    ui.say(std.fmt.allocPrint(ui.arena, "{s} is in the waves now", .{name}) catch "");
+}
+
+fn results(ui: *Ui) void {
+    const list = found(ui) orelse return;
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+    defer scroll.deinit();
+    if (list.len == 0) look.text(@src(), "No signal has this in its name.", .{ .color = look.c.dim, .pad = .{ .y = 8 } });
+    for (list, 0..) |x, i| {
+        if (i == 100) break;
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .padding = .{ .y = 3, .h = 3 } });
+        defer row.deinit();
+        const tag = std.fmt.allocPrint(ui.arena, "found {s}", .{x.name}) catch "";
+        if (look.link(@src(), x.name, .{ .font = look.mono(), .tag = tag })) watch(ui, x.name);
+        look.text(@src(), std.fmt.allocPrint(ui.arena, "{d} bit{s}", .{ x.bits, if (x.bits == 1) "" else "s" }) catch "", .{ .font = look.small(), .color = look.c.dim, .pad = .{ .x = 14 } });
+    }
+}
+
+// Advice
+
+fn advice(ui: *Ui) void {
+    const c = look.c;
+    const list = ui.player.?.advice;
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    defer row.deinit();
+    const h = row.data().contentRect().h;
+    if (row.data().contentRect().w > 760 and h > 60) {
+        const light = ui.now.settings.light;
+        const bytes: []const u8 = if (light) @embedFile("figure_light") else @embedFile("figure_dark");
+        // It must not make the row higher than it is.
+        var place = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = h * 250 / 620, .h = 0 }, .expand = .vertical, .margin = .{ .w = 28 } });
+        defer place.deinit();
+        _ = dvui.image(@src(), .{ .source = .{ .imageFile = .{ .bytes = bytes, .name = "Tishtrya" } }, .shrink = .ratio }, .{ .rect = .{ .w = h * 250 / 620, .h = h }, .label = .{ .text = "Tishtrya with a bow and arrows" } });
+    }
+    var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
+    defer column.deinit();
+    look.text(@src(), "Tishtrya looked at your design", .{ .font = look.title(), .tag = "advice" });
+    var better: usize = 0;
+    for (list) |*x| if (x.kind != .note) {
+        better += 1;
+    };
+    const verdict = switch (better) {
+        0 => "It works, and there is nothing to improve.",
+        1 => "It works. One thing could be better.",
+        else => std.fmt.allocPrint(ui.arena, "It works. {d} things could be better.", .{better}) catch "",
+    };
+    look.text(@src(), verdict, .{ .color = c.dim, .pad = .{ .y = 2, .h = 8 } });
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+    defer scroll.deinit();
+    for (list, 0..) |*x, i| {
+        look.line(@src(), i);
+        var one = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .padding = .{ .y = 7, .h = 7 } });
+        defer one.deinit();
+        {
+            var kind = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = look.em(104), .h = 0 }, .gravity_y = 0.5 });
+            defer kind.deinit();
+            look.text(@src(), x.kind.title(), .{ .font = look.strong(), .color = if (x.kind == .note) c.signal else c.chosen });
+        }
+        {
+            var texts = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+            defer texts.deinit();
+            look.paragraph(@src(), x.text, .{});
+            const place = std.fmt.allocPrint(ui.arena, "{s}{s}{s}", .{ x.file, if (x.file.len != 0) "  " else "", std.mem.join(ui.arena, ", ", x.signals) catch "" }) catch "";
+            if (place.len != 0) look.paragraph(@src(), place, .{ .font = look.smallMono(), .color = c.dim, .pad = .{ .y = 2 } });
+        }
+        if (x.file.len != 0) {
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(16) });
+            if (look.button(@src(), "Open in my editor", .{ .small = true, .id = i, .tag = if (i == 0) "advice editor" else "" }))
+                ui.edit(std.fmt.allocPrint(ui.arena, "{s}:{d}", .{ x.file, x.line }) catch "");
+        }
+    }
+}
+
+// Terminal
+
+fn terminal(ui: *Ui) void {
+    const c = look.c;
+    const f = look.mono();
+    look.text(@src(), "Terminal", .{ .font = look.strong(), .pad = .{ .h = 4 } });
+    {
+        var info: *dvui.ScrollInfo = dvui.dataGetPtrDefault(null, dvui.parentGet().extendId(@src(), 0), "scroll", dvui.ScrollInfo, .{});
+        var scroll = dvui.scrollArea(@src(), .{ .scroll_info = info }, .{ .expand = .both, .background = false });
+        defer scroll.deinit();
+        if (ui.now.log.len == 0) {
+            look.text(@src(), "What you type below, or in any terminal, happens on this board:", .{ .color = c.dim });
+            look.text(@src(), "tishtrya press KEY1 --for 200ms", .{ .font = f, .pad = .{ .y = 4 } });
+            look.text(@src(), "An agent gets this board with:", .{ .color = c.dim, .pad = .{ .y = 8 } });
+            if (look.link(@src(), @import("window.zig").connect_command, .{ .font = f, .pad = .{ .y = 4 }, .tag = "connect" })) ui.act(.connect);
+        }
+        for (ui.now.log, 0..) |*e, i| {
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .padding = .{ .y = 2 } });
+            look.text(@src(), if (e.who == .agent) "agent " else "$ ", .{ .font = f, .color = c.chosen, .y = 0 });
+            look.text(@src(), words.describe(ui.arena, e.text) catch e.text, .{ .font = f, .y = 0 });
+            row.deinit();
+            const said = answerText(ui.arena, e);
+            if (said.len != 0) look.paragraph(@src(), said, .{ .id = i, .font = f, .color = c.dim });
+        }
+        if (ui.said != ui.now.log.len) {
+            // The newest is at the end.
+            ui.said = ui.now.log.len;
+            info.scrollToFraction(.vertical, 1);
+            dvui.refresh(null, @src(), null);
+        } else if (info.virtual_size.h > info.viewport.h and dvui.dataGet(null, scroll.data().id, "size", f32) != info.virtual_size.h) {
+            dvui.dataSet(null, scroll.data().id, "size", info.virtual_size.h);
+            info.scrollToFraction(.vertical, 1);
+            dvui.refresh(null, @src(), null);
+        }
+    }
+    if (ui.line_problem.len != 0) look.paragraph(@src(), ui.line_problem, .{ .font = look.smallMono(), .color = c.chosen, .pad = .{ .y = 4 } });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 6 } });
+    defer row.deinit();
+    look.text(@src(), "$", .{ .font = f, .color = c.chosen, .pad = .{ .w = 8 } });
+    var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &ui.line }, .placeholder = "press KEY1 --for 200ms" }, .{ .expand = .horizontal, .font = f, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .color_fill = look.plain(c.input), .tag = "command" });
+    const id = entry.data().id;
+    const enter = entry.enter_pressed;
+    entry.deinit();
+    if (dvui.focusedWidgetId() == id) ui.typing = true;
+    if (enter) typed(ui);
+}
+
+fn answerText(a: std.mem.Allocator, e: *const tishtrya.host.Entry) []const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    _ = words.show(a, &out.writer, words.verbOf(a, e.text), e.answer) catch return "";
+    const all = std.mem.trimEnd(u8, out.written(), "\n");
+    // A list of a thousand signals is for a real terminal.
+    var lines: usize = 0;
+    for (all, 0..) |x, i| if (x == '\n') {
+        lines += 1;
+        if (lines == 12) return std.fmt.allocPrint(a, "{s}\n...", .{all[0..i]}) catch all[0..i];
+    };
+    return if (std.mem.eql(u8, all, "Done")) "" else all;
+}
+
+fn typed(ui: *Ui) void {
+    const line = std.mem.trim(u8, std.mem.sliceTo(&ui.line, 0), " ");
+    if (line.len == 0) return;
+    ui.gpa.free(ui.line_problem);
+    ui.line_problem = "";
+    var problem: tishtrya.netlist.Problem = .{};
+    const list = words.split(ui.arena, line) catch return;
+    if (list.len == 1 and std.mem.eql(u8, list[0], "help")) {
+        ui.line_problem = ui.gpa.dupe(u8, "open, new, build, boards, board add, state, press, release, run, until, play, back, remember, go-back, look, signals, read, waves, watch, picture, window, advice, show, theme. In a terminal, \"tishtrya help\" explains them.") catch "";
+        ui.line = @splat(0);
+        return;
+    }
+    const steps = words.translate(ui.io, ui.arena, list, &problem) catch {
+        ui.line_problem = ui.gpa.dupe(u8, problem.text) catch "";
+        return;
+    };
+    for (steps) |s| ui.host.typed(s.json);
+    ui.line = @splat(0);
+}

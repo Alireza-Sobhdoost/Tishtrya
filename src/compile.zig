@@ -721,7 +721,7 @@ pub const Compiler = struct {
                     try c.writeOperand(w, o);
                     try w.writeAll(");\n");
                 };
-                try w.writeAll("}\n");
+                try w.writeAll("    _ = .{ v, pending };\n}\n");
             }
             try w.print("fn write_reset{d}(noalias v: [*]u64, noalias pending: [*]const u64, noalias active: [*]u64) bool {{\n    @setEvalBranchQuota(1000000);\n    var changed = false;\n", .{number});
             for (reset.registers.items) |i| {

@@ -1,0 +1,85 @@
+# Boards from pin files and without one, dropped files, VHDL that changes and does not build.
+expect empty
+drop digits.ucf
+expect widget dialog
+wait 200
+shot import.png
+click make
+expect widget board made
+shot made.png
+click dialog close
+cli boards
+drop digits.vhd
+expect project dut
+expect board digits
+wait 500
+shot window.png
+key 0
+click btn
+wait 300
+# The same with a design whose pin file comes with it
+drop older.vhd older.ucf
+expect project dut
+expect board older
+wait 500
+shot older.png
+cli open digits.vhd
+expect project dut
+cli show board design
+# Somebody saves it with a mistake
+copy broken.vhd digits.vhd
+expect widget build
+cli pause
+expect paused
+shot changed.png
+key Ctrl+B
+expect widget trouble
+shot trouble.png
+expect board digits
+copy good.vhd digits.vhd
+key Ctrl+B
+expect gone trouble
+expect project dut
+expect open
+# A board without a pin file
+click File
+click Boards
+expect widget dialog
+expect gone remove de0-cv
+click new board
+click name
+type Tiny
+click count digits
+key Ctrl+a
+type x
+click make
+expect says These are numbers
+click count digits
+key Ctrl+a
+type 2
+click make
+expect widget use tiny
+shot boards.png
+click use tiny
+# Its clock is called clk too, so it fits
+expect board Tiny
+# The clock of this one has another name, so the board from before stays.
+refused board use de0-cv
+expect says uses no clock of this board
+expect board Tiny
+cli board use digits
+expect board digits
+click File
+click Boards
+click remove tiny
+expect gone use tiny
+key escape
+expect gone dialog
+refused board use tiny
+cli board new Other --buttons 2 --leds 4 --digits 0 --switches 1 --mhz 12
+cli new Blink --board other
+expect project Blink
+expect board Other
+wait 500
+shot other.png
+cli projects

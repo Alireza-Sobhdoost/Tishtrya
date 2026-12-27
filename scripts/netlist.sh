@@ -5,11 +5,12 @@
 #
 # Files may be given in any order.  Extra GHDL options go in GHDL_FLAGS.  Without a
 # --std there, the files are read as VHDL-2008, and as VHDL-93 if that fails.
-# Needs ghdl and yosys on PATH.
+# Needs ghdl and yosys on PATH.  TISHTRYA is the tishtrya program, if it is not in
+# zig-out/bin; "none" leaves out what it does.
 set -euo pipefail
 
-[ $# -ge 3 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2; }
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+[ $# -ge 3 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+root=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")/.." && pwd)
 top=$1 out=$(realpath -m "$2")
 shift 2
 files=()
@@ -109,10 +110,11 @@ if grep -q 'found logic loop' yosys.log; then
     loop_lines
 fi
 # Without the program, a warning is missing, and some designs run slower.
-if [ -x "$root/zig-out/bin/tishtrya" ]; then
-    unread=$("$root/zig-out/bin/tishtrya" unread "${files[@]}" | sed 's/^/  /')
+program=${TISHTRYA:-$root/zig-out/bin/tishtrya}
+if [ -x "$program" ]; then
+    unread=$("$program" unread "${files[@]}" | sed 's/^/  /')
     [ -z "$unread" ] || printf 'Warning: these get a value, but nothing reads them:\n%s\n' "$unread" >&2
-    "$root/zig-out/bin/tishtrya" prove out.json
+    "$program" prove out.json
 fi
 mkdir -p "$(dirname "$out")"
 mv out.json "$out"

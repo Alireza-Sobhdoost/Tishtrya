@@ -72,6 +72,29 @@ pub const Monitor = struct {
         return m;
     }
 
+    /// Copies everything except the pixels.
+    pub fn place(m: *Monitor, from: *const Monitor) void {
+        const raster = m.raster;
+        const picture = m.picture;
+        m.* = from.*;
+        m.raster = raster;
+        m.picture = picture;
+    }
+
+    /// Copies the pixels too, not only where they are.
+    pub fn copy(m: *Monitor, from: *const Monitor) void {
+        m.place(from);
+        @memcpy(m.raster, from.raster);
+        @memcpy(m.picture, from.picture);
+    }
+
+    /// The pixel of the picture that is drawn next, or null outside the visible part.
+    pub fn position(m: *const Monitor) ?[2]u32 {
+        const line = m.line orelse return null;
+        if (m.x < m.x0 or m.x >= m.x0 + width or line < m.y0 or line >= m.y0 + height) return null;
+        return .{ m.x - m.x0, line - m.y0 };
+    }
+
     /// Call once per clock.  `pins` has hsync(), vsync() and colour().  Returns
     /// true when `picture` is a new one.
     pub fn tick(m: *Monitor, pins: anytype) bool {

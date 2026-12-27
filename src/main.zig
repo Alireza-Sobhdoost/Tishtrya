@@ -6,6 +6,8 @@
 //!   tishtrya serve NETLIST.json [options]
 //!   tishtrya unread FILE.vhd...
 //!   tishtrya prove NETLIST.json
+//!   tishtrya host
+//!   tishtrya open|press|run|waves|...    see words.zig
 const std = @import("std");
 const netlist = @import("netlist.zig");
 const analysis = @import("analysis.zig");
@@ -15,7 +17,17 @@ const board = @import("board.zig");
 const import = @import("import.zig");
 const unread = @import("unread.zig");
 const fleeting = @import("fleeting.zig");
+const client = @import("client.zig");
+const host = @import("host.zig");
+const words = @import("words.zig");
 const Engine = @import("engine.zig").Engine;
+
+/// What most people need.
+const short = "usage: tishtrya COMMAND ...\n\n" ++ words.usage ++
+    \\
+    \\"tishtrya help files" shows the commands that work with files, without an open board.
+    \\
+;
 
 const usage =
     \\usage: tishtrya report NETLIST.json
@@ -36,15 +48,35 @@ const usage =
     \\
 ++ unread.usage ++
     \\
-++ fleeting.usage;
+++ fleeting.usage ++
+    \\
+++ host.usage;
 
 const Command = enum { report, board, run, serve, import, unread, prove };
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    const command = if (args.len < 3) null else std.meta.stringToEnum(Command, args[1]);
     var problem: netlist.Problem = .{};
+    if (args.len == 1 or std.mem.eql(u8, args[1], "help") or std.mem.eql(u8, args[1], "--help")) {
+        try std.Io.File.stdout().writeStreamingAll(init.io, if (args.len > 2) usage else short);
+        return 0;
+    }
+    if (std.mem.eql(u8, args[1], "host")) {
+        try client.runHost(init.io, std.heap.smp_allocator, arena, init.environ_map);
+        return 0;
+    }
+    if (isForOpenBoard(args)) return client.run(init.io, arena, init.environ_map, @ptrCast(args[1..]), &problem) catch |e| {
+        if (e != error.BadNetlist) return e;
+        std.debug.print("tishtrya: {s}\n", .{problem.text});
+        return 1;
+    };
+    if (std.meta.stringToEnum(Command, args[1]) == null) {
+        const near = words.nearest(args[1]);
+        std.debug.print("tishtrya: there is no command {s}. {s}{s}{s}\"tishtrya help\" shows all\n", .{ args[1], if (near != null) "Did you mean " else "", near orelse "", if (near != null) "? " else "" });
+        return 1;
+    }
+    const command = if (args.len < 3) null else std.meta.stringToEnum(Command, args[1]);
     if (command == .unread) {
         try unread.run(init.io, arena, args[2..]);
         return 0;
@@ -88,6 +120,14 @@ pub fn main(init: std.process.Init) !u8 {
         return 1;
     };
     return 0;
+}
+
+/// "run" and "board" mean two things: with a netlist they work with files.
+fn isForOpenBoard(args: []const [:0]const u8) bool {
+    if (!words.isVerb(args[1])) return false;
+    const file = args.len > 2 and (std.mem.endsWith(u8, args[2], ".json") or args.len > 3 and std.mem.endsWith(u8, args[3], ".zon"));
+    if (std.mem.eql(u8, args[1], "run") and args.len > 3 and args[2].len != 0 and !std.ascii.isDigit(args[2][0])) return false;
+    return !((std.mem.eql(u8, args[1], "run") or std.mem.eql(u8, args[1], "board")) and file and !std.mem.eql(u8, args[2], "add"));
 }
 
 fn execute(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map, text: []const u8, command: Command, options: ?*const run.Options, board_files: ?[]const [:0]const u8, problem: *netlist.Problem) !void {
@@ -162,4 +202,13 @@ test {
     _ = @import("pinfile.zig");
     _ = @import("operations.zig");
     _ = @import("cuts.zig");
+    _ = @import("vhdl.zig");
+    _ = @import("advice.zig");
+    _ = @import("template.zig");
+    _ = words;
+    std.testing.refAllDecls(client);
+    std.testing.refAllDecls(host.Host);
+    _ = @import("project.zig");
+    std.testing.refAllDecls(@import("project.zig").Place);
+    std.testing.refAllDecls(@import("project.zig").Project);
 }

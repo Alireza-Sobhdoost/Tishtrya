@@ -9,7 +9,7 @@
 #   5. does that once more on a board, if the design has a pins file, and
 #      compares a picture of its screen with tests/expected/.  Then a recording
 #      is played twice.
-# It also tests the formulas of tests/formulas.vhd, and a design without one.
+# It also tests the command line on an open board, the formulas of tests/formulas.vhd, and a design without one.
 # Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
@@ -199,6 +199,84 @@ check_digits() {
 }
 
 # Older VHDL, and logic that can never settle.
+# The command line, with a host without a window: from a new project to a press that moves
+# something, with and without mistakes.
+check_cli() {
+    mkdir "$work/cli" && cd "$work/cli"
+    export TISHTRYA_HOME="$work/cli/home" TISHTRYA_PROJECTS="$work/cli/made" TISHTRYA_SOCKET="$work/cli/socket"
+    t() { timeout 60 "$root/zig-out/bin/tishtrya" "$@"; }
+    says() { # TEXT COMMAND...: it succeeds and says that
+        local text=$1
+        shift
+        t "$@" > said.txt 2>&1 || { echo "failed: $*"; cat said.txt; return 1; }
+        grep -qi -- "$text" said.txt || { echo "\"$text\" is missing after: $*"; cat said.txt; return 1; }
+    }
+    refuses() { # TEXT COMMAND...
+        local text=$1
+        shift
+        if t "$@" > said.txt 2>&1; then echo "not refused: $*"; cat said.txt; return 1; fi
+        grep -qi -- "$text" said.txt || { echo "\"$text\" is missing after: $*"; cat said.txt; return 1; }
+    }
+    "$root/zig-out/bin/tishtrya" host > host.txt 2>&1 &
+    cli_host=$!
+    trap "kill $cli_host 2> /dev/null || true" EXIT
+    for _ in $(seq 100); do [ -S socket ] && break; sleep 0.05; done
+    says 'no projects yet' projects
+    refuses 'no project is open' state
+    says 'is open' new "Ball game" --example screen
+    refuses 'already exists' new "Ball game"
+    [ -s made/ball-game/ball_game.vhd ]
+    says 'done' pause
+    says 'stands still' state
+    says 'done' run 2 pictures
+    says 'saved' picture a.png
+    says 'done' press KEY2 --for 100ms
+    says 'saved' picture b.png
+    ! cmp -s a.png b.png
+    says 'done' back 1000
+    # The square was moved, and going back undoes that.
+    t read left > moved.txt
+    says 'done' remember
+    says 'done' press KEY3 --for 100ms
+    t read left > again.txt
+    ! cmp -s moved.txt again.txt
+    says 'done' go-back
+    t read left | cmp - moved.txt
+    says 'waves' watch x VGA_HS
+    says 'x' waves x --before 5 --after 5
+    says "done" set KEY3 on
+    says "KEY3" state
+    says "done" set KEY3 off
+    refuses 'KEY7' press KEY7
+    refuses 'no signal' read nothing
+    refuses 'no command' prss KEY1
+    refuses 'window' window x.png
+    # Boards
+    says 'digits' board add "$root/tests/digits.ucf"
+    says '1.0 MHz' boards
+    refuses 'clock' board use digits
+    says 'Terasic' state
+    says 'is in the list' board new Other --buttons 2 --leds 4 --mhz 12
+    says 'done' board remove other
+    refuses 'no added board' board remove other
+    # A mistake in the VHDL, and its repair
+    cp made/ball-game/ball_game.vhd good.vhd
+    sed 's/^begin/begin nonsense/' good.vhd > made/ball-game/ball_game.vhd
+    refuses 'ball_game.vhd:' build
+    says 'Terasic' state
+    cp good.vhd made/ball-game/ball_game.vhd
+    says 'is open' build
+    says '"ok":true' state --json
+    says 'press KEY2' log
+    says 'done' close
+    says 'Ball game' projects
+    says 'done' forget "Ball game"
+    refuses 'no project called' forget "Ball game"
+    says 'is open' open "$root/tests/digits.vhd" "$root/tests/digits.ucf"
+    says 'done' quit
+    wait $cli_host
+}
+
 check_older() {
     mkdir "$work/older" && cd "$work/older"
     "$root/scripts/netlist.sh" dut dut.json "$root/tests/older.vhd" 2> warning.txt
@@ -361,6 +439,8 @@ formulas=$!
 chaos=$!
 ( set -e; check_digits ) > "$work/digits.log" 2>&1 &
 digits=$!
+( set -e; check_cli ) > "$work/cli.log" 2>&1 &
+cli=$!
 ( set -e; check_older ) > "$work/older.log" 2>&1 &
 older=$!
 ( set -e; check_spin ) > "$work/spin.log" 2>&1 &
@@ -405,6 +485,14 @@ if wait $digits; then
 else
     echo "digits: FAILED"
     sed 's/^/    /' "$work/digits.log" | tail -20
+    failed=1
+fi
+
+if wait $cli; then
+    echo "command line: makes, runs, breaks and repairs a project"
+else
+    echo "command line: FAILED"
+    sed 's/^/    /' "$work/cli.log" | tail -20
     failed=1
 fi
 

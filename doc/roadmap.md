@@ -69,10 +69,10 @@ help. The game alone is still about 15 times slower than the real 50 MHz.
 | Step | What | Done when |
 | --- | --- | --- |
 | 3.1 | Calculate a register's input only when the register will take it | Done: same outputs as GHDL, 3 times faster |
-| 3.2 | [Board file](usage.md#3-connect-it-to-a-board): which pin is the clock, the screen, a button | Done: `vga` and Butterfly-Escape run on the same board file, which is made from a Quartus file. The window will offer the same import |
+| 3.2 | [Board file](usage.md#connect-it-to-a-board): which pin is the clock, the screen, a button | Done: `vga` and Butterfly-Escape run on the same board file, which is made from a Quartus file. The window will offer the same import |
 | 3.3 | Screen probe that turns VGA signals into pictures, without a window | Done: every pixel equals that of `vga_probe.vhd`, a monitor in VHDL, for `vga` and Butterfly-Escape |
-| 3.4 | [Agent interface](usage.md#5-let-a-program-or-an-agent-play): run, press, read signals, get a picture, save, go back | Done: a recording gives the same answers twice, and in all three modes. All 299 signals inside Butterfly-Escape were equal |
-| 3.5 | [Window](usage.md#play-in-the-window) with screen, buttons and speed | Done: `vga` runs live at 28 million clocks per second, Butterfly-Escape in slow motion at 1.5 million. A recording from the window gives the same picture through `serve`. Importing a board in the window is still to come |
+| 3.4 | [Agent interface](usage.md#let-a-program-play): run, press, read signals, get a picture, save, go back | Done: a recording gives the same answers twice, and in all three modes. All 299 signals inside Butterfly-Escape were equal |
+| 3.5 | [Window](usage.md#2-the-window) with screen, buttons and speed | Done: `vga` runs live at 28 million clocks per second, Butterfly-Escape in slow motion at 1.5 million. A recording from the window gives the same picture through `serve`. Importing a board in the window is still to come |
 
 The window uses the same interface as the agents, so neither can see something
 that the other cannot. Sound follows after the window.
@@ -466,12 +466,12 @@ this was remembered for the next start. Now each register of such a group is
 | Order | What | State |
 | --- | --- | --- |
 | 1 | [Old values that do not matter](#measured-old-values-that-do-not-matter) | Done |
-| 2 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Next |
-| 3 | The last short standstills: the very first press, and a press that shows after 3 pictures instead of 2. Then Phase 4 is done | |
-| 4 | Sound | |
-| 5 | MCP, so that AI agents can write hardware with Tishtrya: a thin layer on the commands of `serve` | |
-| 6 | Advice for the author: warnings, size, depth and wasted work in one report | |
-| 7 | Phase 6: one app for everything, as a window and as a command line, with a better screen and waveforms | To be planned |
+| 2 | Phase 6: one app for everything, as a window and as a command line, with a better screen and waveforms | Done |
+| 3 | MCP and skills, so that AI agents can write hardware with Tishtrya: a thin layer on the same commands | Next |
+| 4 | Phase 7: GPUs of AMD and integrated GPUs | |
+| 5 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Tried out: see [TODO.md](../TODO.md) |
+| 6 | The last short standstills: the first presses of a game, and a press that shows after 3 pictures instead of 2. Then Phase 4 is done | |
+| 7 | Sound | |
 | – | Phase 5: comparison with a real board | Waits for hardware |
 
 Smaller ideas and open problems are in [TODO.md](../TODO.md).

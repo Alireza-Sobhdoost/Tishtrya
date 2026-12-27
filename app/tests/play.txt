@@ -20,8 +20,8 @@ expect paused
 click next
 wait 300
 expect paused
-click picture
-click recording
+key Ctrl+S
+key Ctrl+Shift+S
 wait 200
 shot window.png
 click pause

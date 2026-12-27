@@ -17,11 +17,17 @@
 //!
 //! Everything it does is also written down as commands for `tishtrya serve`.  A
 //! person can save that recording, and it plays back exactly the same.
+//!
+//! Commands of `tishtrya serve` work here too, while the design plays.  They come from
+//! the command line, from agents and from the window itself (see host.zig).  Those that
+//! need the design to stand still, such as run and back, pause it first.
 const std = @import("std");
 const nl = @import("netlist.zig");
+const advice = @import("advice.zig");
 const analysis = @import("analysis.zig");
 const board = @import("board.zig");
 const digits = @import("digits.zig");
+const history = @import("history.zig");
 const run = @import("run.zig");
 const screen = @import("screen.zig");
 const serve = @import("serve.zig");
@@ -37,7 +43,38 @@ pub const Action = union(enum) {
     load,
     write_picture,
     write_recording,
+    command: *Request,
     quit,
+};
+
+/// A command from elsewhere.  Belongs to the player until `done`.
+pub const Request = struct {
+    text: []const u8,
+    /// One line, as from `tishtrya serve`.
+    answer: std.Io.Writer.Allocating,
+    done: std.Io.Event = .unset,
+    /// If nobody waits, the player frees it.
+    alone: bool = false,
+
+    fn finish(q: *Request, io: std.Io) void {
+        if (!q.alone) return q.done.set(io);
+        const gpa = q.answer.allocator;
+        q.answer.deinit();
+        gpa.free(q.text);
+        gpa.destroy(q);
+    }
+};
+
+/// Signals around the clock where the design stands.
+pub const Trace = struct {
+    arena: std.heap.ArenaAllocator,
+    from: u64 = 0,
+    names: []const []const u8 = &.{},
+    signals: []const history.Signal = &.{},
+
+    pub fn clocks(t: *const Trace) usize {
+        return if (t.signals.len == 0) 0 else t.signals[0].known.len;
+    }
 };
 
 /// The design is so far ahead of what is shown, in nanoseconds.
@@ -68,9 +105,17 @@ pub const View = struct {
     leds: []bool = &.{},
     digits: []u8 = &.{},
     controls: []bool = &.{},
+    /// The pixel that is drawn at this clock, if the design stands still.
+    position: ?[2]u32 = null,
+    /// What the ports have now, by their number in the engine.
+    inputs: []u64 = &.{},
+    outputs: []u64 = &.{},
+    /// Changes with every new `trace`, and every new list of names in it.
+    trace_version: u64 = 0,
+    trace: ?*const Trace = null,
 };
 
-const Sent = struct { action: Action, time: i96 };
+const Sent = struct { action: Action, time: i96, request: ?*Request = null };
 
 /// What there was to see at one clock.
 const Moment = struct {
@@ -227,6 +272,10 @@ pub const Player = struct {
     arena: std.heap.ArenaAllocator,
     path: []const u8,
     options: *const run.Options,
+    /// What was said while the netlist was made, see advice.zig.
+    log: []const u8 = "",
+    /// The signals to show as waves at first.
+    first_signals: []const []const u8 = &.{},
     /// Called from the player's thread when there is something new to see.
     notify: *const fn (*Player) void,
 
@@ -235,12 +284,21 @@ pub const Player = struct {
     wake: std.Io.Condition = .init,
     actions: std.ArrayList(Sent) = .empty,
     view: View = .{},
+    /// No more actions are taken.
+    closed: bool = false,
 
     // From here on: not changed any more once the phase is `ready`.
     design: []const u8 = "",
     board: ?*const board.Board = null,
     /// Buttons, then switches, then the reset.
     controls: []const *const board.Part = &.{},
+    advice: []const advice.Advice = &.{},
+    netlist: ?*const nl.Netlist = null,
+    /// How large it is.
+    cells: usize = 0,
+    registers: usize = 0,
+    input_names: []const []const u8 = &.{},
+    output_names: []const []const u8 = &.{},
 
     // From here on: only for the thread.
     session: serve.Session = undefined,
@@ -257,6 +315,15 @@ pub const Player = struct {
     first: usize = 0,
     waiting: usize = 0,
     pace: Pace = undefined,
+    paused: bool = false,
+    watched: std.ArrayList([]const u8) = .empty,
+    /// Clocks in the trace.
+    span: u32 = 100,
+    traces: u64 = 0,
+    last_from: u64 = 0,
+    /// Something changed what comes after now.
+    stale: bool = true,
+    refreshed: i96 = 0,
     /// Only for digits that share their wires.
     eyes: ?*digits.Eyes = null,
 
@@ -282,6 +349,9 @@ pub const Player = struct {
             p.send(.quit);
             t.join();
         }
+        p.freeTrace();
+        for (p.watched.items) |x| p.gpa.free(x);
+        p.watched.deinit(p.gpa);
         p.actions.deinit(p.gpa);
         p.recording.deinit();
         p.arena.deinit();
@@ -292,10 +362,56 @@ pub const Player = struct {
         p.lock.lockUncancelable(p.io);
         defer p.lock.unlock(p.io);
         // Without memory for eight bytes, the window has other problems.
+        if (p.closed) return;
         p.actions.append(p.gpa, .{ .action = action, .time = p.time() }) catch return;
         // The person sees at once that the button moves, only the design is later.
         if (action == .set and p.view.controls.len != 0) p.view.controls[action.set.control] = action.set.on;
         p.wake.signal(p.io);
+    }
+
+    /// Gives a command to the player.  It answers on its own thread, and then sets `done`.
+    pub fn ask(p: *Player, q: *Request) void {
+        p.lock.lockUncancelable(p.io);
+        defer p.lock.unlock(p.io);
+        if (p.closed) return p.refuse(q, if (p.view.phase == .failed) p.view.message else "the project is closed");
+        // A press takes the same way as one in the window.
+        var sent: Sent = .{ .action = .{ .command = q }, .time = p.time(), .request = q };
+        if (p.view.controls.len != 0) if (p.pressIn(q.text)) |x| {
+            if (x.ms != null and p.view.paused) {
+                // The design must run for it, so it is an ordinary command.
+                p.actions.append(p.gpa, sent) catch return p.refuse(q, "no memory");
+                return p.wake.signal(p.io);
+            }
+            sent.action = .{ .set = .{ .control = x.control, .on = x.on } };
+            p.view.controls[x.control] = x.on;
+            if (x.ms) |ms| {
+                sent.request = null;
+                p.actions.append(p.gpa, sent) catch return p.refuse(q, "no memory");
+                sent.request = q;
+                sent.action.set.on = !x.on;
+                sent.time += @intFromFloat(@min(ms, 60_000) * 1e6);
+            }
+        };
+        p.actions.append(p.gpa, sent) catch return p.refuse(q, "no memory");
+        p.wake.signal(p.io);
+    }
+
+    fn refuse(p: *Player, q: *Request, why: []const u8) void {
+        serve.refuse(&q.answer.writer, null, why) catch {};
+        q.answer.writer.writeByte('\n') catch {};
+        q.finish(p.io);
+    }
+
+    const Press = struct { control: usize, on: bool, ms: ?f64 };
+
+    fn pressIn(p: *Player, text: []const u8) ?Press {
+        const Simple = struct { do: []const u8 = "", name: []const u8 = "", ms: ?f64 = null };
+        const c = std.json.parseFromSlice(Simple, p.gpa, text, .{ .ignore_unknown_fields = true }) catch return null;
+        defer c.deinit();
+        const on = std.mem.eql(u8, c.value.do, "press");
+        if (!on and !std.mem.eql(u8, c.value.do, "release")) return null;
+        for (p.controls, 0..) |part, i| if (std.ascii.eqlIgnoreCase(part.name, c.value.name)) return .{ .control = i, .on = on, .ms = c.value.ms };
+        return null;
     }
 
     // The rest runs on the thread.
@@ -314,6 +430,12 @@ pub const Player = struct {
             p.lock.unlock(p.io);
             p.notify(p);
         };
+        // Nobody may wait for an answer for ever.
+        p.lock.lockUncancelable(p.io);
+        defer p.lock.unlock(p.io);
+        p.closed = true;
+        for (p.actions.items) |x| if (x.request) |q| p.refuse(q, if (p.view.phase == .failed) p.view.message else "the project was closed");
+        p.actions.clearRetainingCapacity();
     }
 
     fn play(p: *Player, problem: *nl.Problem) !void {
@@ -322,11 +444,13 @@ pub const Player = struct {
         defer s.close();
         defer if (p.eyes) |x| x.destroy();
         const hz: ?u64 = if (p.board) |b| b.hz else null;
-        var paused = false;
+        s.progress = .{ .context = p, .call = progress };
         p.pace = .init(hz orelse 1, s.clock, p.time());
         // For measuring the speed.
         var measured_time = p.time();
         var measured_clock = s.clock;
+        // Since when the design does not move, although an action waits for it.
+        var stuck: ?i96 = null;
         // Set when one clock after the other is slower than the real board.
         var behind = hz == null;
         while (true) {
@@ -335,11 +459,11 @@ pub const Player = struct {
             while (true) {
                 const now = p.time();
                 p.lock.lockUncancelable(p.io);
-                while (paused and p.waiting == 0 and p.actions.items.len == 0) p.wake.waitUncancelable(p.io, &p.lock);
+                while (p.paused and p.waiting == 0 and !p.stale and p.actions.items.len == 0) p.wake.waitUncancelable(p.io, &p.lock);
                 const sent: ?Sent = if (p.actions.items.len != 0) p.actions.items[0] else null;
                 p.lock.unlock(p.io);
                 const x = sent orelse break;
-                if (!paused and hz != null) if (p.dueAt(x, now, hz.?)) |clock| if (s.clock < clock) {
+                if (!p.paused and hz != null) if (p.dueAt(x, now, hz.?)) |clock| if (s.clock < clock) {
                     due = clock;
                     break;
                 };
@@ -348,28 +472,33 @@ pub const Player = struct {
                 p.lock.unlock(p.io);
                 const a = x.action;
                 if (a == .quit) return;
-                const was_paused = paused;
+                const was_paused = p.paused;
+                var jumped = a == .load;
                 switch (a) {
-                    .pause => |on| paused = on,
+                    .pause => |on| p.paused = on,
                     .next_picture => if (s.monitor != null) {
                         p.to_next_picture = true;
-                        paused = false;
+                        p.paused = false;
                     },
+                    .command => |q| jumped = try p.command(q),
                     else => try p.act(a),
                 }
                 if (a == .pause) p.to_next_picture = false;
-                if (a == .load or (was_paused and !paused)) {
+                if (jumped or (was_paused and !p.paused)) {
                     p.pace.restart(s.clock, p.time());
                     measured_time = p.time();
                     measured_clock = s.clock;
                 }
                 // Nothing more will come, so it must be right.
-                if (paused and !was_paused) try p.keepExactly();
-                if (a == .load) try p.keepExactly() else if (a == .set) p.keep();
+                if (p.paused and !was_paused) try p.keepExactly();
+                if (jumped) try p.keepExactly() else if (a == .set) p.keep();
                 p.lock.lockUncancelable(p.io);
-                p.view.paused = paused;
+                p.view.paused = p.paused;
                 p.lock.unlock(p.io);
-                if (a == .load) p.showNow();
+                if (jumped) p.showNow();
+                if (x.request) |q| if (a == .set) {
+                    try p.answerSet(q, a.set.control);
+                };
                 p.notify(p);
             }
 
@@ -378,7 +507,7 @@ pub const Player = struct {
             var now = begin;
             const from = s.clock;
             // No whole piece fits before the real board gets there.
-            var waits = paused;
+            var waits = p.paused;
             while (!waits and now - begin < 4_000_000) {
                 const limit = if (hz) |x| @min(due +| x / close, p.pace.target(0)) else std.math.maxInt(u64);
                 if (s.clock >= limit or p.waiting == p.queue.len) {
@@ -387,22 +516,27 @@ pub const Player = struct {
                 }
                 const pictures = if (s.monitor) |*m| m.pictures else 0;
                 const before = s.clock;
+                // With a slow clock, a whole piece can be longer than the way to the action.
+                // Then the rest is run one clock after the other.
+                const waited = if (stuck) |x| now - x else 0;
+                const exact = due <= limit and (waited > 50_000_000 or waited > 5_000_000 and due - before <= 20_000);
                 try s.advance(.{
-                    .limit = limit,
-                    .exact = false,
+                    .limit = if (exact) @max(due, before + 1) else limit,
+                    .exact = exact,
                     .hurry = behind,
                     .reserve = if (hz == null) 0 else p.pace.reserve(s.clock),
                     .pictures = if (p.to_next_picture) pictures + 1 else null,
                 });
                 now = p.time();
                 waits = s.clock == before;
+                stuck = if (!waits or due == std.math.maxInt(u64)) null else stuck orelse now;
                 const new_picture = if (s.monitor) |*m| m.pictures != pictures else false;
                 if (new_picture or s.clock - p.queued >= (hz orelse 0) / (std.time.ns_per_s / between)) {
                     if (new_picture and p.to_next_picture) try p.keepExactly() else p.keep();
                 }
                 if (new_picture and p.to_next_picture) {
                     p.to_next_picture = false;
-                    paused = true;
+                    p.paused = true;
                     p.lock.lockUncancelable(p.io);
                     p.view.paused = true;
                     p.lock.unlock(p.io);
@@ -414,7 +548,7 @@ pub const Player = struct {
             // 3. show what is due
             if (hz == null) {
                 p.pace.shown = @floatFromInt(s.clock);
-            } else if (!paused) {
+            } else if (!p.paused) {
                 p.pace.step(now, s.clock, s.clock - from, now - begin);
                 if (p.pace.filling == null and p.pace.reserve(s.clock) < delay / 2) behind = true;
             } else {
@@ -430,7 +564,10 @@ pub const Player = struct {
                 measured_time = now;
                 measured_clock = shown;
             }
-            p.show(shown, if (paused) null else speed);
+            p.show(shown, if (p.paused) null else speed);
+            if (p.paused) {
+                if (p.waiting == 0) try p.standStill();
+            } else if (now - p.refreshed > 100_000_000) p.refresh(now);
             if (waits) p.io.sleep(.fromMilliseconds(1), .awake) catch {};
         }
     }
@@ -459,11 +596,92 @@ pub const Player = struct {
         const a = try analysis.analyse(arena, n, problem);
         p.session = try serve.open(p.io, arena, p.environ, n, &a, p.options, problem);
         try p.connect(n.top);
+        p.netlist = n;
+        p.cells = n.cells.len;
+        for (n.cells) |*c| {
+            if (c.kind.isRegister()) p.registers += c.pin("Q").len;
+        }
+        p.advice = try advice.make(arena, p.log, n, &a, &p.session.r.engine, p.board);
+        for (p.first_signals) |name| p.watch(name) catch {};
+        if (p.watched.items.len == 0) try p.chooseSignals(n);
         if (p.board) |b| if (digits.share(b)) {
             p.eyes = try .create(p.io, arena, &p.session.r);
         };
+        try p.session.save("start");
         try p.keepExactly();
         p.showNow();
+        p.refresh(p.time());
+    }
+
+    /// Something to look at, before the person chooses.
+    fn chooseSignals(p: *Player, n: *const nl.Netlist) !void {
+        for ([_]bool{ false, true }) |inside_only| for (n.signals) |x| {
+            if (p.watched.items.len >= 8) return;
+            const port = for (n.ports) |q| {
+                if (std.mem.eql(u8, q.name, x.name)) break true;
+            } else false;
+            // First what the design itself keeps, then its ports.
+            if (port != inside_only or std.mem.indexOfScalar(u8, x.name, '.') != null or x.bits.len > 64) continue;
+            p.watch(x.name) catch {};
+        };
+    }
+
+    fn watch(p: *Player, name: []const u8) !void {
+        for (p.watched.items) |x| if (std.ascii.eqlIgnoreCase(x, name)) return;
+        _ = try p.session.find(p.arena.allocator(), name);
+        const copy = try p.gpa.dupe(u8, name);
+        errdefer p.gpa.free(copy);
+        try p.watched.append(p.gpa, copy);
+        p.stale = true;
+    }
+
+    /// The design does not move now, so everything can be shown exactly.
+    fn standStill(p: *Player) !void {
+        const s = &p.session;
+        const current = p.view.trace;
+        const inside = if (current) |t| s.clock >= t.from and s.clock < t.from + t.clocks() else false;
+        if (inside and !p.stale) return;
+        p.stale = false;
+        const t = try p.gpa.create(Trace);
+        t.* = .{ .arena = .init(p.gpa) };
+        const arena = t.arena.allocator();
+        // Much of the past, and a little of what comes if nobody touches anything.
+        t.from = if (inside) p.last_from else s.clock -| p.span * 6 / 10;
+        p.last_from = t.from;
+        const names = try arena.alloc([]const u8, p.watched.items.len);
+        for (names, p.watched.items) |*to, x| to.* = try arena.dupe(u8, x);
+        t.names = names;
+        t.signals = try s.waves(arena, names, t.from, p.span);
+        p.traces += 1;
+        p.freeTrace();
+        p.lock.lockUncancelable(p.io);
+        p.view.trace = t;
+        p.view.trace_version = p.traces;
+        p.lock.unlock(p.io);
+        p.refresh(p.time());
+        p.notify(p);
+    }
+
+    fn freeTrace(p: *Player) void {
+        p.lock.lockUncancelable(p.io);
+        const t = @constCast(p.view.trace);
+        p.view.trace = null;
+        p.lock.unlock(p.io);
+        if (t) |x| {
+            x.arena.deinit();
+            p.gpa.destroy(x);
+        }
+    }
+
+    /// The levels of the ports, and the place on the screen.
+    fn refresh(p: *Player, now: i96) void {
+        const s = &p.session;
+        p.refreshed = now;
+        p.lock.lockUncancelable(p.io);
+        defer p.lock.unlock(p.io);
+        @memcpy(p.view.inputs, s.r.levels);
+        for (p.view.outputs, 0..) |*to, i| to.* = s.r.engine.get(@intCast(i));
+        p.view.position = if (!p.paused) null else if (s.monitor) |*m| m.position() else null;
     }
 
     fn connect(p: *Player, design: []const u8) !void {
@@ -483,7 +701,16 @@ pub const Player = struct {
             .leds = try arena.alloc(bool, if (b) |x| x.leds.len else 0),
             .digits = try arena.alloc(u8, if (b) |x| x.digits.len else 0),
             .controls = try arena.alloc(bool, controls.items.len),
+            .inputs = try arena.dupe(u64, p.session.r.levels),
+            .outputs = try arena.alloc(u64, p.session.r.engine.outputs.len),
         };
+        @memset(view.outputs, 0);
+        const inputs = try arena.alloc([]const u8, view.inputs.len);
+        for (inputs, p.session.r.engine.inputs) |*to, x| to.* = x.name;
+        p.input_names = inputs;
+        const outputs = try arena.alloc([]const u8, view.outputs.len);
+        for (outputs, p.session.r.engine.outputs) |*to, x| to.* = x.name;
+        p.output_names = outputs;
         p.queue = try arena.alloc(Moment, moments);
         for (p.queue) |*m| m.* = .{
             .picture = try arena.alloc(u8, view.picture.len),
@@ -508,8 +735,9 @@ pub const Player = struct {
         switch (action) {
             .set => |x| {
                 p.changed[x.control] = s.clock;
+                p.stale = true;
                 const part = p.controls[x.control];
-                s.setPart(part, x.on);
+                try s.setPart(part, x.on);
                 try p.record("{{\"do\":\"{s}\",\"name\":{f}}}\n", .{ if (x.on) "press" else "release", std.json.fmt(part.name, .{}) });
             },
             .save => {
@@ -521,13 +749,10 @@ pub const Player = struct {
                 try p.say("Saved this point, at clock {d}", .{s.clock});
             },
             .load => {
-                if (s.states.count() == 0) return p.say("Nothing is saved yet", .{});
+                if (!s.states.contains(name)) return p.say("Nothing is saved yet", .{});
                 try p.record("{{\"do\":\"load\",\"name\":\"" ++ name ++ "\"}}\n", .{});
-                try s.load(p.arena.allocator(), name);
-                p.recorded = s.clock;
-                p.queued_picture = null;
-                p.waiting = 0;
-                @memset(p.changed, 0);
+                s.load(p.arena.allocator(), name) catch |e| if (e == error.BadNetlist) return p.say("Nothing is saved yet", .{}) else return e;
+                p.jump();
                 try p.say("Went back to clock {d}", .{s.clock});
             },
             .write_picture => {
@@ -544,8 +769,230 @@ pub const Player = struct {
                     return p.say("Cannot write {s}: {s}", .{ path, @errorName(e) });
                 try p.say("Saved {s}. Play it with: tishtrya serve", .{path});
             },
-            .pause, .next_picture, .quit => unreachable,
+            .pause, .next_picture, .command, .quit => unreachable,
         }
+    }
+
+    /// The design is at another clock now.
+    fn jump(p: *Player) void {
+        p.recorded = p.session.clock;
+        p.queued_picture = null;
+        p.waiting = 0;
+        p.stale = true;
+        @memset(p.changed, 0);
+    }
+
+    const Own = enum { pause, go, next, state, reset, watch, span, recording, advice };
+
+    /// Carries out one command and answers it.  Returns true if the design did not just
+    /// run on, but is somewhere else now.
+    fn command(p: *Player, q: *Request) !bool {
+        var scratch: std.heap.ArenaAllocator = .init(p.gpa);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        // Before finish(), because then it may be gone.
+        defer q.finish(p.io);
+        const out = &q.answer.writer;
+        const Any = struct { do: []const u8 = "", id: ?std.json.Value = null, name: ?[]const u8 = null, signals: ?[]const []const u8 = null, add: bool = false, remove: bool = false, clocks: ?u32 = null, file: ?[]const u8 = null };
+        const c = std.json.parseFromSliceLeaky(Any, arena, q.text, .{ .ignore_unknown_fields = true }) catch Any{};
+        return p.carryOut(arena, q.text, c, out) catch |e| {
+            // Half an answer may be there already.
+            q.answer.clearRetainingCapacity();
+            const why = switch (e) {
+                error.BadNetlist => p.session.problem.text,
+                error.Unstable => "the design never settles: a register keeps triggering itself. Go back or reset it",
+                error.OutOfMemory, error.WriteFailed => return e,
+                else => @errorName(e),
+            };
+            try serve.refuse(out, c.id, why);
+            try out.writeByte('\n');
+            if (q.alone) try p.say("{s}", .{why});
+            return false;
+        };
+    }
+
+    fn carryOut(p: *Player, arena: Allocator, text: []const u8, c: anytype, out: *std.Io.Writer) !bool {
+        const s = &p.session;
+        const own = std.meta.stringToEnum(Own, c.do) orelse {
+            const Moves = enum { run, back, load, set, save, press };
+            const move = std.meta.stringToEnum(Moves, c.do);
+            const from = s.clock;
+            if (move) |m| switch (m) {
+                .run, .back, .press => {
+                    p.paused = true;
+                    p.to_next_picture = false;
+                },
+                .load, .set, .save => {},
+            };
+            // The clocks before it, before it can change the clock.
+            if (move != null and move != .run) try p.record("", .{});
+            const begun = out.end;
+            _ = try serve.answer(s, arena, text, out);
+            const ok = std.mem.indexOf(u8, out.buffer[begun..out.end], "\"ok\":true") != null;
+            const m = move orelse return false;
+            if (ok and m != .run) try p.recording.writer.print("{s}\n", .{std.mem.trim(u8, text, " \r\n")});
+            switch (m) {
+                .run, .press => {
+                    if (m == .press) p.recorded = s.clock;
+                    p.stale = true;
+                    p.queued_picture = null;
+                    p.waiting = 0;
+                    return s.clock != from;
+                },
+                .back, .load => {
+                    if (ok) p.jump();
+                    return ok;
+                },
+                .set => {
+                    p.stale = true;
+                    return false;
+                },
+                .save => {
+                    if (ok) if (c.name) |x| if (std.mem.eql(u8, x, "window")) {
+                        p.lock.lockUncancelable(p.io);
+                        p.view.saved = true;
+                        p.lock.unlock(p.io);
+                        try p.say("Remembered this moment", .{});
+                    };
+                    return false;
+                },
+            }
+        };
+        var moved = false;
+        switch (own) {
+            .pause => p.paused = true,
+            .go => p.paused = false,
+            .next => {
+                p.paused = true;
+                _ = try serve.answer(s, arena, "{\"do\":\"run\",\"pictures\":1}", out);
+                p.queued_picture = null;
+                p.waiting = 0;
+                return true;
+            },
+            .reset => {
+                const reset = if (p.board) |b| (if (b.reset) |*x| x else null) else null;
+                if (reset) |part| {
+                    // Pressed for a millisecond of the board
+                    const i = p.controls.len - 1;
+                    try p.act(.{ .set = .{ .control = i, .on = true } });
+                    const end = s.clock + p.board.?.hz / 1000;
+                    while (s.clock < end) try s.advance(.{ .limit = end });
+                    try p.act(.{ .set = .{ .control = i, .on = false } });
+                    p.lock.lockUncancelable(p.io);
+                    p.view.controls[i] = s.isSet(part);
+                    p.lock.unlock(p.io);
+                } else {
+                    try p.record("{{\"do\":\"load\",\"name\":\"start\"}}\n", .{});
+                    try s.load(arena, "start");
+                    p.jump();
+                }
+                moved = true;
+                try p.say("The board was reset", .{});
+            },
+            .watch => {
+                const names = c.signals orelse &.{};
+                // All or nothing
+                for (names) |x| _ = try s.find(arena, x);
+                if (c.remove) {
+                    for (names) |x| for (p.watched.items, 0..) |w, i| if (std.ascii.eqlIgnoreCase(w, x)) {
+                        p.gpa.free(p.watched.orderedRemove(i));
+                        break;
+                    };
+                } else if (c.signals != null) {
+                    if (!c.add) {
+                        for (p.watched.items) |x| p.gpa.free(x);
+                        p.watched.clearRetainingCapacity();
+                    }
+                    for (names) |x| try p.watch(x);
+                }
+                p.stale = true;
+            },
+            .span => {
+                p.span = std.math.clamp(c.clocks orelse 100, 10, 20_000);
+                p.stale = true;
+                p.last_from = s.clock -| p.span * 6 / 10;
+            },
+            .state, .recording, .advice => {},
+        }
+        var json = try serve.begin(out, c.id);
+        switch (own) {
+            .state => {
+                try s.writeInfo(&json);
+                try serve.field(&json, "paused", p.paused);
+                try serve.field(&json, "clocks_per_second_now", @as(u64, @intFromFloat(p.view.speed)));
+                if (s.monitor) |*m| {
+                    try serve.field(&json, "pictures", m.pictures);
+                    if (m.position()) |at| try serve.field(&json, "drawing_pixel", at);
+                }
+                // info has the names of the parts, this what they do now
+                try json.objectField("now");
+                try json.beginObject();
+                try s.look(&json);
+                try json.endObject();
+                try serve.field(&json, "watched", p.watched.items);
+            },
+            .watch => try serve.field(&json, "watched", p.watched.items),
+            .recording => {
+                try p.record("", .{});
+                if (c.file) |path| {
+                    std.Io.Dir.cwd().writeFile(p.io, .{ .sub_path = path, .data = p.recording.written() }) catch |e| {
+                        s.problem.text = try std.fmt.allocPrint(arena, "cannot write {s}: {s}", .{ path, @errorName(e) });
+                        return error.BadNetlist;
+                    };
+                    try serve.field(&json, "file", path);
+                } else try serve.field(&json, "recording", p.recording.written());
+            },
+            .advice => {
+                try json.objectField("advice");
+                try json.beginArray();
+                for (p.advice) |x| {
+                    try json.beginObject();
+                    try serve.field(&json, "kind", x.kind.title());
+                    try serve.field(&json, "text", x.text);
+                    if (x.file.len != 0) try serve.field(&json, "file", x.file);
+                    if (x.line != 0) try serve.field(&json, "line", x.line);
+                    try serve.field(&json, "signals", x.signals);
+                    try json.endObject();
+                }
+                try json.endArray();
+            },
+            else => {},
+        }
+        try serve.field(&json, "clock", s.clock);
+        try json.endObject();
+        try out.writeByte('\n');
+        return moved;
+    }
+
+    fn answerSet(p: *Player, q: *Request, control: usize) !void {
+        defer q.finish(p.io);
+        var json = try serve.begin(&q.answer.writer, null);
+        try serve.field(&json, "name", p.controls[control].name);
+        try serve.field(&json, "clock", p.session.clock);
+        try json.endObject();
+        try q.answer.writer.writeByte('\n');
+    }
+
+    /// While a long command runs, the person sees it.
+    fn progress(context: *anyopaque) anyerror!bool {
+        const p: *Player = @ptrCast(@alignCast(context));
+        const now = p.time();
+        if (now - p.refreshed > 16_000_000) {
+            p.waiting = 0;
+            p.keep();
+            p.pace.shown = @floatFromInt(p.session.clock);
+            p.show(p.session.clock, null);
+            p.refresh(now);
+            p.notify(p);
+        }
+        p.lock.lockUncancelable(p.io);
+        defer p.lock.unlock(p.io);
+        for (p.actions.items) |x| switch (x.action) {
+            .quit, .pause => return false,
+            .command => |q| if (std.mem.indexOf(u8, q.text, "\"pause\"") != null) return false,
+            else => {},
+        };
+        return true;
     }
 
     /// Writes a command down, after the clocks that ran before it.

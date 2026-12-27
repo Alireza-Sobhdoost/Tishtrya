@@ -163,7 +163,8 @@ pub const Run = struct {
         return r.clockWith(screen.Monitor, number, out, monitor);
     }
 
-    /// The same with anything that has the tick() of a monitor.
+    /// The same with anything that has the tick() of a monitor, or a look() that gets the
+    /// engine.
     pub fn clockWith(r: *Run, comptime Watcher: type, number: u64, out: ?*std.Io.Writer, monitor: ?*Watcher) !bool {
         const e = &r.engine;
         for (r.random) |input| r.levels[input] = r.random_value;
@@ -185,7 +186,9 @@ pub const Run = struct {
             }
             try w.writeByte('\n');
         };
-        const new_picture = if (monitor) |m| m.tick(screen.Cable{ .engine = e, .pins = &r.board.?.screen.? }) else false;
+        const new_picture = if (@hasDecl(Watcher, "look"))
+            (if (monitor) |m| m.look(e) else false)
+        else if (monitor) |m| m.tick(screen.Cable{ .engine = e, .pins = &r.board.?.screen.? }) else false;
         for (r.clocks) |c| e.set(c, 1);
         try e.settle();
         r.random_value ^= r.random_value << 13;

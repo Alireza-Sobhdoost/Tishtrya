@@ -1,133 +1,323 @@
-//! The window: the virtual board as a person sees it.  Everything that happens to
-//! the design goes through player.zig, which uses the same commands as agents do.
+//! The window.  It shows the board that host.zig runs, and everything a person does here
+//! becomes a command for it, the same ones that the command line and agents send.  That is
+//! why this window also shows what they do.
 //!
-//!   tishtrya-window NETLIST.json [options]
+//!   tishtrya-window [FILE...] [options]
+//!
+//! This file has the frame around the pages: menus, title, the row of pages at the left,
+//! the line at the bottom, and the keyboard.  The pages are in start.zig, parts.zig and
+//! dock.zig, the questions in dialogs.zig, colours and shapes in look.zig.
 const std = @import("std");
 const dvui = @import("dvui");
 const Backend = @import("sdl-backend");
 const tishtrya = @import("tishtrya");
+const look = @import("look.zig");
+const start = @import("start.zig");
+const parts = @import("parts.zig");
+const dock = @import("dock.zig");
+const dialogs = @import("dialogs.zig");
+const files = @import("files.zig");
+const Host = tishtrya.host.Host;
 const Player = tishtrya.player.Player;
 const View = tishtrya.player.View;
 const screen = tishtrya.screen;
 
 const usage =
-    \\usage: tishtrya-window NETLIST.json [options]
+    \\usage: tishtrya-window [FILE...] [options]
     \\
-    \\Show a design on a virtual board.
+    \\Show a design on a virtual board.  FILE is VHDL, a folder with VHDL, a project, a pin
+    \\file with its VHDL, or a netlist (.json).  Without FILE, choose in the window.
     \\
-    \\  --board FILE     the board; without one there is no screen and no button
+    \\  --board FILE     the board: its name, a .zon file or a pin file
     \\  --pins FILE      your .qsf, .xdc, .ucf, .lpf or .pcf file, if your names differ
-    \\  --mode MODE      compiled (default), changed or everything
-    \\  --clock NAME     input that is the clock
+    \\  --top NAME       the entity that is the whole design
+    \\  --mode MODE      gpu, compiled, changed or everything; without it the fastest
+    \\  --clock NAME     input that is the clock, without a board
     \\
-    \\Keys: 0 to 9 hold the button with that number, space pauses, N shows the next
-    \\picture.
+    \\"tishtrya help" shows the commands that work on this window from a terminal.
     \\
 ;
 
-/// The colours of a board: dark solder mask, light print, red lights.
-const mask: dvui.Color = .fromHex("#10231d");
-const panel: dvui.Color = .fromHex("#18332a");
-const line: dvui.Color = .fromHex("#3b5d50");
-const print: dvui.Color = .fromHex("#e6efe9");
-const faint: dvui.Color = .fromHex("#a9c2b6");
-const accent: dvui.Color = .fromHex("#f2b84b");
-const lit: dvui.Color = .fromHex("#ff4a38");
-const unlit: dvui.Color = .fromHex("#3a1c1a");
-
 pub var window: *dvui.Window = undefined;
 
-pub fn notify(_: *Player) void {
+pub fn refresh() void {
     dvui.refresh(window, @src(), null);
 }
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var options = if (args.len < 2) null else try tishtrya.serve.parse(arena, args[2..]);
-    if (options == null) {
+    const opening = parse(init.io, arena, args[1..]) catch {
         std.debug.print("{s}", .{usage});
         return 2;
-    }
-    if (!hasOption(args[2..], "--mode")) options.?.mode = .compiled;
+    };
+
+    Host.awake_target = refresh;
+    // It lives until the program ends.
+    const host = try arena.create(Host);
+    host.* = try .init(init.io, std.heap.smp_allocator, arena, init.environ_map, true, refresh);
 
     var backend = try Backend.initWindow(.{
         .io = init.io,
         .environ_map = init.environ_map,
-        .size = .{ .w = 960, .h = 860 },
-        .min_size = .{ .w = 420, .h = 480 },
+        .size = .{ .w = 1280, .h = 820 },
+        .min_size = .{ .w = 640, .h = 520 },
         .vsync = true,
         .title = "Tishtrya",
         .org = "tishtrya",
+        .icon = @embedFile("logo"),
     });
     defer backend.deinit();
     var open = true;
-    var win = try dvui.Window.init(@src(), init.gpa, backend.backend(), .{ .open_flag = &open, .theme = theme() });
+    var win = try dvui.Window.init(@src(), init.gpa, backend.backend(), .{ .open_flag = &open, .theme = look.theme(host.settings.light, host.settings.sizes) });
     defer win.deinit();
     window = &win;
+    files.init(init.io, backend.window);
 
-    var player: Player = .init(init.io, init.gpa, init.environ_map, args[1], &options.?, notify);
-    defer player.deinit();
-    var ui: Ui = .{ .player = &player };
-    defer ui.deinit(init.gpa);
-    try player.start();
+    var ui: Ui = try .init(init.io, init.gpa, host);
+    defer ui.deinit();
+    try host.start(arena);
+    if (opening.paths.len != 0) host.later(opening);
 
     var interrupted = false;
-    while (open) {
+    while (open and !ui.leave) {
         try win.begin(win.beginWait(interrupted));
         try backend.addAllEvents(&win);
-        try ui.frame(init.gpa);
-        const end = try win.end(.{});
+        try ui.frame();
+        const end = try ui.finish(&win, &backend);
         interrupted = try backend.waitEventTimeout(win.waitTime(end));
     }
-    // The thread cannot stop while it builds machine code.  Do not make the person
-    // wait for it: an unfinished build leaves nothing in the cache.
-    if (ui.view.phase == .loading) std.process.exit(0);
-    return 0;
+    host.leaveWindow();
+    // Other threads still wait for commands, or build machine code.  An unfinished build
+    // leaves nothing in the cache.
+    std.process.exit(0);
 }
 
-fn hasOption(args: []const [:0]const u8, name: []const u8) bool {
-    for (args) |a| if (std.mem.eql(u8, a, name)) return true;
-    return false;
+pub const Opening = struct {
+    do: []const u8 = "open",
+    paths: []const []const u8 = &.{},
+    board: ?[]const u8 = null,
+    pins: ?[]const u8 = null,
+    top: ?[]const u8 = null,
+    mode: ?[]const u8 = null,
+    clock: ?[]const u8 = null,
+};
+
+pub fn parse(io: std.Io, arena: std.mem.Allocator, args: []const [:0]const u8) !Opening {
+    var o: Opening = .{};
+    var paths: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    next: while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (!std.mem.startsWith(u8, a, "--")) {
+            try paths.append(arena, try tishtrya.project.absolute(io, arena, a));
+            continue;
+        }
+        inline for (@typeInfo(Opening).@"struct".fields) |f| if (f.type == ?[]const u8 and std.mem.eql(u8, a[2..], f.name)) {
+            i += 1;
+            if (i == args.len) return error.Usage;
+            const is_file = comptime std.mem.eql(u8, f.name, "board") or std.mem.eql(u8, f.name, "pins");
+            @field(o, f.name) = if (is_file and tishtrya.project.exists(io, args[i])) try tishtrya.project.absolute(io, arena, args[i]) else args[i];
+            continue :next;
+        };
+        return error.Usage;
+    }
+    o.paths = paths.items;
+    return o;
 }
 
-pub fn theme() dvui.Theme {
-    var t = dvui.Theme.builtin.adwaita_dark;
-    t.focus = accent;
-    t.fill = mask;
-    t.text = print;
-    t.border = line;
-    t.window = .{ .fill = mask, .text = print, .border = line };
-    t.control = .{ .fill = panel, .fill_hover = .fromHex("#23483c"), .fill_press = accent, .text = print, .text_press = mask, .border = line };
-    return t;
-}
+/// Everything a menu or a shortcut can do.
+pub const Do = enum { new, open, pins, boards, save_picture, save_recording, close, quit, editor, build, copy_picture, find, settings, pause, next, before, after, remember, back, reset, board, waves, advice, terminal, theme, larger, smaller, agent, connect, keys, about };
+
+pub const Item = struct {
+    menu: enum { File, Edit, Run, View, Agent, Help },
+    name: []const u8,
+    do: Do,
+    keys: []const u8 = "",
+    key: dvui.enums.Key = .unknown,
+    ctrl: bool = false,
+    shift: bool = false,
+    /// Only while a project is open.
+    open: bool = true,
+};
+pub const items = [_]Item{
+    .{ .menu = .File, .name = "New project", .do = .new, .keys = "Ctrl+N", .key = .n, .ctrl = true, .open = false },
+    .{ .menu = .File, .name = "Open VHDL files", .do = .open, .keys = "Ctrl+O", .key = .o, .ctrl = true, .open = false },
+    .{ .menu = .File, .name = "Choose a pin file", .do = .pins, .keys = "Ctrl+Shift+O", .key = .o, .ctrl = true, .shift = true, .open = false },
+    .{ .menu = .File, .name = "Boards", .do = .boards, .open = false },
+    .{ .menu = .File, .name = "Save picture", .do = .save_picture, .keys = "Ctrl+S", .key = .s, .ctrl = true },
+    .{ .menu = .File, .name = "Save recording", .do = .save_recording, .keys = "Ctrl+Shift+S", .key = .s, .ctrl = true, .shift = true },
+    .{ .menu = .File, .name = "Close project", .do = .close, .keys = "Ctrl+W", .key = .w, .ctrl = true },
+    .{ .menu = .File, .name = "Quit", .do = .quit, .keys = "Ctrl+Q", .key = .q, .ctrl = true, .open = false },
+    .{ .menu = .Edit, .name = "Open code in my editor", .do = .editor, .keys = "Ctrl+E", .key = .e, .ctrl = true },
+    .{ .menu = .Edit, .name = "Build again", .do = .build, .keys = "Ctrl+B", .key = .b, .ctrl = true },
+    .{ .menu = .Edit, .name = "Find a signal", .do = .find, .keys = "Ctrl+F", .key = .f, .ctrl = true },
+    .{ .menu = .Edit, .name = "Copy picture", .do = .copy_picture, .keys = "Ctrl+Shift+C", .key = .c, .ctrl = true, .shift = true },
+    .{ .menu = .Edit, .name = "Settings", .do = .settings, .keys = "Ctrl+,", .key = .comma, .ctrl = true, .open = false },
+    .{ .menu = .Run, .name = "Pause", .do = .pause, .keys = "Space", .key = .space },
+    .{ .menu = .Run, .name = "Next picture", .do = .next, .keys = "N", .key = .n },
+    .{ .menu = .Run, .name = "Clock before", .do = .before, .keys = "←", .key = .left },
+    .{ .menu = .Run, .name = "Next clock", .do = .after, .keys = "→", .key = .right },
+    .{ .menu = .Run, .name = "Remember this moment", .do = .remember, .keys = "F5", .key = .f5 },
+    .{ .menu = .Run, .name = "Go back to it", .do = .back, .keys = "F9", .key = .f9 },
+    .{ .menu = .Run, .name = "Reset the board", .do = .reset, .keys = "R", .key = .r },
+    .{ .menu = .View, .name = "Board", .do = .board, .keys = "Ctrl+1", .key = .one, .ctrl = true },
+    .{ .menu = .View, .name = "Waves", .do = .waves, .keys = "Ctrl+2", .key = .two, .ctrl = true },
+    .{ .menu = .View, .name = "Advice", .do = .advice, .keys = "Ctrl+3", .key = .three, .ctrl = true },
+    .{ .menu = .View, .name = "Terminal", .do = .terminal, .keys = "Ctrl+4", .key = .four, .ctrl = true },
+    .{ .menu = .View, .name = "Light theme", .do = .theme, .keys = "Ctrl+Shift+L", .key = .l, .ctrl = true, .shift = true, .open = false },
+    .{ .menu = .View, .name = "Larger", .do = .larger, .keys = "Ctrl++", .key = .equal, .ctrl = true, .open = false },
+    .{ .menu = .View, .name = "Smaller", .do = .smaller, .keys = "Ctrl+-", .key = .minus, .ctrl = true, .open = false },
+    .{ .menu = .Agent, .name = "Let it press buttons", .do = .agent, .open = false },
+    .{ .menu = .Agent, .name = "Copy the command to connect one", .do = .connect, .open = false },
+    .{ .menu = .Help, .name = "Keyboard shortcuts", .do = .keys, .keys = "F1", .key = .f1, .open = false },
+    .{ .menu = .Help, .name = "About Tishtrya", .do = .about, .open = false },
+};
+
+/// The command that gives an agent this board.
+pub const connect_command = "claude mcp add tishtrya -- tishtrya mcp";
 
 pub const Ui = struct {
-    player: *Player,
-    /// Copied from the player, so that it never waits for drawing.
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    host: *Host,
+    /// Lives for one frame.
+    arena: std.mem.Allocator = undefined,
+    leave: bool = false,
+
+    // Copied from the player, so that it never waits for drawing.
+    player: ?*Player = null,
     view: View = .{},
     pixels: []dvui.Color.PMA = &.{},
     texture: ?dvui.Texture = null,
     texture_version: u64 = 0,
     ready: bool = false,
+    trace: ?tishtrya.player.Trace = null,
+    trace_version: u64 = 0,
     /// Which controls the mouse or the keyboard holds now.
     held: []bool = &.{},
     keys: []bool = &.{},
     message_number: u64 = 0,
 
-    pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
+    // Copied from the host.
+    now: Now = .{},
+    now_arena: std.heap.ArenaAllocator,
+    version: u64 = std.math.maxInt(u64),
+
+    // What only the window knows.
+    note: []const u8 = "",
+    note_new: bool = false,
+    /// This error was read and closed.
+    dismissed: u64 = 0,
+    /// A text field has the keyboard.
+    typing: bool = false,
+    wants_find: bool = false,
+    find: [80]u8 = @splat(0),
+    /// The answer to what is in the field.
+    found: ?*tishtrya.host.Job = null,
+    found_for: [80]u8 = @splat(0),
+    /// Going to another clock.
+    moving: ?*tishtrya.host.Job = null,
+    /// The clock under the mouse, while it is held.
+    dragged: ?u64 = null,
+    line: [400]u8 = @splat(0),
+    line_problem: []const u8 = "",
+    said: usize = 0,
+    dialog: dialogs.State = .{},
+    lists: start.Lists,
+
+    pub const Now = struct {
+        phase: @FieldType(Host, "phase") = .empty,
+        message: []const u8 = "",
+        name: []const u8 = "",
+        dir: []const u8 = "",
+        files: []const []const u8 = &.{},
+        mode: []const u8 = "",
+        old: bool = false,
+        agents: u32 = 0,
+        settings: tishtrya.project.Settings = .{},
+        page: tishtrya.host.Page = .board,
+        chosen: tishtrya.host.Chosen = .buttons,
+        /// About its board
+        note: []const u8 = "",
+        log: []const tishtrya.host.Entry = &.{},
+    };
+
+    pub fn init(io: std.Io, gpa: std.mem.Allocator, host: *Host) !Ui {
+        return .{ .io = io, .gpa = gpa, .host = host, .now_arena = .init(gpa), .lists = .{ .arena = .init(gpa) } };
+    }
+
+    pub fn deinit(ui: *Ui) void {
+        ui.forget();
+        ui.now_arena.deinit();
+        ui.lists.arena.deinit();
+        ui.dialog.close(ui);
+        if (ui.found) |j| if (j.done.load(.acquire)) ui.host.finish(j);
+    }
+
+    fn forget(ui: *Ui) void {
+        const gpa = ui.gpa;
         gpa.free(ui.view.picture);
         gpa.free(ui.view.leds);
         gpa.free(ui.view.digits);
         gpa.free(ui.view.controls);
+        gpa.free(ui.view.inputs);
+        gpa.free(ui.view.outputs);
         gpa.free(ui.pixels);
         gpa.free(ui.held);
         gpa.free(ui.keys);
+        if (ui.trace) |*t| t.arena.deinit();
+        ui.trace = null;
+        ui.trace_version = 0;
+        ui.view = .{};
+        ui.pixels = &.{};
+        ui.held = &.{};
+        ui.keys = &.{};
+        ui.ready = false;
+        ui.message_number = 0;
+        ui.texture_version = 0;
+        ui.dragged = null;
     }
 
-    /// Copies what the player shows.
-    fn look(ui: *Ui, gpa: std.mem.Allocator) !void {
-        const p = ui.player;
+    /// Copies what the host and the player have now.
+    fn copy(ui: *Ui) !void {
+        const h = ui.host;
+        h.take();
+        const p = blk: {
+            h.lock.lockUncancelable(h.io);
+            defer h.lock.unlock(h.io);
+            if (ui.version != h.version) {
+                ui.version = h.version;
+                _ = ui.now_arena.reset(.retain_capacity);
+                const a = ui.now_arena.allocator();
+                ui.now = .{ .phase = h.phase, .message = try a.dupe(u8, h.message), .old = h.old, .agents = h.agents, .settings = h.settings, .page = h.page, .chosen = h.chosen };
+                ui.now.settings.editor = try a.dupe(u8, h.settings.editor);
+                if (h.project) |*x| {
+                    ui.now.note = try a.dupe(u8, x.note);
+                    ui.now.name = try a.dupe(u8, x.file.name);
+                    ui.now.dir = try a.dupe(u8, x.dir);
+                    const list = try a.alloc([]const u8, x.file.files.len);
+                    for (list, x.file.files) |*to, from| to.* = try x.path(a, from);
+                    ui.now.files = list;
+                }
+                if (h.holder) |x| ui.now.mode = @tagName(x.options.mode);
+                const log = try a.alloc(tishtrya.host.Entry, h.log.items.len);
+                for (log, h.log.items) |*to, e| to.* = .{ .who = e.who, .text = try a.dupe(u8, e.text), .answer = try a.dupe(u8, e.answer) };
+                ui.now.log = log;
+                ui.lists.old = true;
+            }
+            break :blk h.player;
+        };
+        if (p != ui.player) {
+            ui.forget();
+            ui.player = p;
+            if (p != null) ui.say(ui.now.note);
+        }
+        try ui.copyView(p orelse return);
+    }
+
+    fn copyView(ui: *Ui, p: *Player) !void {
+        const gpa = ui.gpa;
         p.lock.lockUncancelable(p.io);
         defer p.lock.unlock(p.io);
         const v = &p.view;
@@ -136,353 +326,468 @@ pub const Ui = struct {
             ui.view.leds = try gpa.alloc(bool, v.leds.len);
             ui.view.digits = try gpa.alloc(u8, v.digits.len);
             ui.view.controls = try gpa.alloc(bool, v.controls.len);
+            ui.view.inputs = try gpa.alloc(u64, v.inputs.len);
+            ui.view.outputs = try gpa.alloc(u64, v.outputs.len);
             ui.pixels = try gpa.alloc(dvui.Color.PMA, v.picture.len / 3);
             ui.held = try gpa.alloc(bool, v.controls.len);
             ui.keys = try gpa.alloc(bool, v.controls.len);
             @memset(ui.held, false);
             @memset(ui.keys, false);
+            ui.view.picture_version = std.math.maxInt(u64);
             ui.ready = true;
         }
-        var copy = v.*;
-        copy.picture = ui.view.picture;
-        copy.leds = ui.view.leds;
-        copy.digits = ui.view.digits;
-        copy.controls = ui.view.controls;
+        var to = v.*;
+        to.message = try ui.arena.dupe(u8, v.message);
+        to.trace = null;
+        inline for (.{ "picture", "leds", "digits", "controls", "inputs", "outputs" }) |name| @field(to, name) = @field(ui.view, name);
         if (ui.ready) {
-            if (v.picture_version != ui.view.picture_version) @memcpy(copy.picture, v.picture);
-            @memcpy(copy.leds, v.leds);
-            @memcpy(copy.digits, v.digits);
-            @memcpy(copy.controls, v.controls);
+            if (v.picture_version != ui.view.picture_version) @memcpy(to.picture, v.picture);
+            inline for (.{ "leds", "digits", "controls", "inputs", "outputs" }) |name| @memcpy(@field(to, name), @field(v, name));
         }
-        ui.view = copy;
+        ui.view = to;
+        if (v.trace_version != ui.trace_version) {
+            ui.trace_version = v.trace_version;
+            if (ui.trace) |*t| t.arena.deinit();
+            ui.trace = null;
+            if (v.trace) |from| {
+                var t: tishtrya.player.Trace = .{ .arena = .init(gpa), .from = from.from };
+                errdefer t.arena.deinit();
+                const a = t.arena.allocator();
+                const names = try a.alloc([]const u8, from.names.len);
+                for (names, from.names) |*x, y| x.* = try a.dupe(u8, y);
+                const signals = try a.dupe(tishtrya.history.Signal, from.signals);
+                for (signals) |*s| {
+                    s.values = try a.dupe(u64, s.values);
+                    s.known = try a.dupe(bool, s.known);
+                }
+                t.names = names;
+                t.signals = signals;
+                ui.trace = t;
+            }
+        }
     }
 
-    pub fn frame(ui: *Ui, gpa: std.mem.Allocator) !void {
-        try ui.look(gpa);
-        const v = &ui.view;
-        var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = mask }, .padding = .all(12) });
+    /// A board is on the window.
+    pub fn working(ui: *const Ui) bool {
+        return ui.player != null and ui.ready;
+    }
+
+    pub fn frame(ui: *Ui) !void {
+        ui.arena = dvui.currentWindow().arena();
+        try ui.copy();
+        dvui.themeSet(look.theme(ui.now.settings.light, ui.now.settings.sizes));
+        ui.typing = false;
+        // Whoever just clicked a button of the board wants to pause with the space bar, not
+        // to press it again.  In a dialog, it presses what is focused, as everywhere.
+        dvui.currentWindow().keybinds.put(dvui.currentWindow().gpa, "activate", .{ .key = .enter, .also = if (ui.dialog.kind != .none) "activate_1" else null }) catch {};
+        ui.takeFiles();
+        // Before any text field can take them.
+        ui.keyboard(true);
+        const c = look.c;
+        var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = look.plain(c.ground) });
         defer page.deinit();
-        if (v.phase != .ready) return ui.waiting();
-        ui.keyboard();
-
-        ui.header();
-        if (v.picture.len != 0) try ui.drawScreen() else {
-            var space = dvui.box(@src(), .{}, .{ .expand = .both });
-            defer space.deinit();
-            dvui.labelNoFmt(@src(), if (ui.player.board == null) "No board chosen, so there is no screen (--board)" else "This design uses no screen", .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .color_text = .{ .color = faint } });
-        }
-        ui.toolbar();
-        ui.parts();
-        ui.message();
-    }
-
-    /// The last line.  Its place is always there, so that nothing moves and no
-    /// button is ever covered.
-    fn message(ui: *Ui) void {
-        const v = &ui.view;
-        var row = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = 24 } });
-        defer row.deinit();
-        const id = row.data().id;
-        if (v.message_number != ui.message_number) {
-            ui.message_number = v.message_number;
-            dvui.timer(id, 6_000_000);
-        }
-        if (dvui.timerGet(id) != null) dvui.labelNoFmt(@src(), v.message, .{}, .{ .color_text = .{ .color = accent } });
-    }
-
-    fn waiting(ui: *Ui) void {
-        var middle = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .expand = .horizontal });
-        defer middle.deinit();
-        if (ui.view.phase == .failed) {
-            dvui.label(@src(), "The design cannot run", .{}, .{ .font = .theme(.title), .gravity_x = 0.5 });
-            var text = dvui.textLayout(@src(), .{}, .{ .gravity_x = 0.5, .max_size_content = .width(600), .background = false });
-            text.addText(ui.view.message, .{});
-            text.deinit();
+        ui.menus();
+        look.line(@src(), 0);
+        if (!ui.working()) {
+            start.show(ui);
         } else {
-            dvui.spinner(@src(), .{ .gravity_x = 0.5, .min_size_content = .all(40), .color_text = .{ .color = accent } });
-            dvui.label(@src(), "Preparing the design", .{}, .{ .font = .theme(.title), .gravity_x = 0.5 });
-            dvui.label(@src(), "The first time, a large design takes about half a minute", .{}, .{ .gravity_x = 0.5, .color_text = .{ .color = faint } });
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+            defer row.deinit();
+            ui.rail();
+            _ = dvui.separator(@src(), .{ .expand = .vertical, .color_fill = look.plain(c.line), .min_size_content = .width(1) });
+            var rest = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
+            defer rest.deinit();
+            ui.header();
+            look.line(@src(), 1);
+            {
+                var work = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .min_size_content = .height(120) });
+                defer work.deinit();
+                try parts.show(ui, work.data().contentRect().justSize());
+            }
+            ui.trouble();
+            if (ui.now.page != .board) {
+                look.line(@src(), 2);
+                try dock.show(ui, rest.data().contentRect().h);
+            }
+            look.line(@src(), 3);
+            ui.status();
+        }
+        dialogs.show(ui);
+        ui.keyboard(false);
+    }
+
+    // The frame
+
+    fn menus(ui: *Ui) void {
+        var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(look.c.panel), .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 } });
+        defer bar.deinit();
+        var m = dvui.menu(@src(), .horizontal, .{});
+        defer m.deinit();
+        const Menu = @FieldType(Item, "menu");
+        for (std.enums.values(Menu), 0..) |which, i| {
+            if (!ui.working() and (which == .Edit or which == .Run)) continue;
+            const r = dvui.menuItemLabel(@src(), @tagName(which), .{ .submenu = true }, .{ .id_extra = i, .tag = @tagName(which), .font = look.body(), .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 }, .color_fill = look.plain(look.c.panel), .color_fill_hover = look.plain(look.c.button), .color_text_hover = look.plain(look.c.ink) }) orelse continue;
+            var fw = dvui.floatingMenu(@src(), .{ .from = r }, .{ .id_extra = i });
+            defer fw.deinit();
+            for (&items, 0..) |*x, k| {
+                if (x.menu != which or (x.open and !ui.working())) continue;
+                var mi = dvui.menuItem(@src(), .{}, .{ .id_extra = k, .expand = .horizontal, .tag = x.name, .color_fill = look.plain(look.c.panel), .color_fill_hover = look.plain(look.c.button), .color_text_hover = look.plain(look.c.ink), .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 } });
+                const style = mi.style().strip();
+                const active = mi.activeRect() != null;
+                var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+                dvui.labelNoFmt(@src(), ui.nameOf(x), .{}, style.override(.{ .padding = .{ .w = 36 }, .font = look.body(), .gravity_y = 0.5 }));
+                dvui.labelNoFmt(@src(), x.keys, .{}, style.override(.{ .padding = .{}, .font = look.smallMono(), .gravity_x = 1, .gravity_y = 0.5 }));
+                row.deinit();
+                mi.deinit();
+                if (active) {
+                    fw.close();
+                    ui.act(x.do);
+                }
+            }
+        }
+    }
+
+    fn nameOf(ui: *const Ui, x: *const Item) []const u8 {
+        return switch (x.do) {
+            .pause => if (ui.view.paused) "Go on" else "Pause",
+            .theme => if (ui.now.settings.light) "Dark theme" else "Light theme",
+            .agent => if (ui.now.settings.agent_may_press) "Do not let it press buttons" else x.name,
+            else => x.name,
+        };
+    }
+
+    fn rail(ui: *Ui) void {
+        const c = look.c;
+        const w = look.em(76);
+        var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .vertical, .background = true, .color_fill = look.plain(c.panel), .min_size_content = .{ .w = w, .h = 0 }, .max_size_content = .width(w), .padding = .{ .y = 10 } });
+        defer column.deinit();
+        look.logo(@src(), look.em(46));
+        const pages = [_]struct { tishtrya.host.Page, look.Icon, []const u8 }{ .{ .board, .board, "Board" }, .{ .waves, .waves, "Waves" }, .{ .advice, .advice, "Advice" }, .{ .terminal, .terminal, "Terminal" } };
+        for (pages, 0..) |x, i| {
+            const on = ui.now.page == x[0];
+            var b: dvui.ButtonWidget = undefined;
+            const tag = std.fmt.allocPrint(ui.arena, "page {s}", .{@tagName(x[0])}) catch "";
+            b.init(@src(), .{}, .{ .id_extra = i, .tag = tag, .background = false, .margin = .{ .y = 6 }, .padding = .{}, .gravity_x = 0.5, .min_size_content = .{ .w = look.em(64), .h = look.em(68) } });
+            defer b.deinit();
+            b.processEvents();
+            var rs = b.data().contentRectScale();
+            rs.s *= look.em(1);
+            if (on) look.door(rs, 64, 68, false, c.chosen, c.on_chosen);
+            const ink = if (on) c.on_chosen else if (b.hovered()) c.ink else c.dim;
+            var place = rs;
+            place.r = rs.rectToPhysical(.{ .x = 21, .y = 23, .w = 22, .h = 22 });
+            place.s = rs.s * 22 / 24;
+            look.icon(place, x[1], ink);
+            var under = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+            defer under.deinit();
+            _ = dvui.spacer(@src(), .{ .min_size_content = .height(look.em(47)) });
+            look.text(@src(), x[2], .{ .font = look.smallStrong(), .color = ink, .x = 0.5, .wide = true });
+            b.drawFocus();
+            if (b.clicked()) ui.host.later(.{ .do = "show", .page = @tagName(x[0]) });
         }
     }
 
     fn header(ui: *Ui) void {
         const v = &ui.view;
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        const p = ui.player.?;
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(look.c.panel), .padding = .{ .x = 16, .y = 9, .w = 16, .h = 9 } });
         defer row.deinit();
         {
-            var names = dvui.box(@src(), .{ .dir = .vertical }, .{});
+            var names = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_y = 0.5 });
             defer names.deinit();
-            dvui.labelNoFmt(@src(), ui.player.design, .{}, .{ .font = .theme(.title), .padding = .{ .x = 4 } });
-            dvui.labelNoFmt(@src(), if (ui.player.board) |b| b.name else "no board", .{}, .{ .color_text = .{ .color = faint }, .padding = .{ .x = 4, .h = 6 } });
+            look.text(@src(), ui.now.name, .{ .font = look.title(), .tag = "project" });
+            const under = if (p.board) |b| std.fmt.allocPrint(ui.arena, "{s}, {d} MHz", .{ b.name, @as(f64, @floatFromInt(b.hz)) / 1e6 }) catch "" else "no board yet";
+            if (look.link(@src(), under, .{ .font = look.small(), .color = look.c.dim, .tag = "board" })) ui.act(.boards);
         }
-        var speed = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 1 });
-        defer speed.deinit();
-        var buffer: [80]u8 = undefined;
-        dvui.labelNoFmt(@src(), speedText(&buffer, v, if (ui.player.board) |b| b.hz else 0), .{}, .{ .gravity_x = 1, .padding = .{ .w = 4, .y = 6 } });
-        if (ui.player.board) |b| {
-            const ms = v.clock * 1000 / b.hz;
-            dvui.label(@src(), "Board time {d}.{d:0>3} s", .{ ms / 1000, ms % 1000 }, .{ .gravity_x = 1, .color_text = .{ .color = faint }, .padding = .{ .w = 4 } });
-        } else dvui.label(@src(), "Clock {d}", .{v.clock}, .{ .gravity_x = 1, .color_text = .{ .color = faint } });
+        var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .gravity_y = 0.5 });
+        defer right.deinit();
+        const gap: dvui.Options = .{ .min_size_content = .width(8) };
+        if (ui.now.phase == .working) {
+            dvui.spinner(@src(), .{ .min_size_content = .all(20), .gravity_y = 0.5, .color_text = look.plain(look.c.chosen) });
+            look.text(@src(), "Building", .{ .pad = .{ .x = 6, .w = 14 }, .color = look.c.dim });
+        } else if (ui.now.old) {
+            if (look.button(@src(), "The VHDL changed: build again", .{ .tag = "build", .chosen = v.paused })) ui.act(.build);
+            _ = dvui.spacer(@src(), gap.override(.{ .id_extra = 9 }));
+        }
+        const wide = dvui.Font.textSize(look.strong(), "Go on ").w;
+        if (look.button(@src(), if (v.paused) "Go on" else "Pause", .{ .chosen = true, .tag = "pause", .least = wide })) ui.act(.pause);
+        const narrow = row.data().contentRect().w < 760;
+        if (v.picture.len != 0) {
+            _ = dvui.spacer(@src(), gap);
+            if (look.button(@src(), "Next picture", .{ .key = if (narrow) "" else "N", .tag = "next" })) ui.act(.next);
+        }
+        _ = dvui.spacer(@src(), gap);
+        if (look.button(@src(), "Remember", .{ .key = if (narrow) "" else "F5", .tag = "save" })) ui.act(.remember);
+        _ = dvui.spacer(@src(), gap);
+        if (look.button(@src(), "Go back", .{ .key = if (narrow) "" else "F9", .off = !v.saved, .tag = "load" })) ui.act(.back);
     }
 
-    fn drawScreen(ui: *Ui) !void {
-        var bezel = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = .black }, .margin = .{ .y = 6, .h = 6 } });
-        defer bezel.deinit();
-        const v = &ui.view;
-        if (v.pictures == 0) {
-            dvui.label(@src(), "No picture yet", .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .expand = .both, .color_text = .{ .color = faint } });
-            return;
-        }
-        if (ui.texture == null or ui.texture_version != v.picture_version) {
-            for (ui.pixels, 0..) |*to, i| to.* = .{ .r = v.picture[3 * i], .g = v.picture[3 * i + 1], .b = v.picture[3 * i + 2], .a = 255 };
-            if (ui.texture) |*t| try t.update(ui.pixels) else ui.texture = try dvui.Texture.fromPixelsPMA(ui.pixels, screen.width, screen.height, .nearest);
-            ui.texture_version = v.picture_version;
-        }
-        _ = dvui.image(@src(), .{ .source = .{ .texture = ui.texture.? }, .shrink = .ratio }, .{
-            .expand = .ratio,
-            .gravity_x = 0.5,
-            .gravity_y = 0.5,
-            .min_size_content = .{ .w = screen.width / 2, .h = screen.height / 2 },
-            .label = .{ .text = "Screen of the board" },
-            .tag = "screen",
-        });
-    }
-
-    fn toolbar(ui: *Ui) void {
-        const p = ui.player;
-        const v = &ui.view;
-        var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
-        defer row.deinit();
-        // The wider word decides the size, so that nothing jumps.
-        const wide = dvui.Font.theme(.body).textSize("Continue");
-        if (dvui.button(@src(), if (v.paused) "Continue" else "Pause", .{}, .{ .tag = "pause", .min_size_content = wide })) p.send(.{ .pause = !v.paused });
-        const has_screen = v.picture.len != 0;
-        if (has_screen and dvui.button(@src(), "Next picture", .{}, .{ .tag = "next" })) p.send(.next_picture);
-        if (dvui.button(@src(), "Save point", .{}, .{ .tag = "save" })) p.send(.save);
-        if (dvui.button(@src(), "Go back", .{}, .{ .tag = "load", .color_text = if (v.saved) null else .{ .color = faint.lerp(panel, 0.35) } })) p.send(.load);
-        if (has_screen and dvui.button(@src(), "Save picture", .{}, .{ .tag = "picture" })) p.send(.write_picture);
-        if (dvui.button(@src(), "Save recording", .{}, .{ .tag = "recording" })) p.send(.write_recording);
-    }
-
-    /// Lights, digits, switches and buttons.  The highest number is on the left,
-    /// as on most boards and as in the bits of a number.
-    fn parts(ui: *Ui) void {
-        const b = ui.player.board orelse return;
-        const v = &ui.view;
-        var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .margin = .{ .y = 6 } });
-        defer row.deinit();
-        if (b.digits.len != 0) {
-            var group: Group = undefined;
-            group.init(b.digits, 0);
-            defer group.deinit();
-            for (0..b.digits.len) |k| {
-                const i = b.digits.len - 1 - k;
-                digit(b.digits[i].name, group.short(b.digits[i].name), v.digits[i], i);
-            }
-        }
-        if (b.leds.len != 0) {
-            var group: Group = undefined;
-            group.init(b.leds, 1);
-            defer group.deinit();
-            for (0..b.leds.len) |k| {
-                const i = b.leds.len - 1 - k;
-                led(b.leds[i].name, group.short(b.leds[i].name), v.leds[i], i);
-            }
-        }
-        if (b.switches.len != 0) {
-            var group: Group = undefined;
-            group.init(b.switches, 2);
-            defer group.deinit();
-            for (0..b.switches.len) |k| {
-                const i = b.switches.len - 1 - k;
-                ui.toggle(b.switches[i].name, group.short(b.switches[i].name), b.buttons.len + i);
-            }
-        }
-        if (b.buttons.len != 0 or b.reset != null) {
-            var group: Group = undefined;
-            group.init(&.{}, 3);
-            defer group.deinit();
-            for (0..b.buttons.len) |k| {
-                const i = b.buttons.len - 1 - k;
-                ui.push(b.buttons[i].name, i);
-            }
-            if (b.reset != null) ui.push("Reset", ui.player.controls.len - 1);
-        }
-    }
-
-    /// Pressed for as long as it is held, like a real one.
-    fn push(ui: *Ui, name: []const u8, i: usize) void {
-        var button: dvui.ButtonWidget = undefined;
-        button.init(@src(), .{}, .{ .id_extra = i, .tag = name, .min_size_content = .{ .w = 40, .h = 26 } });
-        defer button.deinit();
-        button.processEvents();
-        var opts = button.style();
-        if (ui.view.controls[i]) opts = .{ .color_fill = .{ .color = accent }, .color_text = .{ .color = mask } };
-        button.data().borderAndBackground(.{ .fill_color = opts.color_fill });
-        dvui.labelNoFmt(@src(), name, .{}, opts.override(.{ .gravity_x = 0.5, .gravity_y = 0.5 }));
-        button.drawFocus();
-        // From the keyboard, a click has no length.  The player makes it last.
-        if (button.clicked() and !ui.held[i] and !ui.keys[i]) {
-            ui.set(i, true);
-            ui.set(i, false);
-        }
-        const held = button.pressed();
-        if (held != ui.held[i]) {
-            ui.held[i] = held;
-            if (!ui.keys[i]) ui.set(i, held);
-        }
-    }
-
-    fn toggle(ui: *Ui, name: []const u8, short: []const u8, i: usize) void {
-        const on = ui.view.controls[i];
-        var button: dvui.ButtonWidget = undefined;
-        button.init(@src(), .{}, .{ .id_extra = i, .tag = name, .background = false, .margin = .all(2), .padding = .all(4) });
-        defer button.deinit();
-        button.processEvents();
-        var column = dvui.box(@src(), .{ .dir = .vertical }, .{});
+    /// Something did not work, but the old design still runs.
+    fn trouble(ui: *Ui) void {
+        if (ui.now.phase != .open or ui.now.message.len == 0) return;
+        const hash = std.hash.Wyhash.hash(1, ui.now.message);
+        if (hash == ui.dismissed) return;
+        look.line(@src(), 0);
+        var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(look.c.panel), .padding = .{ .x = 16, .y = 10, .w = 16, .h = 10 }, .tag = "trouble" });
+        defer box.deinit();
         {
-            var track = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 20, .h = 38 }, .gravity_x = 0.5, .background = true, .color_fill = .{ .color = if (button.hovered()) .fromHex("#23483c") else panel }, .border = .all(1), .color_border = .{ .color = line } });
-            defer track.deinit();
-            const rs = track.data().contentRectScale();
-            var knob = rs.r;
-            knob.h /= 2;
-            if (!on) knob.y += knob.h;
-            knob.fill(.all(2 * rs.s), .{ .color = .{ .color = if (on) accent else faint } });
+            var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            defer top.deinit();
+            look.text(@src(), "That did not work. The design from before still runs.", .{ .font = look.strong(), .color = look.c.chosen });
+            var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
+            defer right.deinit();
+            if (look.button(@src(), "Open in my editor", .{ .small = true, .tag = "trouble editor" })) ui.edit(ui.now.message);
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+            if (look.button(@src(), "Close", .{ .small = true, .tag = "trouble close" })) ui.dismissed = hash;
         }
-        dvui.labelNoFmt(@src(), short, .{}, .{ .gravity_x = 0.5, .padding = .{ .y = 2 }, .font = small() });
-        column.deinit();
-        button.drawFocus();
-        if (button.clicked()) ui.set(i, !on);
+        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .background = false, .max_size_content = .height(look.em(130)) });
+        defer scroll.deinit();
+        look.paragraph(@src(), ui.now.message, .{ .font = look.smallMono() });
     }
 
-    fn set(ui: *Ui, i: usize, on: bool) void {
-        ui.view.controls[i] = on;
-        ui.player.send(.{ .set = .{ .control = i, .on = on } });
+    fn status(ui: *Ui) void {
+        const v = &ui.view;
+        const c = look.c;
+        const hz: u64 = if (ui.player.?.board) |b| b.hz else 0;
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(c.panel), .padding = .{ .x = 16, .y = 5, .w = 16, .h = 5 }, .min_size_content = .height(look.em(28)) });
+        defer row.deinit();
+        look.text(@src(), speedText(ui.arena, v, hz), .{ .font = look.smallStrong(), .color = if (v.paused) c.chosen else c.signal, .tag = "speed" });
+        const time = if (hz != 0) std.fmt.allocPrint(ui.arena, "{d}.{d:0>3} s", .{ v.clock / hz, v.clock % hz * 1000 / hz }) else std.fmt.allocPrint(ui.arena, "clock {d}", .{v.clock});
+        look.text(@src(), time catch "", .{ .font = look.mono(), .color = c.dim, .pad = .{ .x = 22 } });
+
+        if (v.message_number != ui.message_number) {
+            ui.message_number = v.message_number;
+            ui.say(v.message);
+        }
+        var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .gravity_y = 0.5 });
+        const id = right.data().id;
+        if (ui.note_new) dvui.timer(id, 6_000_000);
+        ui.note_new = false;
+        if (dvui.timerGet(id) != null) look.text(@src(), ui.note, .{ .font = look.small(), .pad = .{ .w = 18 }, .tag = "note" });
+        if (ui.now.agents != 0) {
+            look.text(@src(), if (ui.now.agents == 1) "Agent connected over MCP" else "Agents connected over MCP", .{ .font = look.small(), .pad = .{ .w = 18 } });
+            if (look.button(@src(), if (ui.now.settings.agent_may_press) "It can press: only let it look" else "It can only look: let it press", .{ .small = true, .tag = "agent" })) ui.act(.agent);
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(18) });
+        }
+        if (look.button(@src(), if (ui.now.settings.light) "Dark theme" else "Light theme", .{ .small = true, .tag = "theme" })) ui.act(.theme);
+        right.deinit();
     }
 
-    fn keyboard(ui: *Ui) void {
+    /// Shows it for a moment in the last line.
+    pub fn say(ui: *Ui, what: []const u8) void {
+        ui.gpa.free(ui.note);
+        ui.note = ui.gpa.dupe(u8, what) catch "";
+        ui.note_new = true;
+        dvui.refresh(null, @src(), null);
+    }
+
+    // Doing things
+
+    pub fn act(ui: *Ui, what: Do) void {
+        const h = ui.host;
         const p = ui.player;
+        for (&items) |*x| if (x.do == what and x.open and !ui.working()) return;
+        switch (what) {
+            .new => ui.dialog.open(ui, .new),
+            .open => files.choose(.vhdl),
+            .pins => files.choose(.pins),
+            .boards => ui.dialog.open(ui, .boards),
+            .save_picture => p.?.send(.write_picture),
+            .save_recording => p.?.send(.write_recording),
+            .close => h.later(.{ .do = "close" }),
+            .quit => ui.leave = true,
+            .editor => ui.edit(""),
+            .build => h.later(.{ .do = "build" }),
+            .copy_picture => if (ui.view.picture.len != 0) {
+                ui.say(if (files.copyPicture(ui.gpa, ui.view.picture, screen.width, screen.height)) "The picture can be pasted now" else "The picture could not be copied");
+            },
+            .find => {
+                h.later(.{ .do = "show", .page = "waves" });
+                ui.wants_find = true;
+            },
+            .settings => ui.dialog.open(ui, .settings),
+            .pause => p.?.send(.{ .pause = !ui.view.paused }),
+            .next => if (ui.view.picture.len != 0) p.?.send(.next_picture),
+            .before => ui.move(ui.view.clock -| 1),
+            .after => ui.move(ui.view.clock + 1),
+            .remember => p.?.send(.save),
+            .back => p.?.send(.load),
+            .reset => h.later(.{ .do = "reset" }),
+            .board, .waves, .advice, .terminal => h.later(.{ .do = "show", .page = @tagName(what) }),
+            .theme => h.later(.{ .do = "settings", .light = !ui.now.settings.light }),
+            .larger => h.later(.{ .do = "settings", .sizes = @min(2, ui.now.settings.sizes * 1.1) }),
+            .smaller => h.later(.{ .do = "settings", .sizes = @max(0.7, ui.now.settings.sizes / 1.1) }),
+            .agent => h.later(.{ .do = "settings", .agent_may_press = !ui.now.settings.agent_may_press }),
+            .connect => {
+                dvui.clipboardTextSet(connect_command);
+                ui.say("Copied: " ++ connect_command);
+            },
+            .keys => ui.dialog.open(ui, .keys),
+            .about => ui.dialog.open(ui, .about),
+        }
+    }
+
+    /// Lets the design go to another clock, if it does not already go somewhere.
+    pub fn move(ui: *Ui, clock: u64) void {
+        if (ui.moving) |j| {
+            if (!j.done.load(.acquire)) return;
+            ui.host.finish(j);
+            ui.moving = null;
+        }
+        const now = ui.view.clock;
+        if (!ui.view.paused) return ui.player.?.send(.{ .pause = true });
+        if (clock == now) return;
+        ui.moving = if (clock > now) ui.host.begun(.{ .do = "run", .clocks = clock - now }) else ui.host.begun(.{ .do = "back", .clocks = now - clock });
+    }
+
+    /// Opens the place that `text` names (file.vhd:12:...), or else the first file.
+    pub fn edit(ui: *Ui, text: []const u8) void {
+        if (ui.now.files.len == 0) return ui.say("This project has no VHDL files");
+        var path = ui.now.files[ui.now.files.len - 1];
+        var row: u32 = 0;
+        for (ui.now.files) |f| {
+            const name = std.fs.path.basename(f);
+            const i = std.mem.indexOf(u8, text, name) orelse continue;
+            path = f;
+            const after = text[i + name.len ..];
+            if (after.len > 1 and after[0] == ':') {
+                var n: usize = 1;
+                while (n < after.len and std.ascii.isDigit(after[n])) n += 1;
+                row = std.fmt.parseInt(u32, after[1..n], 10) catch 0;
+            }
+            break;
+        }
+        const program = files.edit(ui.io, ui.arena, ui.host.environ, ui.now.settings.editor, path, row) catch
+            return ui.say("No editor could be started. Choose one in the settings");
+        ui.say(std.fmt.allocPrint(ui.arena, "Opened {s} with {s}", .{ std.fs.path.basename(path), program }) catch "Opened");
+    }
+
+    /// Files that were chosen in the file window, or dropped on this one.
+    fn takeFiles(ui: *Ui) void {
+        const got = files.take(ui.arena) orelse return;
+        if (got.paths.len == 0) return;
+        const first = got.paths[0];
+        const pins = for (got.paths) |p| {
+            if (tishtrya.pinfile.formatOf(p) != null or std.ascii.endsWithIgnoreCase(p, "board.zon")) break p;
+        } else null;
+        const code = for (got.paths) |p| {
+            if (!std.mem.eql(u8, p, pins orelse "")) break true;
+        } else false;
+        switch (got.why) {
+            .folder => ui.dialog.setFolder(first),
+            .vhdl, .pins, .dropped => {
+                // With VHDL it is a whole project.  Alone it can be a new board, or the
+                // one for the design that is open.
+                if (code) {
+                    ui.host.later(.{ .do = "open", .paths = got.paths, .board = if (ui.dialog.kind == .import) ui.dialog.made else null });
+                    ui.dialog.close(ui);
+                } else {
+                    ui.dialog.open(ui, .import);
+                    ui.dialog.setFile(ui, first);
+                }
+            },
+        }
+    }
+
+    fn keyboard(ui: *Ui, only_ctrl: bool) void {
         for (dvui.events()) |*e| {
             if (e.handled or e.evt != .key) continue;
             const key = e.evt.key;
-            if (key.mod.control() or key.mod.alt()) continue;
-            const number = @as(i32, @intFromEnum(key.code)) - @intFromEnum(dvui.enums.Key.zero);
-            if (number >= 0 and number <= 9) {
-                const board = p.board orelse continue;
-                for (board.buttons, 0..) |*b, i| if (numberOf(b.name) == number) {
+            if (only_ctrl and !(key.mod.control() or key.mod.command())) continue;
+            if (key.action == .down and key.code == .escape) {
+                if (ui.dialog.kind != .none) {
                     e.handled = true;
-                    const on = key.action != .up;
-                    if (key.action == .repeat or on == ui.keys[i]) break;
-                    ui.keys[i] = on;
-                    if (!ui.held[i]) ui.set(i, on);
-                    break;
-                };
-            } else if (key.action == .down and key.code == .space) {
+                    ui.dialog.close(ui);
+                }
+                continue;
+            }
+            const ctrl = key.mod.control() or key.mod.command();
+            if (ui.dialog.kind != .none or key.mod.alt() or (ui.typing and !ctrl)) {
+                // A button that was held must not hang.
+                if (key.action == .up) ui.boardKey(e);
+                continue;
+            }
+            if (!ctrl and ui.working()) ui.boardKey(e);
+            if (e.handled or key.action == .up) continue;
+            for (&items) |*x| {
+                if (x.key != key.code or x.key == .unknown or x.ctrl != ctrl) continue;
+                if (x.shift != key.mod.shift() and x.key != .equal) continue;
+                // Only walking through clocks may repeat.
+                if (key.action == .repeat and x.do != .before and x.do != .after) continue;
                 e.handled = true;
-                p.send(.{ .pause = !ui.view.paused });
-            } else if (key.action == .down and key.code == .n and ui.view.picture.len != 0) {
-                e.handled = true;
-                p.send(.next_picture);
+                ui.act(x.do);
+                break;
             }
         }
     }
+
+    /// 0 to 9 hold a button, with shift they turn a switch.
+    fn boardKey(ui: *Ui, e: *dvui.Event) void {
+        const key = e.evt.key;
+        const number = @as(i32, @intFromEnum(key.code)) - @intFromEnum(dvui.enums.Key.zero);
+        if (number < 0 or number > 9 or !ui.working()) return;
+        const b = ui.player.?.board orelse return;
+        if (key.mod.shift() and key.action == .down) {
+            for (b.switches, b.buttons.len..) |*x, i| if (parts.numberOf(x.name) == number) {
+                e.handled = true;
+                return ui.set(i, !ui.view.controls[i]);
+            };
+            return;
+        }
+        for (b.buttons, 0..) |*x, i| if (parts.numberOf(x.name) == number) {
+            const on = key.action != .up;
+            e.handled = true;
+            if (key.action == .repeat or on == ui.keys[i]) return;
+            ui.keys[i] = on;
+            if (!ui.held[i]) ui.set(i, on);
+            return;
+        };
+    }
+
+    pub fn set(ui: *Ui, i: usize, on: bool) void {
+        ui.view.controls[i] = on;
+        ui.player.?.send(.{ .set = .{ .control = i, .on = on } });
+    }
+
+    /// Ends a frame.  If somebody wants a picture of the whole window, it is this frame.
+    pub fn finish(ui: *Ui, win: *dvui.Window, backend: *Backend) !?u32 {
+        const h = ui.host;
+        h.lock.lockUncancelable(h.io);
+        const shot = h.shot;
+        h.shot = null;
+        h.lock.unlock(h.io);
+        const s = shot orelse return win.end(.{});
+        // Once it is on the screen, SDL does not have it any more.
+        const end = try win.end(.{ .manage_backend = false });
+        files.savePixels(ui.io, ui.gpa, backend.renderer, s.path) catch |e| {
+            s.failed = @errorName(e);
+        };
+        s.done.set(ui.io);
+        _ = Backend.c.SDL_RenderPresent(backend.renderer);
+        return end;
+    }
 };
 
-/// The number at the end of a name: 2 for KEY2.
-fn numberOf(name: []const u8) ?i32 {
-    const digits = std.mem.trimStart(u8, name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_[");
-    return std.fmt.parseInt(i32, std.mem.trimEnd(u8, digits, "]"), 10) catch null;
-}
-
-fn speedText(buffer: []u8, v: *const View, hz: u64) []const u8 {
+fn speedText(arena: std.mem.Allocator, v: *const View, hz: u64) []const u8 {
     if (v.paused) return "Paused";
     if (v.speed == 0) return "Starting";
     const million = v.speed / 1e6;
-    if (hz == 0) return std.fmt.bufPrint(buffer, "{d:.2} million clocks per second", .{million}) catch "";
+    if (hz == 0) return std.fmt.allocPrint(arena, "{d:.2} M clocks/s", .{million}) catch "";
     const times = @as(f64, @floatFromInt(hz)) / v.speed;
-    if (times < 1.03) return "Real speed";
-    return std.fmt.bufPrint(buffer, "{d:.1} times slower than the real board", .{times}) catch "";
+    if (times < 1.03) return std.fmt.allocPrint(arena, "Real speed, {d:.1} M clocks/s", .{million}) catch "";
+    return std.fmt.allocPrint(arena, "{d:.1} times slower than the real board, {d:.2} M clocks/s", .{ times, million }) catch "";
 }
 
-fn small() dvui.Font {
-    const f = dvui.Font.theme(.body);
-    return f.withSize(f.size * 0.85);
+test {
+    _ = parts;
+    _ = files;
 }
 
-/// Parts of one kind, which stay together when the window is narrow.  If all are
-/// called LEDR0, LEDR1, ... the group says LEDR and each part only its number.
-const Group = struct {
-    outer: *dvui.BoxWidget,
-    row: *dvui.BoxWidget,
-    prefix: []const u8,
-
-    fn init(g: *Group, list: []const tishtrya.board.Part, id: usize) void {
-        g.prefix = if (list.len > 1) prefixOf(list[0].name) else "";
-        for (list) |p| if (!std.mem.eql(u8, prefixOf(p.name), g.prefix)) {
-            g.prefix = "";
-        };
-        g.outer = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = id, .margin = .{ .w = 14, .h = 6 } });
-        if (list.len != 0) dvui.labelNoFmt(@src(), g.prefix, .{}, .{ .padding = .{ .x = 4 }, .font = small(), .color_text = .{ .color = faint } });
-        g.row = dvui.box(@src(), .{ .dir = .horizontal }, .{});
-    }
-    fn deinit(g: *Group) void {
-        g.row.deinit();
-        g.outer.deinit();
-    }
-    fn short(g: *const Group, name: []const u8) []const u8 {
-        return name[g.prefix.len..];
-    }
-};
-
-/// LEDR for LEDR3, and nothing for names without a number.
-fn prefixOf(name: []const u8) []const u8 {
-    const text = std.mem.trimEnd(u8, name, "0123456789");
-    return if (text.len == name.len) "" else text;
-}
-
-fn led(name: []const u8, short: []const u8, on: bool, i: usize) void {
-    var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = i, .padding = .all(4), .min_size_content = .{ .w = 18 }, .tag = name });
-    defer column.deinit();
-    var lamp = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 14, .h = 14 }, .gravity_x = 0.5, .margin = .{ .y = 12 } });
-    const rs = lamp.data().contentRectScale();
-    rs.r.fill(.all(rs.r.w / 2), .{ .color = .{ .color = if (on) lit else unlit } });
-    lamp.deinit();
-    dvui.labelNoFmt(@src(), short, .{}, .{ .gravity_x = 0.5, .padding = .{ .y = 4 }, .font = small(), .color_text = .{ .color = if (on) print else faint } });
-}
-
-/// Seven segments and the point, drawn as bars.
-fn digit(name: []const u8, short: []const u8, segments: u8, i: usize) void {
-    var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = i, .padding = .all(4), .tag = name });
-    defer column.deinit();
-    {
-        var glass = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 26, .h = 40 }, .padding = .all(5), .background = true, .color_fill = .{ .color = .black }, .gravity_x = 0.5 });
-        defer glass.deinit();
-        const rs = glass.data().contentRectScale();
-        const t: f32 = 4;
-        const w: f32 = 20;
-        const h: f32 = 40;
-        const half = (h - t) / 2;
-        // a, b, c, d, e, f, g, point
-        const bars = [8]dvui.Rect{
-            .{ .x = t, .y = 0, .w = w - 2 * t, .h = t },
-            .{ .x = w - t, .y = t, .w = t, .h = half - t },
-            .{ .x = w - t, .y = half + t, .w = t, .h = half - t },
-            .{ .x = t, .y = h - t, .w = w - 2 * t, .h = t },
-            .{ .x = 0, .y = half + t, .w = t, .h = half - t },
-            .{ .x = 0, .y = t, .w = t, .h = half - t },
-            .{ .x = t, .y = half, .w = w - 2 * t, .h = t },
-            .{ .x = w + 2, .y = h - t, .w = t, .h = t },
-        };
-        for (bars, 0..) |bar, k| {
-            const on = segments >> @intCast(k) & 1 != 0;
-            rs.rectToPhysical(bar).fill(.all(0), .{ .color = .{ .color = if (on) lit else unlit.lerp(.black, 0.4) } });
-        }
-    }
-    dvui.labelNoFmt(@src(), short, .{}, .{ .gravity_x = 0.5, .padding = .{ .y = 2 }, .font = small(), .color_text = .{ .color = faint } });
-}
-
-test "numbers of buttons" {
-    try std.testing.expectEqual(2, numberOf("KEY2").?);
-    try std.testing.expectEqual(3, numberOf("KEY[3]").?);
-    try std.testing.expectEqual(null, numberOf("btnC"));
+test "arguments" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const o = try parse(std.testing.io, state.allocator(), &.{ "/a/x.vhd", "--board", "de0-cv", "--mode", "gpu" });
+    try std.testing.expectEqualStrings("/a/x.vhd", o.paths[0]);
+    try std.testing.expectEqualStrings("de0-cv", o.board.?);
+    try std.testing.expectError(error.Usage, parse(std.testing.io, state.allocator(), &.{"--what"}));
 }

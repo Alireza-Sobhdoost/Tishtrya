@@ -14,8 +14,8 @@ pub const usage =
     \\
 ;
 
-const Name = struct { line: u32, shown: []const u8, assigned: bool = false, read: bool = false };
-const Token = struct { text: []const u8, line: u32, name: bool };
+pub const Name = struct { line: u32, shown: []const u8, assigned: bool = false, read: bool = false };
+pub const Token = struct { text: []const u8, line: u32, name: bool };
 
 pub fn run(io: std.Io, arena: Allocator, files: []const [:0]const u8) !void {
     var buffer: [4096]u8 = undefined;
@@ -30,7 +30,7 @@ pub fn run(io: std.Io, arena: Allocator, files: []const [:0]const u8) !void {
     try file.interface.flush();
 }
 
-fn find(arena: Allocator, text: []const u8) ![]const Name {
+pub fn find(arena: Allocator, text: []const u8) ![]const Name {
     const tokens = try split(arena, text);
     var names: std.StringArrayHashMapUnmanaged(Name) = .empty;
     // First all declarations, because others may come before them in the file.
@@ -98,7 +98,7 @@ fn is(t: Token, text: []const u8) bool {
 }
 
 /// Without comments, texts and characters.
-fn split(arena: Allocator, text: []const u8) ![]const Token {
+pub fn split(arena: Allocator, text: []const u8) ![]const Token {
     var tokens: std.ArrayList(Token) = .empty;
     var line: u32 = 1;
     var i: usize = 0;

@@ -103,6 +103,27 @@ pub const Board = struct {
     missing: []const []const u8,
     /// Input bits of the design that are not on the board.  They stay 0.
     unused: []const Pin,
+    /// Which pin of the board every part of a port belongs to.
+    links: []const Link = &.{},
+    locations: []const File.Location = &.{},
+
+    pub const Link = struct { input: bool, pin: Pin, board: []const u8 };
+
+    /// Where this bit of a port leaves the chip, such as "P88", if the board file says it.
+    pub fn place(b: *const Board, input: bool, port: u32, bit: u32) ?[]const u8 {
+        for (b.links) |l| {
+            if (l.input != input or l.pin.port != port or bit < l.pin.shift or bit >= l.pin.shift + l.pin.width) continue;
+            const base, const range = split(l.board);
+            const low = if (range.len == 0) 0 else (parseRange(range, 1) orelse return null)[1];
+            for (b.locations) |x| {
+                const x_base, const x_range = split(x.pin);
+                if (!same(x_base, base)) continue;
+                const x_bit = if (x_range.len == 0) 0 else (parseRange(x_range, 1) orelse continue)[0];
+                if (x_bit == low + bit - l.pin.shift) return x.at;
+            }
+        }
+        return null;
+    }
 
     /// A button or switch.
     pub fn findControl(b: *const Board, name: []const u8) ?*const Part {
@@ -285,6 +306,8 @@ pub fn connect(arena: Allocator, f: *const File, connections: []const Connection
     };
     for (connections, r.connected) |c, ok| if (!ok) return r.fail("the board has no pin called {s}", .{c.board});
     board.missing = r.missing.items;
+    board.links = r.links.items;
+    board.locations = f.locations;
     return board;
 }
 
@@ -304,6 +327,7 @@ const Reader = struct {
     missing: std.ArrayList([]const u8) = .empty,
     /// For every input: the bits that something already drives.
     driven: []u64,
+    links: std.ArrayList(Board.Link) = .empty,
     names: std.StringHashMapUnmanaged(void) = .empty,
 
     fn fail(r: *Reader, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
@@ -414,7 +438,9 @@ const Reader = struct {
         else
             r.fail("{s} has {d} bits, but {s} needs {d} to {d}", .{ text, bits, pin, least, most });
         if (high >= 64) return r.fail("{s}: only the lowest 64 bits of a port can be used", .{text});
-        return .{ .port = port, .shift = @intCast(low), .width = bits };
+        const found: Pin = .{ .port = port, .shift = @intCast(low), .width = bits };
+        try r.links.append(r.arena, .{ .input = is_input, .pin = found, .board = pin });
+        return found;
     }
 
     fn portNames(r: *Reader, ports: anytype) ![]const u8 {

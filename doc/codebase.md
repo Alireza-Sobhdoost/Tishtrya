@@ -4,19 +4,19 @@ What every code file does and how the files work together. Keep this up to
 date: when a code file is added, removed or changes its job, change this too.
 
 So far there is the benchmark (Phase 0), the netlist loader with its report
-(Phase 1), the CPU engine (Phase 2), the board with its window and agent
-interface (Phase 3), and many pieces of time at once on the CPU and, for the `run`
-command, on the GPU (Phase 4).
+(Phase 1), the CPU engine (Phase 2), the board with its interface for programs
+(Phase 3), many pieces of time at once on the CPU and the GPU (Phase 4), and the app:
+projects, boards, a window and a command line for the same open board (Phase 6).
 
 ```
 Tishtrya/
 ├── README.md             what Tishtrya is, setup, roadmap
 ├── CLAUDE.md             rules for working in this repository
 ├── TODO.md               small ideas and open problems
-├── assets/               logos
+├── assets/               logos, the two figures and the fonts of the window
 ├── build.zig             builds and tests src/
 ├── build.zig.zon         the Zig packages we use (none yet) and the Zig version
-├── src/                  Phases 1 to 4: the tishtrya program
+├── src/                  the tishtrya program, and all of the window that is not drawing
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
 │   ├── loads.zig         registers that feed themselves without a clock
@@ -46,17 +46,31 @@ Tishtrya/
 │   ├── run.zig           the run command: inputs, trace, pictures, speed
 │   ├── serve.zig         the serve command: a program or agent plays
 │   ├── doubt.zig         finds the values of those registers when somebody asks
-│   ├── player.zig        runs a design on its own thread, for the window
+│   ├── player.zig        runs a design on its own thread, at a steady speed
+│   ├── history.zig       looks back: waves, and one clock back
+│   ├── host.zig          the open project, for the window, the command line and agents
+│   ├── client.zig        the command line's connection to it
+│   ├── words.zig         typed commands to JSON, and answers to text
+│   ├── project.zig       projects, added boards, settings
+│   ├── vhdl.zig          which VHDL files and which entity belong together
+│   ├── template.zig      the first design of a new project
+│   ├── advice.zig        what could be better in a design
 │   └── library.zig       the parts of src/ that the window uses
 ├── app/                  the window; a package of its own
 │   ├── build.zig         builds and tests it
 │   ├── build.zig.zon     its packages: SDL3 and DVUI
 │   ├── src/
-│   │   ├── window.zig    everything you see, and the mouse and keyboard
+│   │   ├── window.zig    the frame: menus, title, row of pages, keyboard
+│   │   ├── start.zig     the page without an open project
+│   │   ├── parts.zig     the page of the board
+│   │   ├── dock.zig      waves, advice and terminal
+│   │   ├── dialogs.zig   new project, boards, settings, shortcuts
+│   │   ├── look.zig      colours, fonts, shapes
+│   │   ├── files.zig     file window, dropped files, clipboard, editor
 │   │   └── check.zig     test program that clicks and takes pictures
 │   └── tests/
 │       ├── run.sh        all tests of the window
-│       └── play.txt      what check.zig clicks
+│       └── *.txt         what check.zig clicks and types
 ├── boards/               board files, one per board, for every design
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
@@ -155,9 +169,17 @@ Tishtrya/
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/serve.zig` | Zig | `tishtrya serve`: carries out commands from a program, one JSON line each. Uses `run.zig` for the clock |
 | `src/doubt.zig` | Zig | Used by `serve.zig`: finds the right value of such a register when somebody reads it, or says that it is not known |
-| `src/player.zig` | Zig | Runs a design for the window: own thread, a queue of pictures, one constant speed, a fixed delay for every press, pause, recording. Uses `serve.zig` |
+| `src/player.zig` | Zig | Runs a design for the window and `tishtrya host`: own thread, a queue of pictures, one constant speed, a fixed delay for every press, pause, recording. Uses `serve.zig` |
+| `src/history.zig` | Zig | Keeps some complete states and every change of an input. Shows waves by running that part again in a copy. Used by `serve.zig` and `player.zig` |
+| `src/host.zig` | Zig | Opens and builds projects, runs the player, and answers commands from the window and from a socket. See [below](#one-board-for-everybody) |
+| `src/client.zig` | Zig | Sends commands to that socket, and runs a host without a window (`tishtrya host`) |
+| `src/words.zig` | Zig | The language of the command line: `press KEY1 --for 200ms` to JSON, and answers to sentences. Also for the terminal in the window |
+| `src/project.zig` | Zig | Projects, boards that the user added, settings, and the list of the last projects |
+| `src/vhdl.zig` | Zig | Reads the names in VHDL files: which entity is the whole design, and which files it needs |
+| `src/template.zig` | Zig | Writes the first VHDL of a new project, for any board, and a board without a pin file |
+| `src/advice.zig` | Zig | Turns what GHDL and Yosys said, and the netlist, into advice |
 | `src/library.zig` | Zig | Names the files above that `app/` may use |
-| `src/main.zig` | Zig | Command line; prints the report |
+| `src/main.zig` | Zig | Chooses between the commands for files and those for the open board; prints the report |
 | `boards/*.zon` | Zig data | One board each: its clocks, reset, buttons, lights and screen |
 | `bench/designs/*.pins.zon` | Zig data | Connects a design with other names to a board |
 | `build.zig` | Zig | Build instructions |
@@ -227,7 +249,7 @@ All values are in one array, so saving the whole design is one copy:
 
 The board file knows nothing about a design, so every project can use it. Parts
 that a design does not use are left out. The formats are described in
-[usage.md](usage.md#3-connect-it-to-a-board).
+[usage.md](usage.md#connect-it-to-a-board).
 
 ### How `screen.zig` makes a picture
 
@@ -292,18 +314,72 @@ steps between the nearest registers and the signal:
 The old values must come back, because compiled code compares with them to see what
 changed.
 
+### One board for everybody
+
+The window, the command line and agents all use the same open board. What one of them
+does, the others see at once.
+
+```
+ window ─────────────────┐
+ tishtrya press KEY1 ────┤ commands      Host                    Player, own thread
+ program or agent ───────┴────────────►  opens, builds   ──────► carries out the actions
+                          JSON lines     boards, settings        runs the design
+                    ◄─────────────────── answers         ◄────── picture, lights, waves
+```
+
+- With a window, the host is a part of the window's program. Without one, `tishtrya host`
+  runs it.
+- Others reach it through a socket: a file in `$XDG_RUNTIME_DIR` that only this user can
+  open. A second window is refused while it is there.
+- The host has a thread for slow work, such as building a design. Meanwhile the old
+  design goes on. If the new one has a mistake, the old one stays.
+- Each connection has a thread of its own, so a command that waits (`run`, `until`) holds
+  up nobody else.
+
+**A project** is a small file `tishtrya.zon`. For VHDL that was only opened, it is kept in
+Tishtrya's own folder, and nothing is written next to the VHDL:
+
+```
+ files or a folder ──► vhdl.zig: which entity is on top, which files it needs
+                         │
+ a pin file nearby? ─────┼──► import.zig: a board with exactly these pins
+                         ├──► or a board that you chose
+                         └──► or a board made for the ports of the design
+```
+
+| Folder | What is in it |
+| --- | --- |
+| `~/Tishtrya` | New projects, one folder each |
+| `~/.local/share/tishtrya` | Added boards, settings, the last projects, projects of opened files |
+| `~/.cache/tishtrya` | Machine code and learned registers. Can be deleted at any time |
+
+`TISHTRYA_PROJECTS`, `TISHTRYA_HOME` and `TISHTRYA_SOCKET` move the first two and the
+socket. The tests use them.
+
+### How `history.zig` looks back
+
+```
+ moments:    ●─────────●─────────●─────────●────┤ now
+ inputs:          ↓         ↓↑
+ waves:                  ├──runs again──▶ ▁▂▁▂ ┊ ▂▁
+```
+
+Recording every signal in every clock would be far too slow. So only the complete state is
+kept now and then, and every change of an input. Waves, and going one clock back, come from
+running that part again in a copy. The design itself never notices.
+
 ### How the window works
 
 `app/` is a package of its own, so that the `tishtrya` program can be built without
-SDL3 and DVUI.
+SDL3 and DVUI. It only draws and sends commands. Everything it knows comes from `src/`.
 
 ```
- app/src/window.zig        src/player.zig, own thread           src/serve.zig
- ─────────────────         ──────────────────────────           ─────────────
- mouse, keyboard ─action─► 1. carry out the actions ──────────► Session
-                           2. run for 4 ms, or until   ───────► clocks, or pieces
-                              there is a new picture
- screen, lights  ◄─view─── 3. copy what there is to see ◄────── engine, monitor
+ app/src                    src/host.zig               src/player.zig
+ ───────                    ────────────               ──────────────
+ mouse, keyboard ─command─► opens, builds, ─action──► 1. carry out the actions
+                            settings                  2. run for 4 ms, or until
+                                                         there is a new picture
+ screen, lights  ◄─view──────────────────────────────  3. copy what there is to see
 ```
 
 Both sides hold the lock only to copy, so the window never waits for the design, and
@@ -318,11 +394,24 @@ the design never waits for the drawing.
 
 | File in `app/` | Language | What it does |
 | --- | --- | --- |
-| `src/window.zig` | Zig | The window, drawn with DVUI |
-| `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it. Can check the longest gap between two pictures, and how constant the speed is |
-| `tests/run.sh` | Bash | Plays `vga` and gives the recording to `serve`: same picture? Checks the real speed on a slower board, no board, and a broken file |
-| `tests/play.txt` | Text | What is clicked, and what must happen then |
+| `src/window.zig` | Zig | The frame around the pages: menus, title, row of pages, status line, trouble, and the keyboard. One table names every menu item with its key |
+| `src/start.zig` | Zig | Without an open project: three doors and the last projects |
+| `src/parts.zig` | Zig | The page of the board: screen, digits, lights, switches, buttons, and what the chosen one is connected to |
+| `src/dock.zig` | Zig | Below the board: waves, advice, terminal |
+| `src/dialogs.zig` | Zig | New project, list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
+| `src/look.zig` | Zig | Colours of both themes, fonts, line drawings. Gold is what is chosen, turquoise is a live signal |
+| `src/files.zig` | Zig | File window, dropped files, clipboard, the editor of the user, pictures of the window |
+| `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it. Can also run the command line beside it, and check the longest gap between two pictures and how constant the speed is |
+| `tests/run.sh` | Bash | Runs all tests below, each with its own folders and socket |
 | `build.zig`, `build.zig.zon` | Zig | Build instructions, and the exact versions of the packages |
+
+| Test in `app/tests/` | What it checks |
+| --- | --- |
+| `play.txt` | Plays `vga` and gives the recording to `serve`: same picture? With and without a GPU |
+| `projects.txt` | New project, a mistake in the VHDL and its repair; the command line changes what the window shows |
+| `boards.txt` | Boards from pin files and from scratch, older VHDL, digits that share their wires |
+| `tools.txt` | Menus, waves, advice, terminal and themes, in a large and in a small window |
+| in `run.sh` | The real speed on a slower board, no board, and a broken file |
 
 ### How `compile.zig` works
 
@@ -652,6 +741,9 @@ For every design in `bench/designs`:
  fleeting.vhd ──► only `dx` proven? same outputs? value of `dx` right, or null?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
+
+ command line ──► tishtrya host without a window: new project, press, waves, boards,
+                     a mistake and its repair, commands that must be refused
 
  play.jsonl, twice ──► tishtrya serve, in all three modes and with pieces
                          ├─► the second time equal to the first?

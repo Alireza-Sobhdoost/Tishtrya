@@ -1,20 +1,23 @@
 # Using Tishtrya
 
-How to run a VHDL design on a virtual board. Every example uses
-[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL), the game
-that serves as Tishtrya's guinea pig. How Tishtrya works inside is in
+How to run a VHDL design on a virtual board. How Tishtrya works inside is in
 [codebase.md](codebase.md).
 
-You can play in a [window](#play-in-the-window), save pictures of the screen, or
-write the outputs of every clock to a text file. A program or an AI agent can also
-[play](#5-let-a-program-or-an-agent-play).
+| You want to | Read |
+| --- | --- |
+| Write hardware and play with it | [The window](#2-the-window) |
+| Do the same from a terminal or a script | [The command line](#3-the-command-line) |
+| Use your own board | [Boards](#4-boards) |
+| Test a design in a script, clock by clock | [Working with files](#working-with-files) |
 
 ```
- your VHDL ──► netlist.sh ──► NETLIST.json ──┐
-                                             ├──► tishtrya-window   play
- boards/de0-cv.zon ──────────────────────────┼──► tishtrya run      pictures, outputs
- your .qsf, only if your names differ ───────┴──► tishtrya serve    programs, agents
+ your VHDL ────────┐                          ┌──► window
+                   ├──► the open board ◄──────┼──► command line
+ board or pin file ┘    (one for all)         └──► programs, AI agents
 ```
+
+The window and the command line use the same open board. Press a button with one, and
+you see it in the other.
 
 ## 1. Build Tishtrya
 
@@ -25,7 +28,7 @@ You need Zig 0.16, GHDL and Yosys
 zig build -Doptimize=ReleaseFast
 ```
 
-The program is `zig-out/bin/tishtrya`. The examples below just say `tishtrya`.
+The program is `zig-out/bin/tishtrya`.
 
 The window is built separately, because it needs SDL3 and DVUI. The first time, Zig
 downloads them (about 1.4 GB unpacked, in `app/zig-pkg`) and builds them:
@@ -35,9 +38,131 @@ cd app
 zig build -Doptimize=ReleaseFast
 ```
 
-That gives `app/zig-out/bin/tishtrya-window`.
+That gives `app/zig-out/bin/tishtrya-window`. To type only `tishtrya` and
+`tishtrya-window`, as this guide does, put both folders on your `PATH`:
 
-## 2. Make a netlist
+```sh
+export PATH="$PATH:$PWD/../zig-out/bin:$PWD/zig-out/bin"      # bash, zsh, in app/
+set -gx PATH $PATH $PWD/../zig-out/bin $PWD/zig-out/bin       # fish, in app/
+```
+
+## 2. The window
+
+```sh
+tishtrya-window                      # start page
+tishtrya-window game.vhd             # open a design
+tishtrya-window my-game/ board.qsf   # a folder, with a pin file
+```
+
+| On the start page | What happens |
+| --- | --- |
+| New project | A folder in `~/Tishtrya` with a small design that already works on your board. Change it as you like |
+| Open VHDL files | Choose files or a folder, or drop them on the window. Tishtrya finds the entity on top, the files it needs, and a pin file next to them |
+| Connect a board | Add a board from the pin file of any project, or from scratch |
+
+Your VHDL stays where it is, and nothing is written next to it. The first time, Tishtrya
+builds machine code for your design, which takes about 5 seconds for a game.
+
+| To do this | Use |
+| --- | --- |
+| Hold a button | Hold the mouse on it, or the key with its number: `2` for `KEY2` |
+| Turn a switch | Click it, or `Shift` and its number |
+| See what a part is connected to | Click it: signal, pin and value are listed |
+| Pause and go on | `Space` |
+| Go on by one picture | `N` |
+| Remember this moment, and go back to it | `F5`, `F9` |
+| Press the reset button | `R` |
+| Open the VHDL in your editor, build again | `Ctrl+E`, `Ctrl+B` |
+| Waves, advice, terminal | `Ctrl+2`, `Ctrl+3`, `Ctrl+4` |
+| All shortcuts | `F1` |
+
+- **After a change of the VHDL**, press `Ctrl+B`. If there is a mistake, you see its file
+  and line, and the design from before goes on running.
+- **Waves** of any signal inside the design: type a part of its name in the field. Pause,
+  then drag the line, or step with `←` and `→`.
+- **Advice** shows waste, slow logic and probable mistakes in your design.
+- At the bottom you see how the speed compares with the real board. It is never faster,
+  and no clock is ever left out.
+- Every press shows 100 ms late, always the same. If your computer is too slow for the
+  board, the window looks for a slower speed that it can hold.
+- `--board`, `--pins`, `--top`, `--clock` and `--mode` can be added to the command.
+
+## 3. The command line
+
+These commands work on the board that is open in the window. Without a window, start
+`tishtrya host` first and leave it running in another terminal.
+
+```sh
+tishtrya new "Ball game" --example screen      # or: tishtrya open game.vhd
+tishtrya press KEY3 --for 200ms
+tishtrya pause
+tishtrya run 3 pictures
+tishtrya picture game.png
+tishtrya read left
+```
+
+| Command | What it does |
+| --- | --- |
+| `open`, `new`, `build`, `close`, `projects` | Projects |
+| `boards`, `board add`, `board new`, `board use`, `board remove` | [Boards](#4-boards) |
+| `state` | What the board shows, has and does |
+| `go`, `pause`, `next`, `reset` | Real speed, stand still, one picture, reset button |
+| `press`, `release`, `set` | Buttons, switches and inputs |
+| `run 20ms`, `run 5000`, `run 3 pictures` | Exactly so long, then stand still |
+| `until lives=0 --within 5s` | Until a signal has a value |
+| `back`, `remember`, `go-back` | Go back in time |
+| `signals`, `read`, `waves`, `watch` | Look inside the design |
+| `picture`, `window` | The screen of the board, or the whole window, as a PNG |
+| `advice`, `log`, `recording` | What could be better, what was done, and a file of it |
+
+`tishtrya help` lists every option. Add `--json` for an answer that a program can read.
+In the window, `Ctrl+4` opens a terminal for the same commands, without the word
+`tishtrya`.
+
+## 4. Boards
+
+```sh
+tishtrya boards
+tishtrya board add Butterfly_Escape.qsf --name "My board" --use
+tishtrya board new Mine --buttons 4 --leds 8 --digits 4 --mhz 100
+```
+
+A board can come from the pin file of any project that runs on it, or from the maker of
+the board:
+
+| File | From |
+| --- | --- |
+| `.qsf` | Quartus |
+| `.xdc` | Vivado |
+| `.ucf` | ISE, for Spartan-6 and older |
+| `.lpf` | Lattice tools, nextpnr-ecp5 |
+| `.pcf` | iCE40 tools |
+
+If you open a design together with its pin file, you do not even have to add the board:
+Tishtrya makes one with exactly these pins. If there is no pin file at all, it makes a
+board that has a part for every port of the design.
+
+**Check the active levels**, because a pin file does not say whether a button is 0 or 1
+while it is pressed. If something is wrong, import it again with the
+[options for that](#options-for-pin-files).
+
+## Working with files
+
+The commands below do not need an open board. They take files, run them exactly, and end.
+That is right for scripts and tests. `tishtrya help files` lists all options.
+
+The examples use
+[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL), the game
+that serves as Tishtrya's guinea pig.
+
+```
+ your VHDL ──► netlist.sh ──► NETLIST.json ──┐
+                                             ├──► tishtrya run      pictures, outputs
+ boards/de0-cv.zon ──────────────────────────┤
+ your .qsf, only if your names differ ───────┴──► tishtrya serve    programs
+```
+
+### Make a netlist
 
 ```sh
 scripts/netlist.sh TOP OUT.json FILE.vhd...
@@ -68,7 +193,7 @@ You do not have to say which VHDL it is:
 Older versions of GHDL lose the start value of registers with an asynchronous reset or
 load. They then start with 0. Use one that is built from its current source.
 
-## 3. Connect it to a board
+### Connect it to a board
 
 A board file describes one board, for every project. It is not tied to a brand:
 a board that does not exist works just as well.
@@ -96,22 +221,14 @@ Terasic DE0-CV
 Butterfly-Escape uses the board's own names, so there is nothing else to do.
 Upper and lower case are the same, as in VHDL.
 
-### If your names are different
+#### If your names are different
 
-Give Tishtrya the pin file that your project already has. You do not have to
+Give Tishtrya the [pin file](#4-boards) that your project already has. You do not have to
 write anything:
 
 ```sh
 tishtrya board game.json boards/de0-cv.zon Butterfly_Escape.qsf
 ```
-
-| File | From |
-| --- | --- |
-| `.qsf` | Quartus |
-| `.xdc` | Vivado |
-| `.ucf` | ISE, for Spartan-6 and older |
-| `.lpf` | Lattice tools, nextpnr-ecp5 |
-| `.pcf` | iCE40 tools |
 
 The file says that your port `fire` is at pin U7 of the chip, and the board file
 says that the button `KEY[0]` is at pin U7. So `fire` is that button, whatever
@@ -131,7 +248,7 @@ that differs, like [`vga.pins.zon`](../bench/designs/vga.pins.zon):
 A pin is a whole port (`VGA_HS`), one bit (`KEY[0]`) or several (`q[15:12]`).
 Bits are counted from 0 at the right.
 
-## 4. Run it
+### Run it
 
 This presses the start button for one millisecond and saves the picture:
 
@@ -161,12 +278,12 @@ screen adjusts itself, like a real monitor.
 | `--trace FILE` | Write the outputs in hex, one line per clock |
 | `--outputs A,B` | Only these outputs, in this order |
 
-`tishtrya` without arguments lists all options. Time is counted in clocks: at
+`tishtrya help files` lists all options. Time is counted in clocks: at
 50 MHz, 50,000 clocks are one millisecond, and one VGA picture is 840,000. The
 first complete picture can take two of those, because it starts with a vsync.
 The screen shows 640 x 480 only, for now.
 
-## 5. Let a program or an agent play
+### Let a program play
 
 ```sh
 tishtrya serve game.json --board boards/de0-cv.zon --mode compiled
@@ -192,12 +309,14 @@ This reads commands, one JSON object per line, and answers each with one line:
 | Command | Other fields | What it does |
 | --- | --- | --- |
 | `info` | | What the design and the board have |
-| `run` | `clocks`, `pictures`, or both | Runs until that many clocks or new pictures |
+| `run` | `clocks`, `ms`, `pictures`, or two of them | Runs until that many clocks or new pictures |
 | | `until`: `signal`, `is` | Also stops when the signal has that value, or changes if `is` is left out. Needs `clocks` as a limit |
 | `press`, `release` | `name` | Holds or releases a button; switches a switch on or off |
 | `set` | `name`, `value` | Gives an input a value, also without a board |
 | `look` | | Lights, digits and pressed buttons |
 | `picture` | `file` | The last complete picture; without `file`, as base64 in `png` |
+| `waves` | `signals`, `before`, `after` | Their values around this clock: a list of `[clock, value]` for every change |
+| `back` | `clocks` | Some clocks back, while the last states are still in memory |
 | `signals` | `match` | Names of signals inside the design that contain this text |
 | `read` | `signals` | Their values. `null` if a value is not known, see below |
 | `save`, `load` | `name` | Remembers everything, and goes back to it. Only until `quit` |
@@ -217,42 +336,14 @@ This reads commands, one JSON object per line, and answers each with one line:
   of a lot of logic it can be slower than a plain `run`.
 
 **A file with commands is a recording.** Time is counted in clocks, so the same
-commands always give the same answers:
+commands always give the same answers. `Save recording` in the window writes such a file, so a
+program can go on exactly where you stopped:
 
 ```sh
 tishtrya serve game.json --board boards/de0-cv.zon --mode compiled < play.jsonl
 ```
 
-## Play in the window
-
-```sh
-tishtrya-window game.json --board boards/de0-cv.zon
-```
-
-It shows the screen, digits, lights, switches and buttons that your design uses. The
-first time, it builds machine code for your design, which takes about 5 seconds
-for a game.
-
-| To do this | Use |
-| --- | --- |
-| Hold a button | Hold the mouse on it, or the key with its number: `2` for `KEY2` |
-| Turn a switch | Click it |
-| Pause and continue | `Pause`, or the space bar |
-| Go on by one picture | `Next picture`, or `N` |
-| Remember this moment, and return to it | `Save point`, `Go back` |
-| Keep the screen as a PNG | `Save picture` |
-| Keep everything you did | `Save recording` |
-
-- At the top right you see how many times slower than the real board it runs. It is
-  never faster than the board, and no clock is ever left out.
-- Every press shows 100 ms late, always the same. If your computer is too slow for the
-  board, the window looks for a slower speed that it can hold.
-- Files are saved in the folder where you started the window.
-- A recording has the [commands of `serve`](#5-let-a-program-or-an-agent-play), so an agent can go on exactly where you stopped:
-  `tishtrya serve game.json --board boards/de0-cv.zon < recording-5984004.jsonl`
-- `--pins`, `--mode` and `--clock` work as in `tishtrya run`.
-
-## Add your own board
+### Make a board file
 
 Make the board file from a pin file of that board. The makers of most boards
 offer one, or take it from any project that runs on it:
@@ -271,9 +362,12 @@ tishtrya import Butterfly_Escape.qsf boards/my-board.zon --name "My board"
 Left out: DRAM_ADDR, DRAM_BA, ...
 ```
 
+#### Options for pin files
+
 Parts are recognised by their names, such as `KEY`, `btnC`, `SW`, `LEDR`, `HEX0`
 and `VGA_R`. **Check the active levels**, because a pin file does not contain
-them. If something is wrong, delete the file and run it again with:
+them. If something is wrong, delete the file and run it again with these options. They
+work for `tishtrya board add` too:
 
 | Option | Meaning |
 | --- | --- |
@@ -388,6 +482,7 @@ The run itself gives the same results as always.
 
 | Message | What to do |
 | --- | --- |
+| `no project is open` or `no board is open` | Start the window or `tishtrya host`, then `tishtrya open` |
 | `This GHDL is too old` | Install a newer GHDL, or put the right one first on `PATH` |
 | `the design uses no clock of this board` | Add the pin file of your project |
 | `the design has no input called ...` | A name in the pins file is wrong; the message lists the right ones |

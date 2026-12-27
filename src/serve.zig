@@ -17,6 +17,7 @@ const screen = @import("screen.zig");
 const run = @import("run.zig");
 const pieces = @import("pieces.zig");
 const Doubt = @import("doubt.zig").Doubt;
+const history = @import("history.zig");
 const Ahead = @import("ahead.zig").Ahead;
 const Allocator = std.mem.Allocator;
 const Json = std.json.Stringify;
@@ -30,15 +31,23 @@ pub const usage =
     \\
     \\  {"do":"info"}                          what the design and the board have
     \\  {"do":"run","clocks":50000}            run; or "pictures":N, or both
+    \\                                         "ms":N is milliseconds of the board
     \\  {"do":"run","clocks":N,"until":{"signal":S,"is":V}}
-    \\                                         stop early; without "is", on a change
+    \\                                         stop early; without "is", on a change.  Or
+    \\                                         "until":{"any":["a","b"]}: when one changes
     \\  {"do":"press","name":"KEY2"}           hold a button, or switch a switch on
+    \\                                         with "ms":N only so long
     \\  {"do":"release","name":"KEY2"}         the opposite
     \\  {"do":"set","name":"INPUT","value":V}  give an input a value
     \\  {"do":"look"}                          lights, digits and pressed buttons
     \\  {"do":"picture","file":"a.png"}        last picture; without "file" as base64
     \\  {"do":"signals","match":"angle"}       names of signals inside the design
     \\  {"do":"read","signals":["a","b"]}      their values
+    \\  {"do":"waves","signals":["a","b"],"before":N,"after":N}
+    \\                                         their values around this clock: a list of
+    \\                                         [clock, value] for every change.  null is unknown
+    \\  {"do":"back","clocks":N}               some clocks back.  Not very far: only while
+    \\                                         the last states are still in memory
     \\  {"do":"save","name":"x"}               remember everything
     \\  {"do":"load","name":"x"}               go back to it
     \\  {"do":"quit"}
@@ -59,14 +68,16 @@ pub fn parse(arena: Allocator, args: []const [:0]const u8) !?run.Options {
 /// The fields that each command takes, besides "do" and "id".
 const Command = union(enum) {
     info: struct {},
-    run: struct { clocks: ?u64 = null, pictures: ?u64 = null, until: ?struct { signal: []const u8, is: ?std.json.Value = null } = null },
-    press: struct { name: []const u8 },
-    release: struct { name: []const u8 },
+    run: struct { clocks: ?u64 = null, ms: ?f64 = null, pictures: ?u64 = null, until: ?struct { signal: ?[]const u8 = null, any: []const []const u8 = &.{}, is: ?std.json.Value = null } = null },
+    press: struct { name: []const u8, ms: ?f64 = null },
+    release: struct { name: []const u8, ms: ?f64 = null },
     set: struct { name: []const u8, value: std.json.Value },
     look: struct {},
     picture: struct { file: ?[]const u8 = null },
     signals: struct { match: []const u8 = "" },
     read: struct { signals: []const []const u8 },
+    waves: struct { signals: []const []const u8, before: u32 = 0, after: u32 = 100 },
+    back: struct { clocks: u64 = 1 },
     save: struct { name: []const u8 },
     load: struct { name: []const u8 },
     quit: struct {},
@@ -82,7 +93,16 @@ const State = struct {
     doubt: []bool,
 };
 
-const Signal = struct { probe: engine.Engine.Probe, value: []u64 };
+pub const Signal = struct { probe: engine.Engine.Probe, value: []u64 };
+/// Clocks times signals of one command.
+const most_waves = 1 << 20;
+
+/// Lets somebody watch a long run, and stop it.
+pub const Progress = struct {
+    context: *anyopaque,
+    /// Returns false to stop.
+    call: *const fn (*anyopaque) anyerror!bool,
+};
 
 pub const Session = struct {
     io: std.Io,
@@ -96,6 +116,8 @@ pub const Session = struct {
     probes: std.StringHashMapUnmanaged(Signal) = .empty,
     problem: *nl.Problem,
     doubt: Doubt,
+    past: history.History,
+    progress: ?Progress = null,
     /// Made when it is needed for the first time.
     many: ?*pieces.Pieces = null,
     /// The same in gpu mode.
@@ -112,8 +134,8 @@ pub const Session = struct {
         switch (command) {
             .info => try s.writeInfo(out),
             .run => |c| try s.runClocks(scratch, c, out),
-            .press => |c| try s.press(scratch, c.name, true),
-            .release => |c| try s.press(scratch, c.name, false),
+            .press => |c| try s.pressFor(scratch, c.name, true, c.ms),
+            .release => |c| try s.pressFor(scratch, c.name, false, c.ms),
             .set => |c| {
                 const input = s.r.engine.findInput(c.name) orelse return s.fail(scratch, "the design has no input called {s}", .{c.name});
                 if (std.mem.indexOfScalar(u32, s.r.clocks, input) != null) return s.fail(scratch, "{s} is the clock; use run", .{c.name});
@@ -121,7 +143,7 @@ pub const Session = struct {
                 const width = s.r.engine.inputs[input].value.width;
                 if (width < 64 and value >> @intCast(width) != 0) return s.fail(scratch, "{s} has only {d} bits", .{ c.name, width });
                 s.r.levels[input] = value;
-                s.doubt.forget();
+                try s.inputChanged();
             },
             .look => try s.look(out),
             .picture => |c| {
@@ -164,13 +186,15 @@ pub const Session = struct {
                 }
                 try out.endObject();
             },
+            .waves => |c| try s.writeWaves(scratch, c, out),
+            .back => |c| try s.back(scratch, c.clocks),
             .save => |c| try s.save(c.name),
             .load => |c| try s.load(scratch, c.name),
             .quit => {},
         }
     }
 
-    fn writeInfo(s: *Session, out: *Json) !void {
+    pub fn writeInfo(s: *Session, out: *Json) !void {
         const e = &s.r.engine;
         try field(out, "design", s.n.top);
         if (s.r.board) |*b| {
@@ -199,14 +223,26 @@ pub const Session = struct {
     }
 
     /// Whether the design has the right value of this signal.  If not, tries to find it.
-    fn isKnown(s: *Session, x: *const Signal) !bool {
+    pub fn isKnown(s: *Session, x: *const Signal) !bool {
         const e = &s.r.engine;
         if (!try s.doubt.concerns(e, &x.probe.value)) return true;
         try s.doubt.resolve(&s.r, s.clock);
         return !try s.doubt.concerns(e, &x.probe.value);
     }
 
-    fn runClocks(s: *Session, scratch: Allocator, c: @FieldType(Command, "run"), out: *Json) !void {
+    /// Milliseconds of the board as clocks.
+    fn clocksOf(s: *Session, scratch: Allocator, ms: f64) !u64 {
+        const b = if (s.r.board) |*b| b else return s.fail(scratch, "without a board there is no time, only clocks", .{});
+        if (!(ms >= 0 and ms < 1e9)) return s.fail(scratch, "{d} is no time", .{ms});
+        return @intFromFloat(@round(ms * @as(f64, @floatFromInt(b.hz)) / 1000));
+    }
+
+    fn runClocks(s: *Session, scratch: Allocator, given: @FieldType(Command, "run"), out: *Json) !void {
+        var c = given;
+        if (c.ms) |ms| {
+            if (c.clocks != null) return s.fail(scratch, "\"clocks\" or \"ms\", not both", .{});
+            c.clocks = try s.clocksOf(scratch, ms);
+        }
         const screen_on = s.monitor != null;
         if (c.pictures != null and !screen_on) return s.fail(scratch, "no screen is connected, so there are no pictures", .{});
         if (c.clocks == null and (c.pictures == null or c.until != null))
@@ -214,30 +250,51 @@ pub const Session = struct {
         const goal = if (c.pictures) |p| s.monitor.?.pictures +| p else null;
         // Without a limit, a design that draws nothing would never come back.
         const limit = s.clock +| (c.clocks orelse (c.pictures.? +| 1) *| (s.r.board.?.hz / 30));
-        const x = if (c.until) |u| try s.find(scratch, u.signal) else null;
+        const Watched = struct { signal: Signal, before: []u64 };
+        var watched: std.ArrayList(Watched) = .empty;
         var wanted: ?u64 = null;
-        if (c.until) |u| if (u.is) |v| {
-            if (x.?.probe.value.width > 64) return s.fail(scratch, "{s} has more than 64 bits; leave out \"is\"", .{u.signal});
-            wanted = toNumber(v) orelse return s.fail(scratch, "\"is\" must be a whole number, or text like \"0xFF\"", .{});
-        };
-        if (x) |p| if (!try s.isKnown(p))
-            return s.fail(scratch, "the value of {s} is not known here, because it does not matter to the design. Run some more clocks first", .{c.until.?.signal});
-        const before: []u64 = if (x) |p| try scratch.dupe(u64, p.value) else &.{};
-        if (x) |p| s.r.engine.readProbe(&p.probe, before);
+        if (c.until) |u| {
+            if (u.is) |v| {
+                if (u.signal == null or u.any.len != 0) return s.fail(scratch, "\"is\" needs exactly one \"signal\"", .{});
+                wanted = toNumber(v) orelse return s.fail(scratch, "\"is\" must be a whole number, or text like \"0xFF\"", .{});
+            }
+            const names = if (u.signal) |name| try std.mem.concat(scratch, []const u8, &.{ &.{name}, u.any }) else u.any;
+            if (names.len == 0) return s.fail(scratch, "until what? {{\"signal\":\"...\"}} or {{\"any\":[\"...\"]}}", .{});
+            for (names) |name| {
+                const p = (try s.find(scratch, name)).*;
+                if (wanted != null and p.probe.value.width > 64) return s.fail(scratch, "{s} has more than 64 bits; leave out \"is\"", .{name});
+                if (!try s.isKnown(&p)) {
+                    if (u.any.len != 0) continue;
+                    return s.fail(scratch, "the value of {s} is not known here, because it does not matter to the design. Run some more clocks first", .{name});
+                }
+                s.r.engine.readProbe(&p.probe, p.value);
+                try watched.append(scratch, .{ .signal = p, .before = try scratch.dupe(u64, p.value) });
+            }
+        }
+        const looks = c.until != null;
+        var rounds: u32 = 0;
         var stopped: []const u8 = "clocks";
         while (s.clock < limit) {
             if (goal) |g| if (s.monitor.?.pictures >= g) {
                 stopped = "pictures";
                 break;
             };
-            const p = x orelse {
+            rounds +%= 1;
+            if (s.progress) |p| if ((!looks or rounds % 4096 == 0) and !try p.call(p.context)) {
+                stopped = "asked";
+                break;
+            };
+            if (!looks) {
                 try s.advance(.{ .limit = limit, .pictures = goal });
                 continue;
-            };
+            }
             // Every clock must be looked at.
             _ = try s.step();
-            s.r.engine.readProbe(&p.probe, p.value);
-            if (if (wanted) |w| p.value[0] == w else !std.mem.eql(u64, p.value, before)) {
+            const found = for (watched.items) |*w| {
+                s.r.engine.readProbe(&w.signal.probe, w.signal.value);
+                if (if (wanted) |v| w.signal.value[0] == v else !std.mem.eql(u64, w.signal.value, w.before)) break true;
+            } else false;
+            if (found) {
                 stopped = "until";
                 break;
             }
@@ -248,19 +305,88 @@ pub const Session = struct {
         if (s.monitor) |*m| try field(out, "pictures", m.pictures);
     }
 
+    fn pressFor(s: *Session, scratch: Allocator, name: []const u8, on: bool, ms: ?f64) !void {
+        try s.press(scratch, name, on);
+        const end = s.clock + try s.clocksOf(scratch, ms orelse return);
+        while (s.clock < end) {
+            try s.advance(.{ .limit = end });
+            if (s.progress) |p| if (!try p.call(p.context)) break;
+        }
+        try s.press(scratch, name, !on);
+    }
+
     fn press(s: *Session, scratch: Allocator, name: []const u8, on: bool) !void {
         const b = if (s.r.board) |*b| b else return s.fail(scratch, "no board is connected; use set", .{});
         const p = b.findControl(name) orelse p: {
             if (b.reset) |*p| if (std.ascii.eqlIgnoreCase(p.name, name)) break :p p;
             return s.fail(scratch, "the board has no button or switch called {s} that the design uses", .{name});
         };
-        s.setPart(p, on);
+        try s.setPart(p, on);
     }
 
-    pub fn setPart(s: *Session, p: *const board.Part, on: bool) void {
+    pub fn setPart(s: *Session, p: *const board.Part, on: bool) !void {
         const level = &s.r.levels[p.pin.port];
         level.* = (level.* & ~p.pin.mask()) | p.bits(on);
+        try s.inputChanged();
+    }
+
+    fn inputChanged(s: *Session) !void {
         s.doubt.forget();
+        try s.past.changed(&s.r, s.clock);
+    }
+
+    /// The signals from clock `from` on.  Lives in `arena`.
+    pub fn waves(s: *Session, arena: Allocator, names: []const []const u8, from: u64, clocks: usize) ![]history.Signal {
+        const signals = try arena.alloc(history.Signal, names.len);
+        for (signals, names) |*to, name| {
+            const x = try s.find(arena, name);
+            const words: u32 = @intCast(x.value.len);
+            // The place of `x` can move when others are added.
+            const probe = try arena.create(engine.Engine.Probe);
+            probe.* = x.probe;
+            to.* = .{ .probe = probe, .words = words, .values = try arena.alloc(u64, words * clocks), .known = try arena.alloc(bool, clocks) };
+        }
+        try s.past.waves(&s.r, &s.doubt, from, signals);
+        return signals;
+    }
+
+    fn writeWaves(s: *Session, scratch: Allocator, c: @FieldType(Command, "waves"), out: *Json) !void {
+        const from = s.clock -| c.before;
+        const clocks = s.clock - from + c.after;
+        if (clocks *| c.signals.len > most_waves) return s.fail(scratch, "that is too much at once: at most {d} clocks for so many signals", .{most_waves / c.signals.len});
+        const signals = try s.waves(scratch, c.signals, from, clocks);
+        try field(out, "from", from);
+        try field(out, "to", from + clocks);
+        try out.objectField("waves");
+        try out.beginObject();
+        for (c.signals, signals) |name, *x| {
+            try out.objectField(name);
+            try out.beginArray();
+            for (0..clocks) |i| {
+                const value = x.at(i);
+                if (i != 0) {
+                    const last = x.at(i - 1);
+                    if (value == null and last == null) continue;
+                    if (value != null and last != null and std.mem.eql(u64, value.?, last.?)) continue;
+                }
+                try out.beginArray();
+                try out.write(from + i);
+                if (value) |v| try writeNumber(out, v, x.probe.value.width) else try out.write(null);
+                try out.endArray();
+            }
+            try out.endArray();
+        }
+        try out.endObject();
+    }
+
+    pub fn back(s: *Session, scratch: Allocator, clocks: u64) !void {
+        if (clocks == 0) return;
+        const monitor = if (s.monitor) |*m| m else null;
+        if (clocks > s.clock or !try s.past.back(&s.r, &s.doubt, s.clock - clocks, monitor))
+            return s.fail(scratch, "that is too long ago; the first clock in memory is {d}", .{s.past.oldest() orelse s.clock});
+        s.clock -= clocks;
+        if (s.many) |p| p.forget();
+        if (s.on_gpu) |a| a.forget();
     }
 
     /// Whether a button is pressed, or a switch on.
@@ -283,7 +409,7 @@ pub const Session = struct {
         s.looker.?.look(&s.r, s.clock, lit);
     }
 
-    fn look(s: *Session, out: *Json) !void {
+    pub fn look(s: *Session, out: *Json) !void {
         const b = if (s.r.board) |*b| b else return;
         try out.objectField("leds");
         try out.beginObject();
@@ -308,7 +434,7 @@ pub const Session = struct {
     }
 
     /// A signal inside the design, or a port.
-    fn find(s: *Session, scratch: Allocator, name: []const u8) !*Signal {
+    pub fn find(s: *Session, scratch: Allocator, name: []const u8) !*Signal {
         const lower = try std.ascii.allocLowerString(scratch, name);
         if (s.probes.getPtr(lower)) |x| return x;
         for (s.n.signals) |x| {
@@ -323,8 +449,13 @@ pub const Session = struct {
         return s.fail(scratch, "no signal called {s}; {{\"do\":\"signals\",\"match\":\"...\"}} finds names. Synthesis removes signals that nothing uses", .{name});
     }
 
+    fn remember(s: *Session) !void {
+        try s.past.before(&s.r, s.clock, &s.doubt, if (s.monitor) |*m| m else null);
+    }
+
     /// Runs one clock.  Returns true if there is a new picture.
     pub fn step(s: *Session) !bool {
+        try s.remember();
         s.doubt.before(&s.r, s.clock);
         const new_picture = try s.r.clock(s.clock, null, if (s.monitor) |*m| m else null);
         s.clock += 1;
@@ -333,6 +464,7 @@ pub const Session = struct {
 
     /// Runs some clocks, many at once if that helps.  `to` needs no monitor.
     pub fn advance(s: *Session, to: pieces.Goal) !void {
+        try s.remember();
         s.doubt.before(&s.r, s.clock);
         if (s.r.gpu != null) {
             if (s.on_gpu == null) s.on_gpu = try .create(s.io, &s.r, s.r.batch, @intCast(s.r.piece), .{ .text = false, .samples = s.monitor != null });
@@ -358,6 +490,7 @@ pub const Session = struct {
     }
 
     pub fn close(s: *Session) void {
+        s.past.deinit();
         if (s.many) |p| p.destroy();
         s.many = null;
         if (s.on_gpu) |a| a.destroy();
@@ -375,8 +508,9 @@ pub const Session = struct {
         s.r.random_value = from.random_value;
         s.clock = from.clock;
         s.doubt.forget();
+        s.past.forget();
         @memcpy(s.doubt.wrong, from.doubt);
-        if (s.monitor) |*m| copyMonitor(m, &from.monitor.?);
+        if (s.monitor) |*m| m.copy(&from.monitor.?);
     }
 
     pub fn save(s: *Session, name: []const u8) !void {
@@ -397,20 +531,9 @@ pub const Session = struct {
         to.random_value = s.r.random_value;
         to.clock = s.clock;
         @memcpy(to.doubt, s.doubt.wrong);
-        if (s.monitor) |*m| copyMonitor(&to.monitor.?, m);
+        if (s.monitor) |*m| to.monitor.?.copy(m);
     }
 };
-
-/// Copies the pixels too, not only where they are.
-fn copyMonitor(to: *screen.Monitor, from: *const screen.Monitor) void {
-    const raster = to.raster;
-    const picture = to.picture;
-    @memcpy(raster, from.raster);
-    @memcpy(picture, from.picture);
-    to.* = from.*;
-    to.raster = raster;
-    to.picture = picture;
-}
 
 /// Makes a design ready for commands.
 pub fn open(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, n: *const nl.Netlist, a: *const analysis.Analysis, o: *const run.Options, problem: *nl.Problem) !Session {
@@ -440,6 +563,7 @@ pub fn open(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Ma
         .monitor = if (r.board != null and r.board.?.screen != null) try .init(arena) else null,
         .problem = problem,
         .doubt = try .init(arena, &r),
+        .past = .init(std.heap.smp_allocator),
     };
 }
 
@@ -469,6 +593,24 @@ pub fn serve(io: std.Io, arena: Allocator, environ: *const std.process.Environ.M
     }
 }
 
+/// The beginning of an answer; the caller goes on with fields and ends the object.
+pub fn begin(out: *std.Io.Writer, id: ?std.json.Value) !Json {
+    var json: Json = .{ .writer = out };
+    try json.beginObject();
+    if (id) |x| try field(&json, "id", x);
+    try field(&json, "ok", true);
+    return json;
+}
+
+pub fn refuse(out: *std.Io.Writer, id: ?std.json.Value, why: []const u8) !void {
+    var json: Json = .{ .writer = out };
+    try json.beginObject();
+    if (id) |x| try field(&json, "id", x);
+    try field(&json, "ok", false);
+    try field(&json, "error", why);
+    try json.endObject();
+}
+
 /// Carries out one command and writes one line.  Returns false after "quit".
 pub fn answer(s: *Session, scratch: Allocator, text: []const u8, out: *std.Io.Writer) !bool {
     var id: ?std.json.Value = null;
@@ -482,12 +624,7 @@ pub fn answer(s: *Session, scratch: Allocator, text: []const u8, out: *std.Io.Wr
             error.Unstable => "the design never settles: a register keeps triggering itself. Load a saved state to go on",
             else => return e,
         };
-        var json: Json = .{ .writer = out };
-        try json.beginObject();
-        if (id) |x| try field(&json, "id", x);
-        try field(&json, "ok", false);
-        try field(&json, "error", message);
-        try json.endObject();
+        try refuse(out, id, message);
     }
     try out.writeByte('\n');
     return again;
@@ -495,10 +632,7 @@ pub fn answer(s: *Session, scratch: Allocator, text: []const u8, out: *std.Io.Wr
 
 fn attempt(s: *Session, scratch: Allocator, text: []const u8, out: *std.Io.Writer, id: *?std.json.Value, again: *bool) !void {
     const command = try understand(s, scratch, text, id);
-    var json: Json = .{ .writer = out };
-    try json.beginObject();
-    if (id.*) |x| try field(&json, "id", x);
-    try field(&json, "ok", true);
+    var json = try begin(out, id.*);
     try s.execute(scratch, command, &json);
     try field(&json, "clock", s.clock);
     try json.endObject();
@@ -539,14 +673,14 @@ fn fieldNames(comptime T: type) []const u8 {
     }
 }
 
-fn field(out: *Json, name: []const u8, value: anytype) !void {
+pub fn field(out: *Json, name: []const u8, value: anytype) !void {
     try out.objectField(name);
     try out.write(value);
 }
 
 /// Up to 53 bits is a number.  Many languages would round longer ones, so those
 /// are text: "0x..." with every digit.
-fn writeNumber(out: *Json, words: []const u64, width: u32) !void {
+pub fn writeNumber(out: *Json, words: []const u64, width: u32) !void {
     if (width <= 53) return out.write(words[0]);
     try out.beginWriteRaw();
     try out.writer.writeAll("\"0x");
@@ -559,7 +693,7 @@ fn writeNumber(out: *Json, words: []const u64, width: u32) !void {
     out.endWriteRaw();
 }
 
-fn toNumber(v: std.json.Value) ?u64 {
+pub fn toNumber(v: std.json.Value) ?u64 {
     return switch (v) {
         .integer => |x| std.math.cast(u64, x),
         .number_string, .string => |x| std.fmt.parseInt(u64, x, 0) catch null,
@@ -570,7 +704,7 @@ fn toNumber(v: std.json.Value) ?u64 {
 
 /// What a person reads on a digit, or the names of the lit segments.  Bit 0 is
 /// segment a, bit 7 the point.
-fn digitText(lit: u8, buffer: *[8]u8) []const u8 {
+pub fn digitText(lit: u8, buffer: *[8]u8) []const u8 {
     const shapes = [_]u8{ 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x77, 0x7C, 0x39, 0x5E, 0x79, 0x71, 0x40, 0x00, 0x73, 0x76, 0x38, 0x3E };
     const point = lit & 0x80 != 0;
     for (shapes, "0123456789AbCdEF- PHLU") |shape, c| if (shape == lit & 0x7F) {
@@ -615,7 +749,7 @@ test "commands" {
     const n = try nl.load(arena, test_design, &problem);
     const a = try analysis.analyse(arena, &n, &problem);
     var levels = [_]u64{ 0, 0 };
-    var s: Session = .{ .io = std.testing.io, .arena = arena, .n = &n, .monitor = null, .problem = &problem, .doubt = undefined, .r = .{
+    var s: Session = .{ .io = std.testing.io, .arena = arena, .n = &n, .monitor = null, .problem = &problem, .doubt = undefined, .past = .init(arena), .r = .{
         .engine = try .init(arena, &n, &a, .changed, &problem),
         .board = null,
         .clocks = &.{0},
@@ -637,9 +771,17 @@ test "commands" {
         .{ "{\"do\":\"run\",\"clocks\":9,\"until\":{\"signal\":\"q\",\"is\":1}}", "{\"ok\":true,\"stopped\":\"until\",\"clock\":5}" },
         .{ "{\"do\":\"load\",\"name\":\"a\"}", "{\"ok\":true,\"clock\":2}" },
         .{ "{\"do\":\"run\",\"clocks\":9,\"until\":{\"signal\":\"q\"}}", "{\"ok\":true,\"stopped\":\"until\",\"clock\":3}" },
+        .{ "{\"do\":\"run\",\"clocks\":9,\"until\":{\"any\":[\"next\",\"q\"]}}", "{\"ok\":true,\"stopped\":\"until\",\"clock\":4}" },
+        .{ "{\"do\":\"load\",\"name\":\"a\"}", "{\"ok\":true,\"clock\":2}" },
+        .{ "{\"do\":\"run\",\"clocks\":1}", "{\"ok\":true,\"stopped\":\"clocks\",\"clock\":3}" },
         .{ "{\"do\":\"load\",\"name\":\"b\"}", "{\"ok\":false,\"error\":\"nothing was saved as b\"}" },
         .{ "{\"id\":\"x\",\"do\":\"set\",\"name\":\"en\",\"value\":2}", "{\"id\":\"x\",\"ok\":false,\"error\":\"en has only 1 bits\"}" },
         .{ "{\"do\":\"save\",\"nam\":\"b\"}", "{\"ok\":false,\"error\":\"cannot understand this (UnknownField). save takes: name\"}" },
+        .{ "{\"do\":\"run\",\"clocks\":3}", "{\"ok\":true,\"stopped\":\"clocks\",\"clock\":6}" },
+        .{ "{\"do\":\"back\",\"clocks\":2}", "{\"ok\":true,\"clock\":4}" },
+        .{ "{\"do\":\"read\",\"signals\":[\"q\"]}", "{\"ok\":true,\"values\":{\"q\":0},\"clock\":4}" },
+        .{ "{\"do\":\"waves\",\"signals\":[\"q\",\"next\"],\"before\":1,\"after\":2}", "{\"ok\":true,\"from\":3,\"to\":6,\"waves\":{\"q\":[[3,3],[4,0],[5,1]],\"next\":[[3,0],[4,1],[5,2]]},\"clock\":4}" },
+        .{ "{\"do\":\"back\",\"clocks\":9}", "{\"ok\":false,\"error\":\"that is too long ago; the first clock in memory is 2\"}" },
         .{ "hello", "{\"ok\":false,\"error\":\"this is not JSON (SyntaxError)\"}" },
     };
     for (cases) |c| {

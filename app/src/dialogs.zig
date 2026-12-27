@@ -1,0 +1,461 @@
+//! The questions that the window asks: a new project, boards, a board from a pin file, a
+//! board of one's own, settings, the list of shortcuts, and who we are.
+const std = @import("std");
+const dvui = @import("dvui");
+const tishtrya = @import("tishtrya");
+const look = @import("look.zig");
+const files = @import("files.zig");
+const window = @import("window.zig");
+const Ui = window.Ui;
+const Example = tishtrya.template.Example;
+
+pub const Kind = enum { none, new, boards, import, new_board, settings, keys, about };
+
+pub const State = struct {
+    kind: Kind = .none,
+    /// The first frame of this one.
+    fresh: bool = false,
+    name: [80]u8 = @splat(0),
+    folder: [300]u8 = @splat(0),
+    file: [600]u8 = @splat(0),
+    mhz: [20]u8 = @splat(0),
+    low: [200]u8 = @splat(0),
+    editor: [200]u8 = @splat(0),
+    counts: [4][8]u8 = @splat(@splat(0)),
+    board: usize = 0,
+    example: Example = .lights,
+    screen: bool = true,
+    buttons_low: bool = false,
+    mode: usize = 0,
+    /// The board that was just made.
+    made: ?[]const u8 = null,
+    report: []const u8 = "",
+    problem: []const u8 = "",
+    job: ?*tishtrya.host.Job = null,
+    rect: dvui.Rect = .{},
+    id: dvui.Id = .zero,
+
+    pub fn open(s: *State, ui: *Ui, kind: Kind) void {
+        s.close(ui);
+        s.kind = kind;
+        s.fresh = true;
+        put(&s.name, if (kind == .new) ui.host.place.freeName(ui.arena, "My project") catch "My project" else "");
+        put(&s.editor, ui.now.settings.editor);
+        put(&s.mhz, if (kind == .new_board) "50" else "");
+        for (&s.counts, [_][]const u8{ "4", "8", "8", "4" }) |*c, x| put(c, x);
+        s.mode = if (ui.now.settings.mode) |m| 1 + @as(usize, @intFromEnum(m)) else 0;
+        ui.lists.old = true;
+        dvui.refresh(null, @src(), null);
+    }
+
+    pub fn close(s: *State, ui: *Ui) void {
+        ui.gpa.free(s.report);
+        ui.gpa.free(s.problem);
+        if (s.made) |m| ui.gpa.free(m);
+        // An answer that still comes frees itself, see poll().
+        if (s.job) |j| if (j.done.load(.acquire)) ui.host.finish(j);
+        s.* = .{};
+    }
+
+    pub fn setFolder(s: *State, path: []const u8) void {
+        put(&s.folder, path);
+    }
+
+    pub fn setFile(s: *State, ui: *Ui, path: []const u8) void {
+        _ = ui;
+        put(&s.file, path);
+        put(&s.name, std.fs.path.stem(path));
+    }
+
+    fn ask(s: *State, ui: *Ui, command: anytype) void {
+        if (s.job != null) return;
+        ui.gpa.free(s.problem);
+        s.problem = "";
+        s.job = ui.host.begun(command);
+    }
+
+    const Answer = struct { ok: bool = false, @"error": []const u8 = "", board: []const u8 = "", report: []const u8 = "" };
+
+    /// The answer, once.
+    fn answer(s: *State, ui: *Ui) ?Answer {
+        const j = s.job orelse return null;
+        if (!j.done.load(.acquire)) return null;
+        s.job = null;
+        defer ui.host.finish(j);
+        ui.lists.old = true;
+        const a = std.json.parseFromSliceLeaky(Answer, ui.arena, ui.arena.dupe(u8, j.answer) catch "", .{ .ignore_unknown_fields = true }) catch Answer{};
+        if (!a.ok) s.problem = ui.gpa.dupe(u8, a.@"error") catch "";
+        return a;
+    }
+};
+
+fn put(to: []u8, text: []const u8) void {
+    @memset(to, 0);
+    const n = @min(text.len, to.len - 1);
+    @memcpy(to[0..n], text[0..n]);
+}
+fn get(from: []const u8) []const u8 {
+    return std.mem.trim(u8, std.mem.sliceTo(from, 0), " ");
+}
+fn orNull(text: []const u8) ?[]const u8 {
+    return if (text.len == 0) null else text;
+}
+
+pub fn show(ui: *Ui) void {
+    const s = &ui.dialog;
+    if (s.kind == .none) return;
+    ui.lists.read(ui);
+    const heading = switch (s.kind) {
+        .none => unreachable,
+        .new => "New project",
+        .boards => "Boards",
+        .import => "A board from a pin file",
+        .new_board => "A board without a pin file",
+        .settings => "Settings",
+        .keys => "Keyboard shortcuts",
+        .about => "About Tishtrya",
+    };
+    const all = dvui.windowRect();
+    const w = @min(all.w - 40, look.em(if (s.kind == .keys) 860 else 600));
+    var open = true;
+    // Always in the middle, also when it grows.
+    if (s.fresh) s.rect = .{} else if (dvui.minSizeGet(s.id)) |m| {
+        s.rect.w = m.w;
+        s.rect.h = @min(m.h, all.h - 20);
+    }
+    const high = @min(all.h - 40, s.rect.h);
+    s.rect.x = (all.w - s.rect.w) / 2;
+    s.rect.y = @max(10, (all.h - high) / 2.4);
+    var fw = dvui.floatingWindow(@src(), .{ .modal = true, .modal_alpha = 150, .rect = &s.rect, .open_flag = &open, .resize = .none, .stay_above_parent_window = true }, .{
+        .id_extra = @intFromEnum(s.kind),
+        .min_size_content = .{ .w = w, .h = 0 },
+        .max_size_content = .{ .w = w, .h = all.h - 60 },
+        .padding = .{ .x = 22, .y = 16, .w = 22, .h = 18 },
+        .corners = .all(8),
+        .tag = "dialog",
+        .color_text = look.plain(.black),
+    });
+    defer fw.deinit();
+    s.id = fw.data().id;
+    {
+        var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 12 } });
+        defer top.deinit();
+        look.text(@src(), heading, .{ .font = look.title() });
+        var right = dvui.box(@src(), .{}, .{ .gravity_x = 1 });
+        defer right.deinit();
+        if (look.button(@src(), "Close", .{ .key = "Esc", .small = true, .tag = "dialog close" })) open = false;
+    }
+    {
+        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false, .max_size_content = .height(all.h - 150) });
+        defer scroll.deinit();
+        switch (s.kind) {
+            .none => {},
+            .new => new(ui, s, &open),
+            .boards => boards(ui, s, &open),
+            .import => import(ui, s, &open),
+            .new_board => newBoard(ui, s),
+            .settings => settings(ui, s),
+            .keys => keys(ui),
+            .about => about(),
+        }
+        if (s.problem.len != 0) look.paragraph(@src(), s.problem, .{ .color = look.c.chosen, .pad = .{ .y = 10 }, .tag = "problem" });
+    }
+    s.fresh = false;
+    if (!open and s.kind != .none) s.close(ui);
+}
+
+/// The name of a field, and the field at its right.
+const Field = struct {
+    row: *dvui.BoxWidget,
+    fn init(name: []const u8, id: usize) Field {
+        const row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .expand = .horizontal, .margin = .{ .y = 5, .h = 5 } });
+        var label = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = look.em(130), .h = 0 }, .gravity_y = 0.5 });
+        look.text(@src(), name, .{ .color = look.c.dim });
+        label.deinit();
+        return .{ .row = row };
+    }
+    fn deinit(f: Field) void {
+        f.row.deinit();
+    }
+};
+
+fn entry(ui: *Ui, buffer: []u8, id: usize, tag: []const u8, hint: []const u8, wide: bool, first: bool) bool {
+    var e = dvui.textEntry(@src(), .{ .text = .{ .buffer = buffer }, .placeholder = hint }, .{ .id_extra = id, .tag = tag, .expand = if (wide) .horizontal else null, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .min_size_content = .{ .w = look.em(90), .h = look.body().lineHeight() }, .margin = .{}, .gravity_y = 0.5, .color_fill = look.plain(look.c.input), .font = look.body() });
+    defer e.deinit();
+    if (first) dvui.focusWidget(e.data().id, null, null);
+    if (dvui.focusedWidgetId() == e.data().id) ui.typing = true;
+    return e.enter_pressed;
+}
+
+/// One of several, side by side.
+fn choice(names: []const []const u8, now: usize, tag: []const u8) ?usize {
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+    defer row.deinit();
+    var got: ?usize = null;
+    const a = dvui.currentWindow().arena();
+    for (names, 0..) |x, i| {
+        if (i != 0) _ = dvui.spacer(@src(), .{ .id_extra = i, .min_size_content = .width(6) });
+        if (look.button(@src(), x, .{ .id = i, .chosen = i == now, .small = true, .tag = std.fmt.allocPrint(a, "{s} {s}", .{ tag, x }) catch x })) got = i;
+    }
+    return got;
+}
+
+fn end() *dvui.BoxWidget {
+    return dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .margin = .{ .y = 16 } });
+}
+
+fn boardNames(ui: *Ui) []const []const u8 {
+    const names = ui.arena.alloc([]const u8, ui.lists.boards.len) catch return &.{};
+    for (names, ui.lists.boards) |*n, *b| n.* = b.name;
+    return names;
+}
+
+fn new(ui: *Ui, s: *State, open: *bool) void {
+    var go = false;
+    {
+        const f = Field.init("Name", 0);
+        defer f.deinit();
+        go = entry(ui, &s.name, 0, "name", "", true, s.fresh);
+    }
+    const names = boardNames(ui);
+    if (names.len != 0) {
+        const f = Field.init("Board", 1);
+        defer f.deinit();
+        s.board = @min(s.board, names.len - 1);
+        _ = dvui.dropdown(@src(), names, .{ .choice = &s.board }, .{}, .{ .expand = .horizontal, .margin = .{}, .font = look.body(), .tag = "board list" });
+    }
+    {
+        const f = Field.init("Begin with", 2);
+        defer f.deinit();
+        const titles = [_][]const u8{ "Lights", "Screen", "Nothing" };
+        if (choice(&titles, @intFromEnum(s.example), "example")) |i| s.example = @enumFromInt(i);
+    }
+    look.paragraph(@src(), switch (s.example) {
+        .lights => "A counter that shows its number with the lights and digits of the board.",
+        .screen => "A square on the screen that you move with the buttons.",
+        .empty => "Only the inputs and outputs of the board, ready for your code.",
+    }, .{ .color = look.c.dim, .pad = .{ .x = look.em(130), .h = 6 } });
+    {
+        const f = Field.init("Folder", 3);
+        defer f.deinit();
+        _ = entry(ui, &s.folder, 3, "folder", "Tishtrya in your home folder", true, false);
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+        if (look.button(@src(), "Choose", .{ .small = true, .tag = "choose folder" })) files.choose(.folder);
+    }
+    var row = end();
+    defer row.deinit();
+    if (look.button(@src(), "Create project", .{ .chosen = true, .tag = "create" }) or go) {
+        ui.host.later(.{ .do = "new", .name = get(&s.name), .board = if (ui.lists.boards.len == 0) null else @as(?[]const u8, ui.lists.boards[s.board].id), .folder = orNull(get(&s.folder)), .example = @tagName(s.example) });
+        open.* = false;
+    }
+}
+
+fn boards(ui: *Ui, s: *State, open: *bool) void {
+    const c = look.c;
+    _ = s.answer(ui);
+    const now = if (ui.player) |p| if (p.board) |b| b.name else "" else "";
+    look.paragraph(@src(), if (ui.working()) "Click a board to put this design on it." else "These boards are ready. More come from the pin file of your board.", .{ .color = c.dim, .pad = .{ .h = 10 } });
+    for (ui.lists.boards, 0..) |*b, i| {
+        look.line(@src(), i);
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .padding = .{ .y = 8, .h = 8 } });
+        defer row.deinit();
+        {
+            var texts = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+            defer texts.deinit();
+            look.text(@src(), b.name, .{ .font = look.strong(), .color = if (std.mem.eql(u8, b.name, now)) c.chosen else c.ink });
+            var out: std.ArrayList(u8) = .empty;
+            const a = ui.arena;
+            out.print(a, "{d} MHz", .{@as(f64, @floatFromInt(b.hz)) / 1e6}) catch {};
+            for ([_]struct { usize, []const u8 }{ .{ b.buttons, "buttons" }, .{ b.switches, "switches" }, .{ b.leds, "lights" }, .{ b.digits, "digits" } }) |x| if (x[0] != 0) out.print(a, ", {d} {s}", .{ x[0], x[1] }) catch {};
+            if (b.screen) out.appendSlice(a, ", screen") catch {};
+            look.text(@src(), out.items, .{ .font = look.small(), .color = c.dim, .pad = .{ .y = 2 } });
+        }
+        if (!b.built_in) {
+            if (look.link(@src(), "Remove", .{ .font = look.small(), .color = c.edge, .pad = .{ .x = 10, .w = 10 }, .tag = std.fmt.allocPrint(ui.arena, "remove {s}", .{b.id}) catch "" })) s.ask(ui, .{ .do = "remove_board", .name = b.id });
+        }
+        if (ui.working() and look.button(@src(), "Use", .{ .small = true, .chosen = std.mem.eql(u8, b.name, now), .tag = std.fmt.allocPrint(ui.arena, "use {s}", .{b.id}) catch "" })) {
+            ui.host.later(.{ .do = "use_board", .name = b.id });
+            open.* = false;
+        }
+    }
+    var row = end();
+    defer row.deinit();
+    if (look.button(@src(), "Make one without a pin file", .{ .tag = "new board" })) return s.open(ui, .new_board);
+    _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+    if (look.button(@src(), "From a pin file", .{ .chosen = true, .tag = "import board" })) files.choose(.pins);
+}
+
+fn import(ui: *Ui, s: *State, open: *bool) void {
+    const c = look.c;
+    if (s.answer(ui)) |a| if (a.ok) {
+        s.made = ui.gpa.dupe(u8, a.board) catch null;
+        // Its last lines are about options of the command line.
+        const end_of = std.mem.indexOf(u8, a.report, "\nPlease check the active levels") orelse a.report.len;
+        s.report = ui.gpa.dupe(u8, std.mem.trim(u8, a.report[0..end_of], "\n")) catch "";
+    };
+    if (s.made) |id| {
+        look.text(@src(), "The board is ready.", .{ .font = look.strong(), .color = c.signal, .tag = "board made" });
+        look.paragraph(@src(), s.report, .{ .font = look.smallMono(), .color = c.dim, .pad = .{ .y = 8 } });
+        look.paragraph(@src(), "A pin file does not say whether a button gives 0 or 1. If something works the wrong way round, choose the file again and fill in \"Give 0 when on\".", .{ .color = c.dim, .pad = .{ .y = 8 } });
+        var row = end();
+        defer row.deinit();
+        if (ui.working() and look.button(@src(), "Use it for the open design", .{ .tag = "use made" })) {
+            ui.host.later(.{ .do = "use_board", .name = id });
+            open.* = false;
+        }
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+        if (look.button(@src(), "Open VHDL files for it", .{ .chosen = true, .tag = "open for made" })) files.choose(.vhdl);
+        return;
+    }
+    look.paragraph(@src(), std.fmt.allocPrint(ui.arena, "Tishtrya finds the screen, buttons and lights of the board in {s}.", .{std.fs.path.basename(get(&s.file))}) catch "", .{ .color = c.dim, .pad = .{ .h = 8 } });
+    var go = false;
+    {
+        const f = Field.init("Name", 0);
+        defer f.deinit();
+        go = entry(ui, &s.name, 0, "name", "", true, s.fresh);
+    }
+    {
+        const f = Field.init("Clock, in MHz", 1);
+        defer f.deinit();
+        go = entry(ui, &s.mhz, 1, "mhz", "from the file", false, false) or go;
+    }
+    {
+        const f = Field.init("Give 0 when on", 2);
+        defer f.deinit();
+        go = entry(ui, &s.low, 2, "low", "for example KEY,LED (usually found by itself)", true, false) or go;
+    }
+    var row = end();
+    defer row.deinit();
+    if (look.button(@src(), "Make the board", .{ .chosen = true, .tag = "make" }) or go) {
+        const mhz: ?f64 = if (get(&s.mhz).len == 0) null else std.fmt.parseFloat(f64, get(&s.mhz)) catch return complain(ui, s, "The clock is a number, such as 50");
+        s.ask(ui, .{ .do = "import_board", .file = get(&s.file), .name = orNull(get(&s.name)), .mhz = mhz, .low = get(&s.low), .replace = true });
+    }
+}
+
+fn complain(ui: *Ui, s: *State, text: []const u8) void {
+    ui.gpa.free(s.problem);
+    s.problem = ui.gpa.dupe(u8, text) catch "";
+}
+
+fn newBoard(ui: *Ui, s: *State) void {
+    if (s.answer(ui)) |a| if (a.ok) {
+        ui.say(std.fmt.allocPrint(ui.arena, "The board {s} is in the list now", .{a.board}) catch "");
+        return s.open(ui, .boards);
+    };
+    look.paragraph(@src(), "For a design of your own that has no real board yet. The new project then has these inputs and outputs.", .{ .color = look.c.dim, .pad = .{ .h = 8 } });
+    {
+        const f = Field.init("Name", 0);
+        defer f.deinit();
+        _ = entry(ui, &s.name, 0, "name", "My board", true, s.fresh);
+    }
+    {
+        const f = Field.init("Clock, in MHz", 1);
+        defer f.deinit();
+        _ = entry(ui, &s.mhz, 1, "mhz", "", false, false);
+    }
+    const names = [_][]const u8{ "Buttons", "Switches", "Lights", "Digits" };
+    const tags = [_][]const u8{ "count buttons", "count switches", "count lights", "count digits" };
+    for (names, tags, &s.counts, 0..) |n, t, *x, i| {
+        const f = Field.init(n, 2 + i);
+        defer f.deinit();
+        _ = entry(ui, x, 2 + i, t, "0", false, false);
+    }
+    {
+        const f = Field.init("Screen", 6);
+        defer f.deinit();
+        if (choice(&.{ "Yes", "No" }, if (s.screen) 0 else 1, "screen")) |i| s.screen = i == 0;
+    }
+    {
+        const f = Field.init("A pressed button", 7);
+        defer f.deinit();
+        if (choice(&.{ "gives 1", "gives 0" }, if (s.buttons_low) 1 else 0, "button")) |i| s.buttons_low = i == 1;
+    }
+    var row = end();
+    defer row.deinit();
+    if (look.button(@src(), "Make the board", .{ .chosen = true, .tag = "make" })) {
+        var n: [4]u32 = undefined;
+        for (&n, &s.counts) |*to, *x| to.* = if (get(x).len == 0) 0 else std.fmt.parseInt(u32, get(x), 10) catch return complain(ui, s, "How many buttons, switches, lights and digits? These are numbers");
+        const mhz = std.fmt.parseFloat(f64, get(&s.mhz)) catch return complain(ui, s, "The clock is a number, such as 50");
+        s.ask(ui, .{ .do = "new_board", .name = orNull(get(&s.name)) orelse "My board", .mhz = mhz, .buttons = n[0], .switch_count = n[1], .leds = n[2], .digits = n[3], .screen = s.screen, .low = if (s.buttons_low) "btn" else "" });
+    }
+}
+
+fn settings(ui: *Ui, s: *State) void {
+    const now = &ui.now.settings;
+    const h = ui.host;
+    {
+        const f = Field.init("Colours", 0);
+        defer f.deinit();
+        if (choice(&.{ "Dark", "Light" }, if (now.light) 1 else 0, "colours")) |i| h.later(.{ .do = "settings", .light = i == 1 });
+    }
+    {
+        const f = Field.init("Size", 1);
+        defer f.deinit();
+        const sizes = [_]f32{ 0.85, 1, 1.15, 1.35 };
+        var nearest: usize = 0;
+        for (sizes, 0..) |x, i| if (@abs(x - now.sizes) < @abs(sizes[nearest] - now.sizes)) {
+            nearest = i;
+        };
+        if (choice(&.{ "Small", "Normal", "Large", "Very large" }, nearest, "size")) |i| h.later(.{ .do = "settings", .sizes = sizes[i] });
+    }
+    {
+        const f = Field.init("Runs on", 2);
+        defer f.deinit();
+        const Mode = @TypeOf(now.mode.?);
+        const list = [_]?Mode{ null, .gpu, .compiled, .changed };
+        var at: usize = 0;
+        for (list, 0..) |m, i| if (std.meta.eql(m, now.mode)) {
+            at = i;
+        };
+        if (choice(&.{ "The fastest", "Graphics card", "Processor", "Processor, no Zig" }, at, "mode")) |i| {
+            if (list[i]) |m| h.later(.{ .do = "settings", .mode = @tagName(m) }) else h.later(.{ .do = "settings", .automatic = true });
+            ui.say("From the next build on");
+        }
+    }
+    {
+        const f = Field.init("Editor", 3);
+        defer f.deinit();
+        if (entry(ui, &s.editor, 3, "editor", "found by itself, or for example code", true, false)) h.later(.{ .do = "settings", .editor = get(&s.editor) });
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+        if (look.button(@src(), "Keep", .{ .small = true, .tag = "keep editor" })) {
+            h.later(.{ .do = "settings", .editor = get(&s.editor) });
+            ui.say("The editor is kept");
+        }
+    }
+    {
+        const f = Field.init("An agent may", 4);
+        defer f.deinit();
+        if (choice(&.{ "only look", "press and change" }, if (now.agent_may_press) 1 else 0, "agent may")) |i| h.later(.{ .do = "settings", .agent_may_press = i == 1 });
+    }
+}
+
+fn keys(ui: *Ui) void {
+    _ = ui;
+    var flow = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
+    defer flow.deinit();
+    const Menu = @FieldType(window.Item, "menu");
+    for (std.enums.values(Menu), 0..) |m, i| {
+        if (m == .Agent) continue;
+        var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = i, .min_size_content = .{ .w = look.em(250), .h = 0 }, .margin = .{ .w = 24, .h = 16 } });
+        defer column.deinit();
+        look.text(@src(), @tagName(m), .{ .font = look.strong(), .color = look.c.dim, .pad = .{ .h = 4 } });
+        for (&window.items, 0..) |*x, k| if (x.menu == m and x.keys.len != 0) key(x.name, x.keys, k);
+        if (m == .Run) {
+            key("Hold a button", "0 to 9", 1000);
+            key("Turn a switch", "Shift+0 to 9", 1001);
+        }
+    }
+}
+
+fn key(name: []const u8, which: []const u8, id: usize) void {
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .expand = .horizontal, .padding = .{ .y = 3, .h = 3 } });
+    defer row.deinit();
+    look.text(@src(), name, .{});
+    look.text(@src(), which, .{ .font = look.smallMono(), .color = look.c.dim, .x = 1 });
+}
+
+fn about() void {
+    look.logo(@src(), look.em(110));
+    look.paragraph(@src(), "Tishtrya runs your VHDL on a virtual board, as fast as a real one.\n\nIn old Iran, Tishtrya is the star Sirius, who brings the rain. GHDL and Yosys read the VHDL, and your graphics card or processor does the work.", .{ .pad = .{ .y = 14, .h = 8 } });
+    look.paragraph(@src(), "The letters are Fira Sans and Fira Mono, under the SIL Open Font License.", .{ .color = look.c.dim });
+}

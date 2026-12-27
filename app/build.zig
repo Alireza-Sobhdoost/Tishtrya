@@ -25,6 +25,14 @@ pub fn build(b: *std.Build) void {
             .{ .name = "tishtrya", .module = tishtrya.module("tishtrya") },
         },
     });
+    for ([_][2][]const u8{
+        .{ "logo", "../assets/logo.png" },
+        .{ "figure_dark", "../assets/tishtrya-dark.png" },
+        .{ "figure_light", "../assets/tishtrya-light.png" },
+        .{ "fira_sans", "../assets/fonts/FiraSans-Regular.ttf" },
+        .{ "fira_sans_bold", "../assets/fonts/FiraSans-SemiBold.ttf" },
+        .{ "fira_mono", "../assets/fonts/FiraMono-Regular.ttf" },
+    }) |x| root.addAnonymousImport(x[0], .{ .root_source_file = b.path(x[1]) });
     b.installArtifact(b.addExecutable(.{ .name = "tishtrya-window", .root_module = root }));
 
     // Clicks through the window without showing it, see src/check.zig.

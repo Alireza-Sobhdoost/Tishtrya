@@ -1,0 +1,50 @@
+# Menus, waves, the command line in the window, themes and sizes.
+wait picture 3
+click File
+expect widget New project
+shot menu.png
+key escape
+key F1
+expect widget dialog
+shot keys.png
+key escape
+expect gone dialog
+click SW0
+key space
+expect paused
+click page waves
+expect page waves
+wait 200
+shot waves.png
+drag waves 0.4 0.9
+key left
+key right
+click find
+type hs
+wait 200
+shot find.png
+click found hs
+expect watched hs
+key escape
+click page advice
+shot advice.png
+click page terminal
+click command
+type run 2 pictures
+key enter
+wait 300
+click command
+type prss btn0
+key enter
+expect says no command
+shot terminal.png
+key Ctrl+Shift+L
+expect theme light
+key Ctrl+1
+expect page board
+key Ctrl+=
+key Ctrl+=
+shot window.png
+cli settings
+key Ctrl+-
+key Ctrl+-
