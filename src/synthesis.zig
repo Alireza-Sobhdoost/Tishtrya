@@ -14,6 +14,7 @@ const Environ = std.process.Environ.Map;
 const nl = @import("netlist.zig");
 const tools = @import("tools.zig");
 const unread = @import("unread.zig");
+const reads = @import("data.zig");
 const fleeting = @import("fleeting.zig");
 const fail = @import("project.zig").fail;
 
@@ -93,7 +94,7 @@ pub fn make(io: Io, arena: Allocator, environ: *const Environ, chosen: *const to
         to.* = try absolute(io, arena, from);
         cwd.access(io, to.*, .{}) catch return fail(arena, problem, "there is no file {s}", .{from});
     }
-    var j: Job = .{ .io = io, .arena = arena, .environ = environ, .work = work, .top = top, .problem = problem };
+    var j: Job = .{ .io = io, .arena = arena, .environ = environ, .work = work, .top = top, .data = try reads.find(io, arena, sources), .problem = problem };
     for ([_]tools.Tool{ .ghdl, .yosys }, [_]*[]const u8{ &j.ghdl, &j.yosys }) |t, to| to.* = chosen.where(io, arena, environ, t) orelse
         return fail(arena, problem, "{s} is not on PATH. Tishtrya needs GHDL and Yosys to read VHDL. If you have it, choose its folder in the settings, or with tishtrya settings --{s} FOLDER", .{ chosen.program(environ, t), @tagName(t) });
 
@@ -121,6 +122,8 @@ const Job = struct {
     environ: *const Environ,
     work: []const u8,
     top: []const u8,
+    /// What the design reads while it is built
+    data: []const reads.Data,
     problem: *nl.Problem,
     ghdl: []const u8 = "",
     yosys: []const u8 = "",
@@ -183,6 +186,7 @@ const Job = struct {
         const flags = for (standards) |standard| {
             j.work = try std.fs.path.join(a, &.{ base, standard["--std=".len..] });
             try Dir.cwd().createDirPath(j.io, j.work);
+            try reads.bring(j.io, a, j.data, j.work);
             const flags = try std.mem.concat(a, []const u8, &.{ &.{standard}, extra.items });
             const checked = try j.analyze(flags, files);
             if (checked.ok) break flags;
@@ -194,6 +198,10 @@ const Job = struct {
         const end: []const []const u8 = &.{ "--out=verilog", j.top };
         var said = try j.start(try std.mem.concat(a, []const u8, &.{ synth, flags, end }));
         if (!said.ok) {
+            if (std.mem.indexOf(u8, said.log, "cannot open file") != null) return fail(a, j.problem,
+                \\{s}
+                \\The file must lie in the folder of this VHDL file, or in one of the 3 folders above.
+            , .{try errors(a, said.log)});
             if (std.mem.indexOf(u8, said.log, "INTEGER_ABSOLUTE") != null) return fail(a, j.problem,
                 \\This GHDL is too old: it cannot synthesize abs().
                 \\  used: {s}, {s}

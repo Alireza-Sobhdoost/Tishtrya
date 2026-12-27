@@ -49,12 +49,17 @@ move them to **Done** with the date.
 
 ## GPUs
 
+- [ ] A processor with a cache: predicting takes nearly all the time in gpu mode, so 18 threads
+      of the processor are faster (4.3 against 2.5 million clocks/s, the board has 25)
 - [ ] Run it on real AMD hardware: a card and one inside the processor
 - [ ] The Intel driver takes about 30 seconds for a large game, the first time, and more than
       4 minutes for Pac-Man. Let the processor run the design meanwhile
 
 ## Done
 
+- [x] 2026-12-28: A 16-bit pipelined processor with a data cache runs the same as in GHDL, in
+      every mode
+- [x] 2026-12-28: Files that the VHDL reads may lie in a folder above it, and a change is noticed
 - [x] 2026-12-28: The installer for Windows, tested on a real Windows 10
 - [x] 2026-12-27: Downloads for every system, made and tested by GitHub Actions
 - [x] 2026-12-27: Reading VHDL needs no Bash any more, so it can work on Windows

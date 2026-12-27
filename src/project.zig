@@ -31,6 +31,7 @@ const pinfile = @import("pinfile.zig");
 const template = @import("template.zig");
 const synthesis = @import("synthesis.zig");
 const vhdl = @import("vhdl.zig");
+const reads = @import("data.zig");
 const tools = @import("tools.zig");
 const Mode = @import("engine.zig").Mode;
 
@@ -778,6 +779,9 @@ pub const Project = struct {
     note: []const u8 = "",
     /// The files as compare() found them.
     seen: Seen = .{},
+    /// What the design reads while it is built, as the program of a processor.  build()
+    /// finds it.
+    data: []const reads.Data = &.{},
 
     pub fn path(p: *const Project, arena: Allocator, name: []const u8) ![]const u8 {
         return if (std.fs.path.isAbsolute(name) or p.dir.len == 0) name else std.fs.path.join(arena, &.{ p.dir, name });
@@ -807,8 +811,14 @@ pub const Project = struct {
             };
             p.file.files = list;
         }
-        const now = try arena.alloc(Seen.One, c.files.len);
-        for (now, c.files) |*to, f| to.* = .{ .file = f.path, .hash = f.hash, .design = has(needed, f.path) };
+        const read = try reads.find(io, arena, needed);
+        const now = try arena.alloc(Seen.One, c.files.len + read.len);
+        for (now[0..c.files.len], c.files) |*to, f| to.* = .{ .file = f.path, .hash = f.hash, .design = has(needed, f.path) };
+        for (now[c.files.len..], read) |*to, x| to.* = .{
+            .file = x.path,
+            .hash = std.hash.Wyhash.hash(0, Dir.cwd().readFileAlloc(io, x.path, arena, .limited(1 << 28)) catch ""),
+            .design = true,
+        };
         p.seen = .{ .folder = whole orelse "", .files = now };
 
         const text = Dir.cwd().readFileAlloc(io, try p.path(arena, seen_name), arena, .limited(1 << 24)) catch return null;
@@ -976,11 +986,15 @@ pub const Project = struct {
         p.file.pins = null;
     }
 
-    /// The newest change of a VHDL file, to see when it must be built again.
+    /// The newest change of a VHDL file or a file it reads, to see when it must be built again.
     pub fn changed(p: *const Project, arena: Allocator) i96 {
         var newest: i96 = 0;
         for (p.file.files) |f| {
             const s = Dir.cwd().statFile(p.place.io, p.path(arena, f) catch continue, .{}) catch continue;
+            newest = @max(newest, s.mtime.nanoseconds);
+        }
+        for (p.data) |x| {
+            const s = Dir.cwd().statFile(p.place.io, x.path, .{}) catch continue;
             newest = @max(newest, s.mtime.nanoseconds);
         }
         return newest;
@@ -993,6 +1007,10 @@ pub const Project = struct {
         for (p.file.files) |f| {
             h.update("\x00");
             h.update(f);
+        }
+        for (p.data) |x| {
+            h.update("\x00");
+            h.update(x.path);
         }
         // Another GHDL may do something else.
         for ([_][]const u8{ p.place.tools.ghdl, p.place.tools.yosys }) |x| h.update(x);
@@ -1008,6 +1026,9 @@ pub const Project = struct {
         const out = try p.netlist(arena);
         const key_path = try p.path(arena, ".tishtrya/key");
         const log_path = try p.path(arena, ".tishtrya/build.log");
+        const files = try arena.alloc([]const u8, p.file.files.len);
+        for (files, p.file.files) |*to, f| to.* = try absolute(io, arena, try p.path(arena, f));
+        p.data = try reads.find(io, arena, files);
         const key_now = try p.key(arena);
         for (p.file.files) |f| if (!exists(io, try p.path(arena, f))) return fail(arena, problem, "{s} is gone", .{try p.path(arena, f)});
         const fresh = !again and fresh: {
@@ -1017,8 +1038,6 @@ pub const Project = struct {
         };
         if (!fresh) {
             try cwd.createDirPath(io, try p.path(arena, ".tishtrya"));
-            const files = try arena.alloc([]const u8, p.file.files.len);
-            for (files, p.file.files) |*to, f| to.* = try p.path(arena, f);
             const said = synthesis.make(io, arena, p.place.environ, &p.place.tools, p.file.top, out, files, problem) catch |e| {
                 if (e == error.BadNetlist) problem.text = try p.shorten(arena, problem.text);
                 return e;

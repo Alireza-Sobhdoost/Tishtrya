@@ -100,6 +100,9 @@ builds machine code for your design, which takes about 5 seconds for a game.
 - **After a change of the VHDL**, a message lists the changed files, those of the design
   and others. Press **Reload** or `Ctrl+R`. If there is a mistake, you see its file and
   line, and the design from before goes on running.
+- **If the VHDL reads a file**, as the program of a processor or a picture
+  (`file_open`, `readline`), put it in the folder of that VHDL file or up to 3 folders above.
+  A new version of it counts as a change too.
 - **An icon in the dock of Linux**: Settings > Add Tishtrya with its icon. This makes an
   entry for you alone, in `~/.local/share/applications`.
 - **Waves** of any signal inside the design: type a part of its name in the field. Pause,

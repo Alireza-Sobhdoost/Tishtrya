@@ -170,6 +170,7 @@ Tishtrya/
 | --- | --- | --- |
 | `src/synthesis.zig` | Zig | `tishtrya netlist`, and the same step for projects. Without a shell, so it works on every system. Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches, loops and registers that feed themselves. Keeps every DSP multiply and memory as one cell |
 | `src/netlist.zig` | Zig | Loads the netlist, with the names of all signals. Refuses unknown cells, wrong widths, and nets with no driver or two |
+| `src/data.zig` | Zig | Finds the files that a design reads while it is built, as the program of a processor: next to the VHDL or up to 3 folders above. Used by `synthesis.zig`, which gives them to GHDL, and by `project.zig`, which notices when they change |
 | `src/unread.zig` | Zig | `tishtrya unread`, also used by `synthesis.zig`: finds signals that are assigned but never read. Reads the VHDL text, because GHDL drops them without a word |
 | `src/fleeting.zig` | Zig | `tishtrya prove`, also used by `synthesis.zig`: lets Yosys prove which registers have an old value that never matters, and writes their names into the netlist. See [below](#registers-that-nobody-needs-to-predict) |
 | `src/loads.zig` | Zig | Called by `netlist.zig`. A register that feeds itself without a clock becomes two ordinary ones, which make one step per clock of the board. A latch becomes a register whose clock never moves. Registers that load anything else stay: the engine, `compile.zig` and `cuda.zig` treat the load as a reset with a changing value |

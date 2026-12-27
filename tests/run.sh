@@ -318,6 +318,19 @@ check_cli() {
     says 'done' settings --ghdl auto
     says 'is open' open "Ball game"
     refuses 'no added board' board remove other
+    # A file that the design reads: it is found in the folder above, and a new one is noticed
+    cp -r "$root/tests/program" program
+    says 'is open' open program/rtl/lamps.vhd --paused
+    says 'done' run 3
+    says 'led.*4' read led
+    sleep 0.01
+    printf '%s\n' 10000000 01000000 00100000 00010000 > program/program.data
+    says 'is open' build --paused
+    says 'done' run 3
+    says 'led.*32' read led
+    mv program/program.data elsewhere.data
+    refuses 'folders above' build
+    says 'is open' open "Ball game"
     # A mistake in the VHDL, and its repair
     cp made/ball-game/ball_game.vhd good.vhd
     sed 's/^begin/begin nonsense/' good.vhd > made/ball-game/ball_game.vhd
