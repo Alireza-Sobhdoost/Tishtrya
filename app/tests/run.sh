@@ -48,10 +48,10 @@ window() { # NAME SCRIPT ARGUMENTS
 }
 
 modes=(compiled)
-if nvidia-smi -L > /dev/null 2>&1 && command -v "${NVCC:-nvcc}" > /dev/null; then
+if "$work/root/bin/tishtrya" gpus | grep -v "part of the processor\|too old\|no GPU"; then
     modes+=(gpu)
 else
-    echo "GPU: SKIPPED, no NVIDIA GPU or no nvcc here"
+    echo "GPU: SKIPPED, no graphics card with Vulkan here"
 fi
 for mode in "${modes[@]}"; do
     window "play_$mode" "$root/app/tests/play.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode "$mode"

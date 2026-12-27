@@ -30,12 +30,18 @@ Tishtrya/
 │   ├── learned.zig       keeps for the next start which registers to predict
 │   ├── formulas.zig      jumps over clocks, so that predicting is quick
 │   ├── pieces.zig        runs many pieces of time at once
-│   ├── cuda.zig          turns a design into CUDA code
 │   ├── gpu.zig           runs many pieces of time at once on the GPU
+│   ├── layout.zig        where a piece keeps its values in GPU memory
+│   ├── vulkan.zig        uses any GPU, through its Vulkan driver
+│   ├── shader.zig        turns a design into SPIR-V, the language of those drivers
+│   ├── shader_cells.zig  what every kind of cell calculates, in SPIR-V
+│   ├── spirv.zig         writes SPIR-V
+│   ├── cuda_driver.zig   uses an NVIDIA GPU through CUDA
+│   ├── cuda.zig          turns a design into CUDA code
 │   ├── ahead.zig         lets the GPU run ahead of run, serve and the window
 │   ├── gpu/
-│   │   ├── operations.cu what every kind of cell calculates, on the GPU
-│   │   └── pieces.cu     the program of every GPU thread
+│   │   ├── operations.cu what every kind of cell calculates, for CUDA
+│   │   └── pieces.cu     the program of every GPU thread, for CUDA
 │   ├── operations.zig    what every kind of cell calculates, for that code
 │   ├── board.zig         connects a board to a design
 │   ├── digits.zig        reads seven-segment digits, also those that share their wires
@@ -157,8 +163,14 @@ Tishtrya/
 | `src/learned.zig` | Zig | Writes the runners of `predict.zig` to a file in the cache folder, and reads them at the next start. Used by `pieces.zig` and `gpu.zig` |
 | `src/formulas.zig` | Zig | Finds a formula for each register that `predict.zig` runs: counters, periods, random generators. Then a prediction jumps instead of running every clock |
 | `src/pieces.zig` | Zig | Runs many pieces of time at once on all processor cores, from predicted starts, and keeps only what is right. Used by `run`, `serve` and the window |
-| `src/cuda.zig` | Zig | Writes the design as CUDA code, with the steps, order and groups of `compile.zig`, and gives every value its place in GPU memory |
-| `src/gpu.zig` | Zig | Loads the CUDA driver, builds that code with nvcc, and runs batches of pieces from predicted starts. Used by `ahead.zig` |
+| `src/gpu.zig` | Zig | Runs batches of pieces from predicted starts on a GPU, the same way for Vulkan and CUDA. Used by `ahead.zig` |
+| `src/layout.zig` | Zig | Gives every value its place in GPU memory. Used by `shader.zig` and `cuda.zig` |
+| `src/vulkan.zig` | Zig | Finds the GPUs, chooses one, and gives it memory and work through Vulkan. Also for `tishtrya gpus` and the settings |
+| `src/shader.zig` | Zig | Writes the design and the three kernels as SPIR-V, with the steps, order and groups of `compile.zig` |
+| `src/shader_cells.zig` | Zig | The same operations as `operations.zig`, in SPIR-V. Numbers are lists of 32-bit words |
+| `src/spirv.zig` | Zig | Puts a SPIR-V module together: types, constants, memory, conditions and loops |
+| `src/cuda_driver.zig` | Zig | Loads the CUDA driver and builds the code of `cuda.zig` with nvcc |
+| `src/cuda.zig` | Zig | Writes the design as CUDA code, with the steps, order and groups of `compile.zig` |
 | `src/ahead.zig` | Zig | A thread that keeps the GPU busy, batch after batch. `run`, `serve` and the window take the results in order. After a pressed button it starts again |
 | `src/gpu/operations.cu` | CUDA | The same operations as `operations.zig`, and reading and writing values |
 | `src/gpu/pieces.cu` | CUDA | The kernels: run a piece and record it, compare each start with the end before it, fetch the states of some pieces |
@@ -540,7 +552,7 @@ the picture. A predicted start would nearly always be wrong because of it. But i
 value never changes anything else. We call such a register *fleeting*.
 
 ```
- netlist.sh ──► fleeting.zig                       predict.zig, cuda.zig
+ netlist.sh ──► fleeting.zig                       predict.zig, layout.zig
                 registers read only by             do not compare it
                 multiplexers, one by one                  │
                     │                                     ▼
@@ -636,15 +648,25 @@ watches it run, finds formulas, and then jumps.
   signal on every clock.
 - The window uses pieces only for a design that is slower than its board.
 
-### How `cuda.zig` and `gpu.zig` work
+### How the GPU code works
+
+`gpu.zig` predicts, starts batches and takes the results. Under it are two ways to use a
+GPU, with the same functions:
 
 ```
- cuda.zig                                nvcc            gpu.zig
- ────────                                ────            ───────
- gpu/operations.cu ─┐
- the design ────────┼─► design.cu ─────► design.cubin ─► GPU
- gpu/pieces.cu ─────┘                    (kept for the
-                                          next run)
+                               gpu.zig  (batches)
+                                  │
+              ┌───────────────────┴───────────────────┐
+         vulkan.zig                             cuda_driver.zig
+   any GPU, the usual way                   NVIDIA, with --gpu cuda
+              ▲                                       ▲
+              │ design.spv                            │ design.cubin
+   the driver makes machine code                nvcc makes machine code
+              ▲                                       ▲
+         shader.zig                                cuda.zig
+   shader_cells.zig, spirv.zig          gpu/operations.cu, gpu/pieces.cu
+              ▲                                       ▲
+              └────────── compile.zig, layout.zig ────┘
 
  one batch:
    CPU   predict the starts of up to 16,384 pieces of 400 clocks (full waves only)
@@ -652,6 +674,27 @@ watches it run, finds formulas, and then jumps.
    GPU   does every piece begin exactly where the one before ended?
    CPU   take all pieces up to the first wrong one, and go on from there
 ```
+
+**Why Vulkan.** Every design is a new GPU program, made on the computer of the user. So
+whatever turns it into machine code must be there too. A graphics driver with Vulkan
+already is, on AMD, Intel and NVIDIA. CUDA, HIP and oneAPI need a toolkit of some GB.
+Tishtrya writes SPIR-V itself, so not even a shader compiler is needed. One program works
+on all GPUs. The search behind this is in [roadmap.md](roadmap.md#decision-vulkan-for-all-gpus).
+
+**Two things differ from the CUDA code**, because many drivers copy a function to every
+place that calls it, which makes huge programs:
+
+- Both halves of a clock and the warm-up go through one loop, so the design is there once.
+- A clock edge first collects which lazy groups any register needs, and calculates each
+  once: `plan` → `demand` → `take` → `give`.
+
+**What depends on the maker of the GPU** (`Reach` in `shader.zig`): most reach the values as
+memory with a number. For Butterfly-Escape on Intel that halved the program, and it ran 2.5
+times as fast. NVIDIA is a tenth faster with plain addresses.
+
+**Memory of the computer.** Where the computer can reach the memory of the GPU, as with a
+GPU inside the processor, nothing is copied. Otherwise copies go through a queue of their
+own while the pieces run.
 
 - **The state of a design** is about 5 KB for each piece of Butterfly-Escape. A value of
   8 bits takes one byte, and values that are used together lie together.
@@ -661,10 +704,12 @@ watches it run, finds formulas, and then jumps.
 - **What a piece records**: the outputs, only for `--trace`, and what the screen gets, only
   with a screen. A batch is smaller if the recording would take more than 128 MB.
 - **Pieces run in waves.** Only so many threads fit on a GPU at once, and a wave that is
-  not full takes as long as a full one. `gpu.zig` asks the driver how many registers a
-  thread needs, and makes batches of full waves. On an RTX 4060 Laptop with
-  Butterfly-Escape a wave is 6,144 pieces, and a batch has two.
+  not full takes as long as a full one, so batches are full waves. CUDA tells how many
+  registers a thread needs. `vulkan.zig` counts the cores if the driver tells them, or else
+  takes a usual number. On an RTX 4060 Laptop a wave is 6,144 pieces, and a batch has two.
 - **The driver is loaded at run time**, so Tishtrya builds and runs without a GPU.
+- **Indices have 32 bits** in SPIR-V, so the values of all pieces take less than 4 GB, or
+  what the driver allows. With more, there are fewer pieces.
 - The first 4,096 clocks, and what is left at the end, run on the CPU.
 - **The warm-up** starts with 16 clocks. If twice in a row no prediction was right, it
   doubles, up to 64. Later a shorter one gets another chance.
@@ -684,8 +729,8 @@ watches it run, finds formulas, and then jumps.
 
 - Batch 2 is predicted as if it were more pieces of batch 1. Only its first piece needs
   something from the GPU: the real state where batch 1 ended.
-- Kernels and copies have a stream each, so data moves while the pieces run. After each
-  copy `gpu.zig` waits for its stream. Otherwise a kernel could start before its data is there.
+- Kernels and copies have a stream (CUDA) or a queue (Vulkan) each, so data moves while the pieces run. After each
+  copy the CPU waits for its stream. Otherwise a kernel could start before its data is there.
 - What two batches cannot share exists twice: predicted starts, inputs, random values and
   recorded outputs.
 
@@ -753,7 +798,7 @@ For every design in `bench/designs`:
                 └──► tishtrya run ─────► equal to GHDL on every clock?
                      then 32 predictions, all right?
                      then many pieces at once, still equal?
-                     then on the GPU, if there is one, still equal?
+                     then on every GPU here, still equal?
 
  formulas.vhd ──► one formula of every kind found? every prediction right?
  chaos.vhd ─────► no formula: still equal? few wrong predictions?

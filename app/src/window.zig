@@ -225,6 +225,8 @@ pub const Ui = struct {
     said: usize = 0,
     dialog: dialogs.State = .{},
     lists: start.Lists,
+    /// The GPUs to choose from, once somebody opens the settings
+    gpus: ?[]const []const u8 = null,
 
     pub const Now = struct {
         phase: @FieldType(Host, "phase") = .empty,
@@ -233,6 +235,7 @@ pub const Ui = struct {
         dir: []const u8 = "",
         files: []const []const u8 = &.{},
         mode: []const u8 = "",
+        gpu: []const u8 = "",
         old: bool = false,
         agents: u32 = 0,
         settings: tishtrya.project.Settings = .{},
@@ -300,7 +303,11 @@ pub const Ui = struct {
                     for (list, x.file.files) |*to, from| to.* = try x.path(a, from);
                     ui.now.files = list;
                 }
-                if (h.holder) |x| ui.now.mode = @tagName(x.options.mode);
+                ui.now.settings.gpu = try a.dupe(u8, h.settings.gpu);
+                if (h.holder) |x| {
+                    ui.now.mode = @tagName(x.options.mode);
+                    ui.now.gpu = try a.dupe(u8, x.player.gpu_name);
+                }
                 const log = try a.alloc(tishtrya.host.Entry, h.log.items.len);
                 for (log, h.log.items) |*to, e| to.* = .{ .who = e.who, .text = try a.dupe(u8, e.text), .answer = try a.dupe(u8, e.answer) };
                 ui.now.log = log;

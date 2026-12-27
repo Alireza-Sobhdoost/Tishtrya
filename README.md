@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://github.com/ghdl/ghdl"><img src="https://img.shields.io/badge/VHDL-GHDL-101B66" alt="VHDL"></a>
   <a href="https://github.com/YosysHQ/yosys"><img src="https://img.shields.io/badge/Yosys-synthesis-3F6FB5?logo=data:image%2Fpng;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAMAAABF0y%2BmAAAAJFBMVEUAAADaMo%2FZM5B5aa5JcLZOfLpsy9aLZ6pblMPPQpdincWXkLt%2B%2B3iLAAAAAXRSTlMAQObYZgAAAI1JREFUKM%2Bl0ksSAyEIBFA%2BiqO5%2F30TxyEKEjfpjYtXTWkJQA%2FCIRQo60m7ctLiJ%2BwwrUjeDKIdqog3jsHMWrRIWURKKSJXmvhYFcWh%2FyKeEBaU1kKkl2jS%2FpRaa%2Fc2XmIvpOXHkrcd8YTHsf2vf%2BMyOMCpEX41RNUFzWJYzH55F%2FS7eJcHZojCfYFm6w3ZTwevTZXdbQAAAABJRU5ErkJggg%3D%3D" alt="Yosys"></a>
+  <a href="https://www.vulkan.org"><img src="https://img.shields.io/badge/Vulkan-GPU%20engine-A41E22?logo=vulkan&amp;logoColor=white" alt="Vulkan"></a>
   <a href="https://developer.nvidia.com/cuda-zone"><img src="https://img.shields.io/badge/CUDA-GPU%20engine-76B900?logo=nvidia&amp;logoColor=white" alt="CUDA"></a>
   <a href="https://isocpp.org"><img src="https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus&amp;logoColor=white" alt="C++"></a>
   <a href="https://ziglang.org"><img src="https://img.shields.io/badge/Zig-F7A41D?logo=zig&amp;logoColor=white" alt="Zig"></a>
@@ -21,7 +22,7 @@ hardware (VGA, audio, buttons), then check it against a real board.
 
 **Status: under development.** Open your VHDL files and play with them on a virtual
 board, in a window or from the command line, or let an AI agent do it. Every clock is the same as in GHDL. Large
-games run at the speed of the real board on an NVIDIA GPU. The check against a real board
+games run at the speed of the real board on a graphics card. The check against a real board
 is not there yet.
 
 [**How to use it**](doc/usage.md): make a project, or open your own VHDL.
@@ -54,7 +55,7 @@ for this game.
 | Synthesis: DSP and block RAM mapping, Verilog later | Yosys |
 | Place and route for the real board | nextpnr, Project Trellis |
 | Core, CLI, CPU engine, peripheral models | Zig |
-| GPU engine | CUDA |
+| GPU engine | Vulkan with SPIR-V for every GPU; CUDA for NVIDIA |
 | GUI | Zig, with SDL3 and DVUI |
 | Tests | Zig and shell scripts, checked against GHDL and Icarus Verilog |
 
@@ -70,10 +71,10 @@ The GUI and agents use the same commands.
 | 1 | Netlist loader and CPU/GPU split report | done |
 | 2 | CPU engine that matches GHDL on every clock | done |
 | 3 | First live view: screen, buttons, interface for agents | done |
-| 4 | CUDA engine | nearly done: runs live in the window at the speed of the board |
+| 4 | GPU engine | nearly done: runs live in the window at the speed of the board |
 | 5 | Comparison with a real FPGA board | waits for a board |
 | 6 | Full app: projects, boards, waveforms, a window and a command line for the same board; MCP and skills for AI agents | done |
-| 7 | AMD and integrated GPUs | next |
+| 7 | AMD and integrated GPUs | done; tested on NVIDIA and Intel, not yet on AMD hardware |
 | 8 | Faster synthesis: all CPU cores first, then the GPU | |
 
 The plan and the reasons behind it are in [doc/roadmap.md](doc/roadmap.md).

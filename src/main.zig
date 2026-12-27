@@ -6,6 +6,7 @@
 //!   tishtrya serve NETLIST.json [options]
 //!   tishtrya unread FILE.vhd...
 //!   tishtrya prove NETLIST.json
+//!   tishtrya gpus
 //!   tishtrya host
 //!   tishtrya open|press|run|waves|...    see words.zig
 const std = @import("std");
@@ -22,6 +23,7 @@ const host = @import("host.zig");
 const words = @import("words.zig");
 const mcp = @import("mcp.zig");
 const skills = @import("skills.zig");
+const vulkan = @import("vulkan.zig");
 const Engine = @import("engine.zig").Engine;
 
 /// What most people need.
@@ -37,6 +39,10 @@ const usage =
     \\
     \\Check a netlist made by scripts/netlist.sh and show how its work could be
     \\divided between CPU and GPU.
+    \\
+    \\       tishtrya gpus
+    \\
+    \\Show the GPUs that can run designs with --mode gpu.
     \\
     \\       tishtrya board NETLIST.json BOARD.zon [PINS]
     \\
@@ -61,6 +67,19 @@ const usage =
 
 const Command = enum { report, board, run, serve, import, unread, prove };
 
+fn showGpus(io: std.Io, arena: std.mem.Allocator) !void {
+    var text: std.Io.Writer.Allocating = .init(arena);
+    const w = &text.writer;
+    const all = try vulkan.list(arena);
+    for (all) |*x| try w.print("{s}{s}\n", .{ x.name, if (!x.usable) ": its driver is too old" else switch (x.kind) {
+        .integrated => ": part of the processor",
+        .cpu => ": no GPU, the processor does its work; only used when you name it",
+        else => "",
+    } });
+    if (all.len == 0) try w.writeAll("No GPU with a Vulkan driver found.\n");
+    try std.Io.File.stdout().writeStreamingAll(io, text.written());
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
@@ -75,6 +94,10 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (std.mem.eql(u8, args[1], "mcp")) {
         try mcp.run(init.io, std.heap.smp_allocator, init.environ_map, args[2..]);
+        return 0;
+    }
+    if (std.mem.eql(u8, args[1], "gpus")) {
+        try showGpus(init.io, arena);
         return 0;
     }
     if (std.mem.eql(u8, args[1], "skills")) return skills.run(init.io, arena, init.environ_map, args[2..]);

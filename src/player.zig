@@ -288,6 +288,8 @@ pub const Player = struct {
     closed: bool = false,
 
     // From here on: not changed any more once the phase is `ready`.
+    /// The GPU it runs on, if it does
+    gpu_name: []const u8 = "",
     design: []const u8 = "",
     board: ?*const board.Board = null,
     /// Buttons, then switches, then the reset.
@@ -694,6 +696,7 @@ pub const Player = struct {
             if (x.reset) |*part| try controls.append(arena, part);
         }
         p.changed = try arena.alloc(u64, controls.items.len);
+        if (p.session.r.gpu) |g| p.gpu_name = try arena.dupe(u8, g.name());
         @memset(p.changed, 0);
         const view: View = .{
             .phase = .ready,

@@ -397,7 +397,7 @@ fn details(ui: *Ui) void {
     };
     switch (ui.now.chosen) {
         .design => {
-            text = std.fmt.allocPrint(a, "{d} logic cells and {d} registers. It runs {s}. These signals are inside, without a pin.", .{ p.cells, p.registers, if (std.mem.eql(u8, ui.now.mode, "gpu")) "on the graphics card" else if (std.mem.eql(u8, ui.now.mode, "compiled")) "as machine code on the processor" else "on the processor" }) catch "";
+            text = std.fmt.allocPrint(a, "{d} logic cells and {d} registers. It runs {s}. These signals are inside, without a pin.", .{ p.cells, p.registers, if (ui.now.gpu.len != 0) std.fmt.allocPrint(a, "on {s}", .{ui.now.gpu}) catch "" else if (std.mem.eql(u8, ui.now.mode, "compiled")) "as machine code on the processor" else "on the processor" }) catch "";
             if (ui.trace) |*t| for (t.names, t.signals) |x, *s| {
                 if (isPort(ui, x)) continue;
                 const i = std.math.clamp(ui.view.clock -| t.from, 0, t.clocks() -| 1);

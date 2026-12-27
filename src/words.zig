@@ -48,7 +48,7 @@ pub const usage =
     \\                                 the screen of the board, or the whole window
     \\  recording FILE.jsonl | advice | log
     \\  show board|waves|advice|terminal [screen|buttons|switches|lights|digits|clock|design]
-    \\  theme light|dark | settings [--agent look|press] [--editor E] [--mode M]
+    \\  theme light|dark | settings [--agent look|press] [--editor E] [--mode M] [--gpu G]
     \\  do JSON | quit
     \\
     \\Add --json for the answer as it is.  Times are 20ms, 2s or 5000 (clocks).
@@ -346,6 +346,7 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                 .do = "settings",
                 .agent_may_press = if (agent) |a| std.mem.eql(u8, a, "press") else null,
                 .editor = w.option("editor"),
+                .gpu = w.option("gpu"),
                 .mode = if (automatic) null else mode,
                 .automatic = automatic,
             });
@@ -382,6 +383,7 @@ pub fn show(arena: Allocator, w: *std.Io.Writer, verb: Verb, answer: []const u8)
         .open, .new, .build => {
             try w.print("{s} is open", .{textOf(o.get("project"))});
             if (o.get("mode")) |m| try w.print(", running {s}", .{runs(m.string)});
+            if (o.get("gpu")) |g| try w.print(" ({s})", .{textOf(g)});
             try w.writeAll("\n");
             if (verb == .new) if (o.get("files")) |files| for (files.array.items) |f| try w.print("  {s}\n", .{f.string});
         },

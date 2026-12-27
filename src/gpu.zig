@@ -1,4 +1,4 @@
-//! Runs a batch of pieces of time at once on an NVIDIA GPU, one on every GPU thread.
+//! Runs a batch of pieces of time at once on a GPU, one on every GPU thread.
 //!
 //!   predict.zig    predicts where each piece of the batch starts
 //!   the GPU        runs all pieces, records what comes out, and compares the start
@@ -14,13 +14,19 @@
 //!
 //! If a start in batch 1 was wrong, what was prepared for batch 2 is thrown away.
 //!
-//! ahead.zig decides when to run which batch, and hands out the results.  The code for
-//! the design comes from cuda.zig and is built by nvcc, once.  The CUDA driver is loaded
-//! when it is needed, so tishtrya also runs without one.
+//! ahead.zig decides when to run which batch, and hands out the results.  Below this are two
+//! ways to use a GPU, which are the same from here:
+//!
+//!   Vulkan   shader.zig writes the design, vulkan.zig runs it.  Needs only the driver.
+//!   CUDA     cuda.zig writes the design, cuda_driver.zig runs it.  Needs nvcc.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const compile = @import("compile.zig");
 const cuda = @import("cuda.zig");
+const cuda_driver = @import("cuda_driver.zig");
+const shader = @import("shader.zig");
+const vulkan = @import("vulkan.zig");
+const layout = @import("layout.zig");
 const cuts = @import("cuts.zig");
 const engine = @import("engine.zig");
 const nl = @import("netlist.zig");
@@ -28,51 +34,13 @@ const predict = @import("predict.zig");
 const learned = @import("learned.zig");
 const Run = @import("run.zig").Run;
 
-const Handle = ?*anyopaque;
-const Pointer = u64;
-
-/// The functions of libcuda that are used here, by their names there.
-const Driver = struct {
-    cuInit: *const fn (c_uint) callconv(.c) c_int,
-    cuDeviceGet: *const fn (*c_int, c_int) callconv(.c) c_int,
-    cuDeviceGetAttribute: *const fn (*c_int, c_int, c_int) callconv(.c) c_int,
-    cuGetErrorName: *const fn (c_int, *?[*:0]const u8) callconv(.c) c_int,
-    cuCtxCreate_v2: *const fn (*Handle, c_uint, c_int) callconv(.c) c_int,
-    cuCtxDestroy_v2: *const fn (Handle) callconv(.c) c_int,
-    cuCtxSetCurrent: *const fn (Handle) callconv(.c) c_int,
-    cuModuleLoadData: *const fn (*Handle, [*]const u8) callconv(.c) c_int,
-    cuModuleGetFunction: *const fn (*Handle, Handle, [*:0]const u8) callconv(.c) c_int,
-    cuMemGetInfo_v2: *const fn (*usize, *usize) callconv(.c) c_int,
-    cuMemAlloc_v2: *const fn (*Pointer, usize) callconv(.c) c_int,
-    cuMemFree_v2: *const fn (Pointer) callconv(.c) c_int,
-    cuMemHostAlloc: *const fn (*?*anyopaque, usize, c_uint) callconv(.c) c_int,
-    cuMemHostGetDevicePointer_v2: *const fn (*Pointer, *anyopaque, c_uint) callconv(.c) c_int,
-    cuStreamCreate: *const fn (*Handle, c_uint) callconv(.c) c_int,
-    cuStreamSynchronize: *const fn (Handle) callconv(.c) c_int,
-    cuStreamQuery: *const fn (Handle) callconv(.c) c_int,
-    cuMemcpyHtoDAsync_v2: *const fn (Pointer, *const anyopaque, usize, Handle) callconv(.c) c_int,
-    cuMemcpyDtoHAsync_v2: *const fn (*anyopaque, Pointer, usize, Handle) callconv(.c) c_int,
-    cuMemsetD8Async: *const fn (Pointer, u8, usize, Handle) callconv(.c) c_int,
-    cuFuncGetAttribute: *const fn (*c_int, c_int, Handle) callconv(.c) c_int,
-    cuLaunchKernel: *const fn (Handle, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, Handle, [*]const ?*const anyopaque, ?*anyopaque) callconv(.c) c_int,
-};
-const major_version = 75;
-const minor_version = 76;
-const multiprocessors = 16;
-const most_threads = 39;
-const most_registers = 82;
-const used_registers = 4;
-/// Sleep instead of spinning while the GPU works.
-const blocking = 4;
-/// What cuStreamQuery() says while the GPU still works.
-const not_ready = 600;
-/// Memory of the computer that the GPU can read.
-const device_map = 2;
+pub const Pointer = u64;
 
 const Change = extern struct { mask: u64, value: u64, first: u64, last: u64, input: u32, unused: u32 = 0 };
 
-/// What the kernels need.  The same as Job in gpu/pieces.cu.
-const Job = extern struct {
+/// What the kernels need.  The same as Job in gpu/pieces.cu,
+/// and shader.zig finds the numbers by their names here.
+pub const Job = extern struct {
     values: Pointer = 0,
     starts: Pointer = 0,
     pending: Pointer = 0,
@@ -106,70 +74,62 @@ const Job = extern struct {
     count: u32 = 0,
 };
 
+/// Which states to fetch: those of pieces first, first + step, ..., but at most last.
+pub const Copy = struct {
+    first: u32,
+    step: u32,
+    last: u32,
+    pieces: u32,
+    /// How they began, not how they ended.
+    starts: bool,
+};
+
+/// Which GPU to use, and how.
+pub const Wish = struct {
+    /// "cuda", or a part of the name of a GPU for Vulkan.  Without it, the fastest GPU that
+    /// Vulkan knows.  CUDA is only used by name: it needs nvcc, and was a fifth slower.
+    name: ?[]const u8 = null,
+    nvcc: []const u8 = "nvcc",
+};
+
 /// A design that is ready to run on the GPU.
 pub const Gpu = struct {
-    driver: Driver,
-    context: Handle,
-    run_pieces: Handle,
-    compare_pieces: Handle,
-    copy_pieces: Handle,
-    /// What is in the same stream happens in order.  Two streams do not wait for each
-    /// other, so that data can be copied while the pieces run.
-    work: Handle,
-    copies: Handle,
-    /// So many pieces fit on the GPU at once.  More of them run in waves, and a wave
-    /// that is not full takes as long as a full one.
+    card: Card,
+    /// So many pieces run at once.  More of them run in waves, and a wave that is not full
+    /// takes as long as a full one.
     wave: u32,
-    design: cuda.Design,
+    design: layout.Design,
     problem: *nl.Problem,
     arena: Allocator,
 
-    /// `r` must have its `plain` engine.
-    pub fn open(io: std.Io, arena: Allocator, r: *const Run, record: *const cuts.Record, o: *const compile.Options, nvcc: []const u8, problem: *nl.Problem) !*Gpu {
-        const g = try arena.create(Gpu);
-        g.problem = problem;
-        g.arena = arena;
-        var library = std.DynLib.open("libcuda.so.1") catch
-            return fail(arena, problem, "--mode gpu needs an NVIDIA GPU and its driver: cannot open libcuda.so.1", .{});
-        inline for (@typeInfo(Driver).@"struct".fields) |f| @field(g.driver, f.name) = library.lookup(f.type, f.name) orelse
-            return fail(arena, problem, "the NVIDIA driver is too old: it has no {s}", .{f.name});
-        const d = &g.driver;
-        try g.check(d.cuInit(0));
-        var device: c_int = 0;
-        try g.check(d.cuDeviceGet(&device, 0));
-        var major: c_int = 0;
-        var minor: c_int = 0;
-        try g.check(d.cuDeviceGetAttribute(&major, major_version, device));
-        try g.check(d.cuDeviceGetAttribute(&minor, minor_version, device));
+    const Card = union(enum) { cuda: *cuda_driver.Cuda, vulkan: *vulkan.Vulkan };
 
-        g.design = try cuda.write(arena, &r.plain.?, record, group_size, &.{
+    /// `r` must have its `plain` engine.
+    pub fn open(io: std.Io, arena: Allocator, r: *const Run, record: *const cuts.Record, o: *const compile.Options, wish: *const Wish, problem: *nl.Problem) !*Gpu {
+        const g = try arena.create(Gpu);
+        const wanted: layout.Wanted = .{
             .clocks = r.clocks,
             .outputs = r.outputs,
             .screen = if (r.board) |*b| if (b.screen) |*s| s else null else null,
-        });
-        const arch = try std.fmt.allocPrint(arena, "-arch=sm_{d}{d}", .{ major, minor });
-        const code = try build(io, arena, g.design.code, arch, nvcc, o, problem);
-
-        try g.check(d.cuCtxCreate_v2(&g.context, blocking, device));
-        for ([_]*Handle{ &g.work, &g.copies }) |stream| try g.check(d.cuStreamCreate(stream, 0));
-        var module: Handle = null;
-        try g.check(d.cuModuleLoadData(&module, code.ptr));
-        try g.check(d.cuModuleGetFunction(&g.run_pieces, module, "runPieces"));
-        try g.check(d.cuModuleGetFunction(&g.compare_pieces, module, "comparePieces"));
-        try g.check(d.cuModuleGetFunction(&g.copy_pieces, module, "copyPieces"));
-
-        var units: c_int = 0;
-        var threads: c_int = 0;
-        var registers: c_int = 0;
-        var used: c_int = 0;
-        try g.check(d.cuDeviceGetAttribute(&units, multiprocessors, device));
-        try g.check(d.cuDeviceGetAttribute(&threads, most_threads, device));
-        try g.check(d.cuDeviceGetAttribute(&registers, most_registers, device));
-        try g.check(d.cuFuncGetAttribute(&used, used_registers, g.run_pieces));
-        const each: u32 = @intCast(@max(1, used));
-        const blocks = @min(@as(u32, @intCast(threads)), @as(u32, @intCast(registers)) / std.mem.alignForward(u32, each, 8)) / block_size;
-        g.wave = @as(u32, @intCast(units)) * @max(1, blocks) * block_size;
+        };
+        if (std.ascii.eqlIgnoreCase(wish.name orelse "", "cuda")) {
+            const design = try cuda.write(arena, &r.plain.?, record, group_size, &wanted);
+            const x: *cuda_driver.Cuda = try .open(io, arena, wish.nvcc, design.code, o, problem);
+            g.* = .{ .card = .{ .cuda = x }, .wave = x.wave, .design = design, .problem = problem, .arena = arena };
+        } else {
+            const x: *vulkan.Vulkan = try .open(arena, wish.name, problem);
+            const design = try shader.write(Job, arena, &r.plain.?, record, group_size, &wanted, x.reach);
+            try x.load(io, o.cache, o.quiet, design.code);
+            g.* = .{ .card = .{ .vulkan = x }, .wave = x.wave, .design = design, .problem = problem, .arena = arena };
+        }
         return g;
+    }
+
+    pub fn name(g: *const Gpu) []const u8 {
+        return switch (g.card) {
+            .cuda => "the NVIDIA GPU with CUDA",
+            .vulkan => |x| x.name,
+        };
     }
 
     /// Pieces for long runs: only full waves.
@@ -178,111 +138,93 @@ pub const Gpu = struct {
     }
 
     pub fn close(g: *Gpu) void {
-        _ = g.driver.cuCtxDestroy_v2(g.context);
+        switch (g.card) {
+            inline else => |x| x.close(),
+        }
     }
-
     /// Every thread that uses the GPU must call this first.
     pub fn use(g: *const Gpu) !void {
-        try g.check(g.driver.cuCtxSetCurrent(g.context));
+        if (g.card == .cuda) try g.card.cuda.use();
     }
-
-    fn check(g: *const Gpu, result: c_int) !void {
-        if (result == 0) return;
-        var name: ?[*:0]const u8 = null;
-        _ = g.driver.cuGetErrorName(result, &name);
-        return fail(g.arena, g.problem, "the GPU reports {s}", .{if (name) |n| std.mem.span(n) else "an unknown error"});
-    }
-
     fn allocate(g: *const Gpu, size: usize) !Pointer {
-        var p: Pointer = 0;
-        try g.check(g.driver.cuMemAlloc_v2(&p, @max(size, 8)));
-        return p;
+        return switch (g.card) {
+            inline else => |x| x.allocate(size),
+        };
     }
-
-    /// Memory of the computer to which the GPU can copy twice as fast.  It goes away
-    /// with the Gpu.
+    fn free(g: *const Gpu, p: Pointer) !void {
+        return switch (g.card) {
+            inline else => |x| x.free(p),
+        };
+    }
+    fn freeMemory(g: *const Gpu) !usize {
+        return switch (g.card) {
+            inline else => |x| x.freeMemory(),
+        };
+    }
+    /// The most bytes that the values of all pieces may take.
+    fn largest(g: *const Gpu) usize {
+        return switch (g.card) {
+            .cuda => std.math.maxInt(usize),
+            // shader.zig counts with 32 bits.
+            .vulkan => |x| if (x.reach == .numbers) x.most_bound else std.math.maxInt(u32),
+        };
+    }
     fn hostMemory(g: *const Gpu, words: usize) ![]u32 {
-        var p: ?*anyopaque = null;
-        try g.check(g.driver.cuMemHostAlloc(&p, words * 4, 0));
-        return @as([*]u32, @ptrCast(@alignCast(p.?)))[0..words];
+        return @ptrCast(switch (g.card) {
+            inline else => |x| try x.hostMemory(words * 4),
+        });
     }
-
+    fn addressOf(g: *const Gpu, p: [*]u8) !Pointer {
+        return switch (g.card) {
+            inline else => |x| x.addressOf(p),
+        };
+    }
     fn upload(g: *const Gpu, to: Pointer, from: []const u8) !void {
-        if (from.len == 0) return;
-        try g.check(g.driver.cuMemcpyHtoDAsync_v2(to, from.ptr, from.len, g.copies));
-        // Without this, the data may still be on its way when a kernel reads it.
-        try g.wait(g.copies);
+        return switch (g.card) {
+            inline else => |x| x.upload(to, from),
+        };
     }
-
     fn download(g: *const Gpu, to: []u8, from: Pointer) !void {
-        if (to.len == 0) return;
-        try g.check(g.driver.cuMemcpyDtoHAsync_v2(to.ptr, from, to.len, g.copies));
-        try g.wait(g.copies);
+        return switch (g.card) {
+            inline else => |x| x.download(to, from),
+        };
     }
-
-    fn wait(g: *const Gpu, stream: Handle) !void {
-        try g.check(g.driver.cuStreamSynchronize(stream));
+    fn clear(g: *const Gpu, p: Pointer, size: usize) !void {
+        return switch (g.card) {
+            inline else => |x| x.clear(p, size),
+        };
     }
-
-    /// Whether all kernels are done.
+    fn launch(g: *const Gpu, job: *const Job) !void {
+        return switch (g.card) {
+            inline else => |x| x.launch(job),
+        };
+    }
+    fn copy(g: *const Gpu, job: *const Job, threads: usize, what: Copy) !void {
+        return switch (g.card) {
+            inline else => |x| x.copy(job, threads, what),
+        };
+    }
+    fn wait(g: *const Gpu) !void {
+        return switch (g.card) {
+            inline else => |x| x.wait(),
+        };
+    }
     fn finished(g: *const Gpu) !bool {
-        const result = g.driver.cuStreamQuery(g.work);
-        if (result == not_ready) return false;
-        try g.check(result);
-        return true;
-    }
-
-    /// Lets a kernel run after those before it.  Does not wait for it.
-    fn start(g: *const Gpu, kernel: Handle, threads: usize, parameters: []const ?*const anyopaque) !void {
-        const block: c_uint = @intCast(@min(threads, block_size));
-        const blocks: c_uint = @intCast((threads + block - 1) / block);
-        try g.check(g.driver.cuLaunchKernel(kernel, blocks, 1, 1, block, 1, 1, 0, g.work, parameters.ptr, null));
+        return switch (g.card) {
+            inline else => |x| x.finished(),
+        };
     }
 };
 
-/// Threads that share a unit of the GPU.
-const block_size = 128;
-const most_pieces = 16384;
+pub const most_pieces = 16384;
 
 /// The most steps in a group.  A GPU keeps more values in registers than a processor,
 /// so larger groups are faster than there.
 const group_size = 400;
 
-fn fail(arena: Allocator, problem: *nl.Problem, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
+pub fn fail(arena: Allocator, problem: *nl.Problem, comptime fmt: []const u8, args: anytype) error{ OutOfMemory, BadNetlist } {
     problem.text = try std.fmt.allocPrint(arena, fmt, args);
     return error.BadNetlist;
-}
-
-/// Builds the code for the GPU, unless an earlier run did.
-fn build(io: std.Io, arena: Allocator, source: []const u8, arch: []const u8, nvcc: []const u8, o: *const compile.Options, problem: *nl.Problem) ![]align(8) const u8 {
-    const flags = [_][]const u8{ "-cubin", "-std=c++17", "-allow-unsupported-compiler", "-w", arch };
-    var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
-    for ([_][]const u8{ source, nvcc } ++ flags) |s| {
-        hash.update(s);
-        hash.update("\x00");
-    }
-    const folder = try std.fmt.allocPrint(arena, "{s}/{x}", .{ o.cache, hash.finalResult()[0..16] });
-    const path = try std.fmt.allocPrint(arena, "{s}/design.cubin", .{folder});
-    const cwd = std.Io.Dir.cwd();
-    const most: std.Io.Limit = .limited(1 << 30);
-    if (cwd.readFileAllocOptions(io, path, arena, most, .@"8", null)) |code| return code else |_| {}
-
-    // Only the rename at the end makes the result visible, see compile.zig.
-    var random: [8]u8 = undefined;
-    io.random(&random);
-    const temporary = try std.fmt.allocPrint(arena, "{s}/{x}.cubin", .{ folder, &random });
-    const design = try std.fmt.allocPrint(arena, "{s}/design.cu", .{folder});
-    cwd.createDirPath(io, folder) catch |e| return fail(arena, problem, "cannot make the folder {s}: {s}", .{ folder, @errorName(e) });
-    cwd.writeFile(io, .{ .sub_path = design, .data = source }) catch |e| return fail(arena, problem, "cannot write {s}: {s}", .{ design, @errorName(e) });
-    const start = std.Io.Clock.awake.now(io);
-    const result = std.process.run(arena, io, .{
-        .argv = try std.mem.concat(arena, []const u8, &.{ &.{ nvcc, design, "-o", temporary }, &flags }),
-    }) catch |e| return fail(arena, problem, "cannot start the CUDA compiler ({s}): {s}; set NVCC to its path", .{ nvcc, @errorName(e) });
-    if (result.term != .exited or result.term.exited != 0)
-        return fail(arena, problem, "the CUDA compiler failed on {s}:\n{s}", .{ design, result.stderr[0..@min(result.stderr.len, 2000)] });
-    try cwd.rename(temporary, cwd, path, io);
-    if (!o.quiet) std.debug.print("design compiled for the GPU in {d:.1} s\n", .{@as(f64, @floatFromInt(start.untilNow(io, .awake).toNanoseconds())) / 1e9});
-    return cwd.readFileAllocOptions(io, path, arena, most, .@"8", null) catch |e| fail(arena, problem, "cannot read {s}: {s}", .{ path, @errorName(e) });
 }
 
 /// What came out of a batch.
@@ -399,18 +341,16 @@ pub const Batches = struct {
 
         // As many as fit.  A bundle of 32 shares a block of memory.
         const clocks = @max(length, 1);
-        var free: usize = 0;
-        var total: usize = 0;
-        try g.check(g.driver.cuMemGetInfo_v2(&free, &total));
+        const free = try g.freeMemory();
         const recorded: usize = @as(usize, clocks) * 4 * (@as(usize, if (record.text) d.text_words else 0) + @intFromBool(record.samples));
         const each: usize = 2 * (@as(usize, d.value_bytes) + 8 * (inputs + d.words.len) + recorded) + d.pending_bytes + 64;
-        const room = @min(free / 10 * 8 / each, if (recorded == 0) std.math.maxInt(usize) else most_recorded / recorded);
+        const largest = g.largest() / @max(d.value_bytes, d.pending_bytes, 1);
+        const room = @min(largest, free / 10 * 8 / each, if (recorded == 0) std.math.maxInt(usize) else most_recorded / recorded);
         const count: u32 = @intCast(@min(wanted, room) / 32 * 32);
         if (count == 0) return fail(g.arena, g.problem, "this design with pieces of {d} clocks does not fit in the memory of the GPU", .{clocks});
         const n: usize = count;
 
-        var cancel: ?*anyopaque = null;
-        try g.check(g.driver.cuMemHostAlloc(&cancel, 64, device_map));
+        const cancel = std.mem.sliceAsBytes(try g.hostMemory(16));
         b.* = .{
             .io = io,
             .gpu = g,
@@ -420,7 +360,7 @@ pub const Batches = struct {
             .count = count,
             .length = clocks,
             .sets = undefined,
-            .cancel = @ptrCast(@alignCast(cancel.?)),
+            .cancel = @ptrCast(@alignCast(cancel.ptr)),
             .spare = .{ .init(gpa), .init(gpa) },
             .given = &.{},
             .levels = undefined,
@@ -466,13 +406,13 @@ pub const Batches = struct {
         };
         for (&b.sets) |*x| {
             x.* = job;
-            try g.check(g.driver.cuMemHostGetDevicePointer_v2(&x.cancel, cancel.?, 0));
+            x.cancel = try g.addressOf(cancel.ptr);
             x.levels = try g.allocate(n * inputs * 8);
             x.random = try g.allocate(n * 4);
             if (record.samples) x.samples = try g.allocate(n * clocks * 4);
             if (record.text) x.text = try g.allocate(n * clocks * d.text_words * 4);
         }
-        try g.check(g.driver.cuMemsetD8Async(job.pending, 0, n * d.pending_bytes, g.work));
+        try g.clear(job.pending, n * d.pending_bytes);
         return b;
     }
 
@@ -565,7 +505,7 @@ pub const Batches = struct {
         to.length = x.length;
         // Only then it is known how long the GPU needed.
         const waited = !try g.finished();
-        try g.wait(g.work);
+        try g.wait();
         b.statistics.gpu += b.time() - x.launched;
         b.lap = if (waited) b.time() - x.launched else 0;
         const next = b.prepared;
@@ -601,7 +541,7 @@ pub const Batches = struct {
     /// Throws away the running batch and the prepared one.  With `cancel` set, the GPU
     /// stops soon.
     pub fn abandon(b: *Batches) !void {
-        if (b.running != null) try b.gpu.wait(b.gpu.work);
+        if (b.running != null) try b.gpu.wait();
         b.running = null;
         b.prepared = null;
     }
@@ -737,14 +677,14 @@ pub const Batches = struct {
         const width = b.given_words.items.len;
         if (width > b.given_room) {
             for (&b.sets) |*x| {
-                if (b.given_room != 0) for ([_]Pointer{ x.given, x.given_places }) |p| try g.check(g.driver.cuMemFree_v2(p));
+                if (b.given_room != 0) for ([_]Pointer{ x.given, x.given_places }) |p| try g.free(p);
                 x.given = try g.allocate(width * b.count * 8);
-                x.given_places = try g.allocate(width * @sizeOf(cuda.Place));
+                x.given_places = try g.allocate(width * @sizeOf(layout.Place));
             }
             b.given = try arena.alloc(u64, width * b.count);
             b.given_room = width;
         }
-        const places = try std.heap.smp_allocator.alloc(cuda.Place, width);
+        const places = try std.heap.smp_allocator.alloc(layout.Place, width);
         defer std.heap.smp_allocator.free(places);
         for (places, b.given_words.items) |*place, word|
             place.* = g.design.places[std.mem.indexOfScalar(u32, g.design.words, word).?];
@@ -760,20 +700,17 @@ pub const Batches = struct {
         const job = &b.sets[x.set];
         for (b.base, g.design.words) |*to, word| to.* = b.front.engine.values[word];
         try g.upload(job.base, std.mem.sliceAsBytes(b.base));
-        try g.check(g.driver.cuMemsetD8Async(job.stop, 0, 4, g.work));
         b.running = x;
         b.running.?.launched = b.time();
         b.turn = x.set ^ 1;
-        try g.start(g.run_pieces, x.pieces, &.{job});
-        try g.start(g.compare_pieces, x.pieces, &.{job});
+        try g.launch(job);
     }
 
     /// Fetches the states of pieces first, first + step, ..., but at most last.
     fn fetch(b: *Batches, job: *const Job, to: []u64, first: u32, step: u32, last: u32, pieces: u32, start: bool) !void {
-        const which: u32 = @intFromBool(start);
         const words = pieces * b.stateSize();
-        try b.gpu.start(b.gpu.copy_pieces, @min(1 << 14, words), &.{ job, &first, &step, &last, &pieces, &which });
-        try b.gpu.wait(b.gpu.work);
+        try b.gpu.copy(job, @min(1 << 14, words), .{ .first = first, .step = step, .last = last, .pieces = pieces, .starts = start });
+        try b.gpu.wait();
         try b.gpu.download(std.mem.sliceAsBytes(to[0..words]), job.answer);
     }
 

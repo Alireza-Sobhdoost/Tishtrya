@@ -42,8 +42,12 @@ pub const usage =
     \\                           changed: only what changed (default)
     \\                           compiled: the same as machine code; needs the Zig
     \\                           compiler on PATH or in ZIG
-    \\                           gpu: many pieces of time at once on an NVIDIA GPU;
-    \\                           also needs nvcc on PATH or in NVCC
+    \\                           gpu: many pieces of time at once on a GPU of any
+    \\                           make; also needs the Zig compiler
+    \\  --gpu NAME               in gpu mode: which GPU, by a part of its name or its
+    \\                           maker, see "tishtrya gpus" (default: TISHTRYA_GPU, or
+    \\                           the first one there); cuda: an NVIDIA GPU through
+    \\                           CUDA, with nvcc on PATH or in NVCC
     \\  --group N                steps per group in compiled mode
     \\  --threads N              how many pieces of time run at once in compiled mode
     \\                           (default: 2 less than the processor can, and none
@@ -74,6 +78,7 @@ pub const Options = struct {
     outputs: ?[]const u8 = null,
     skip: u64 = 0,
     mode: Mode = .changed,
+    gpu: ?[]const u8 = null,
     rewind: u64 = 0,
     predict: u64 = 0,
     threads: ?u32 = null,
@@ -92,7 +97,7 @@ pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]con
     var i: usize = 0;
     while (i + 1 < args.len) : (i += 2) {
         const value = args[i + 1];
-        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--rewind", @"--predict", @"--group", @"--threads", @"--piece" };
+        const Name = enum { @"--board", @"--pins", @"--press", @"--clock", @"--set", @"--random", @"--trace", @"--picture", @"--pictures", @"--outputs", @"--skip", @"--mode", @"--gpu", @"--rewind", @"--predict", @"--group", @"--threads", @"--piece" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return null) {
             .@"--board" => o.board = value,
             .@"--pins" => o.pins = value,
@@ -106,6 +111,7 @@ pub fn parseOptions(arena: std.mem.Allocator, clocks: u64, args: []const [:0]con
             .@"--outputs" => o.outputs = value,
             .@"--skip" => o.skip = std.fmt.parseInt(u64, value, 10) catch return null,
             .@"--mode" => o.mode = std.meta.stringToEnum(Mode, value) orelse return null,
+            .@"--gpu" => o.gpu = value,
             .@"--group" => o.group = @max(1, std.fmt.parseInt(u32, value, 10) catch return null),
             .@"--threads" => o.threads = std.fmt.parseInt(u32, value, 10) catch return null,
             .@"--piece" => o.piece = std.fmt.parseInt(u64, value, 10) catch return null,
@@ -234,7 +240,7 @@ pub fn load(io: std.Io, arena: std.mem.Allocator, environ: *const std.process.En
         try compile.apply(io, arena, &r.engine, &record, &options, problem);
         r.compiled = options;
         r.learned = try learned.pathOf(arena, options.cache, &r.plain.?);
-        if (o.mode == .gpu) r.gpu = try .open(io, arena, &r, &record, &options, environ.get("NVCC") orelse "nvcc", problem);
+        if (o.mode == .gpu) r.gpu = try .open(io, arena, &r, &record, &options, &.{ .name = o.gpu orelse environ.get("TISHTRYA_GPU"), .nvcc = environ.get("NVCC") orelse "nvcc" }, problem);
         // One thread predicts, and one takes over the pieces.
         const processors: u32 = @intCast(std.Thread.getCpuCount() catch 1);
         r.threads = @min(256, o.threads orelse processors -| 2);

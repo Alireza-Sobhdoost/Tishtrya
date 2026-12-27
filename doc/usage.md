@@ -468,19 +468,39 @@ work, use a small number like `--threads 6`.
 tishtrya run game.json 1000000000 --board boards/de0-cv.zon --mode gpu
 ```
 
-You need an NVIDIA GPU, its driver, and `nvcc` from the CUDA toolkit on PATH (or its path
-in `NVCC`). The first run of a design builds it, which took 21 seconds for
-Butterfly-Escape. The result is always the same as without a GPU.
+This works with a GPU of any maker. You only need its normal graphics driver, with Vulkan
+1.2, and the Zig compiler. `tishtrya gpus` shows what is there. The first run of a design
+builds it, which can take half a minute for a large game. The result is always the same as
+without a GPU.
+
+| Butterfly-Escape on | Clocks per second |
+| --- | --- |
+| RTX 4060 Laptop, as usual (Vulkan) | 74 million |
+| RTX 4060 Laptop, with `--gpu cuda` | 60 million |
+| All cores of a Core i9-13900H (`--mode compiled`) | 17 million |
+| The Intel GPU inside that processor | 5 million |
+| One core of it | 2 million |
+
+So a graphics card is worth it. A GPU inside the processor usually is not, if the
+processor has many cores: without `--mode`, a project then runs on the processor.
+
+**Tested** on NVIDIA and Intel. For AMD, the driver accepts and builds the programs, from
+Polaris (RX 400) to the newest, but we have no AMD hardware to run them on. If you do,
+please tell us how it goes.
 
 | Option | Meaning |
 | --- | --- |
+| `--gpu NAME` | Which GPU, if there are several: `nvidia`, `amd`, `intel`, or a part of the name. `cuda` is NVIDIA through CUDA, and needs `nvcc` on PATH or in `NVCC` |
 | `--threads N` | The most pieces in a batch, as many as your GPU runs well if you leave it out, at most 16384. Fewer if it has too little memory |
 | `--piece N` | Clocks in one piece, 400 if you leave it out |
 
 The GPU pays for long runs of a large design that can be predicted. For a short run, or a
 small design, `--mode compiled` is faster.
 
-`serve` and the window take the same option. The GPU then runs ahead while nobody touches
+For an open project, choose the GPU in the settings, or with `tishtrya settings --gpu intel`.
+In scripts, `TISHTRYA_GPU=intel` does the same.
+
+`serve` and the window take the same options. The GPU then runs ahead while nobody touches
 the board. When you press a button, it goes back and calculates again. The window shows
 everything 100 ms late to hide that. Sometimes 100 ms are not enough, and the picture
 stands still for a moment. That happens less when you play longer, because Tishtrya

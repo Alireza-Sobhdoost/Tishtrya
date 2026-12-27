@@ -11,8 +11,8 @@ Decisions marked *proposed* are not final. Measurements are from
 | 3 | First live view: screen, buttons, interface for agents | done, sound follows |
 | 4 | CUDA engine: whole pictures, and many runs | nearly done, see [next steps](#next-steps) |
 | 5 | Comparison with a real board | waits for hardware |
-| 6 | Full app: one program with a window and a command line | |
-| 7 | AMD and integrated GPUs | |
+| 6 | Full app: one program with a window and a command line | done |
+| 7 | AMD and integrated GPUs | done, see [below](#decision-vulkan-for-all-gpus); nobody ran it on AMD hardware yet |
 | 8 | Faster synthesis | |
 
 ## What the papers and our measurements say
@@ -461,6 +461,47 @@ both became one group that is too wide for a formula, and every piece was wrong.
 this was remembered for the next start. Now each register of such a group is
 [watched alone](codebase.md#how-formulaszig-works).
 
+## Decision: Vulkan for all GPUs
+
+Tishtrya makes a new GPU program for every design, on the computer of the user. So the
+question is not only what runs on a GPU of AMD or Intel, but what the user must install.
+
+| Way | GPUs | What the user must install | |
+| --- | --- | --- | --- |
+| CUDA | NVIDIA | CUDA toolkit | what we had |
+| HIP | AMD, only some of them on some systems | ROCm, several GB | |
+| oneAPI | Intel, others with plugins | a toolkit of several GB | |
+| [SCALE](https://www.tomshardware.com/tech-industry/new-scale-tool-enables-cuda-applications-to-run-on-amd-gpus), [chipStar](https://www.khronos.org/blog/chipstar-brings-cuda-and-hip-applications-to-more-hardware-with-opencl-and-spir-v) | run CUDA code elsewhere | another compiler, and not all of CUDA works | |
+| OpenCL | nearly all | a driver that is often not there: on our Linux laptop only the one of NVIDIA. [Mesa works on it](https://phoronix.com/news/Rusticl-2026) | |
+| **Vulkan** | all | **nothing: it is in the graphics driver** | chosen |
+
+Vulkan takes programs as SPIR-V. The Zig compiler can write that too, but its author still
+[lists many gaps](https://alichraghi.github.io/blog/zig-gpu). Tishtrya needs few kinds of
+instructions, so it writes them itself. That also means no separate downloads for AMD,
+Intel and NVIDIA: one program finds the GPU when it starts. The papers on simulating
+hardware on a GPU, such as [RTLflow](https://tsung-wei-huang.github.io/papers/icpp22-rtlflow.pdf)
+and [GEM](https://research.nvidia.com/publication/2025-06_gem-gpu-accelerated-emulator-inspired-rtl-simulation.md),
+all use CUDA.
+
+Measured with Butterfly-Escape, 600 million clocks with button presses:
+
+| GPU | Way | Clocks per second |
+| --- | --- | --- |
+| RTX 4060 Laptop | CUDA | 60 million |
+| RTX 4060 Laptop | Vulkan | 74 million |
+| Intel inside a Core i9-13900H | Vulkan | 5 million |
+
+- **Vulkan became the usual way for NVIDIA too.** We expected it to be slower. The likely
+  reason: the design is in the program only once, and the CUDA code repeats it for the
+  warm-up and for both halves of a clock.
+- **The first try on Intel** ran at 2 million, and its driver needed 3 GB of memory to
+  build the program, and more than 9 GB with smaller groups. Half of the instructions only calculated 64-bit addresses. Now it needs
+  less than 2 GB.
+- **An integrated GPU is slower than a large processor.** So a project uses it only if you
+  choose it.
+- **AMD**: the driver builds the programs for a Radeon RX 480, RX 7600 and two integrated
+  GPUs, without moving registers to memory. Nobody has run them on real hardware yet.
+
 ## Next steps
 
 | Order | What | State |
@@ -468,8 +509,8 @@ this was remembered for the next start. Now each register of such a group is
 | 1 | [Old values that do not matter](#measured-old-values-that-do-not-matter) | Done |
 | 2 | Phase 6: one app for everything, as a window and as a command line, with a better screen and waveforms | Done |
 | 3 | MCP and skills, so that AI agents can write hardware with Tishtrya: a thin layer on the same commands | Done |
-| 4 | Phase 7: GPUs of AMD and integrated GPUs | Next |
-| 5 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Tried out: see [TODO.md](../TODO.md) |
+| 4 | [Phase 7](#decision-vulkan-for-all-gpus): GPUs of AMD and integrated GPUs | Done |
+| 5 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Next. Tried out: see [TODO.md](../TODO.md) |
 | 6 | The last short standstills: the first presses of a game, and a press that shows after 3 pictures instead of 2. Then Phase 4 is done | |
 | 7 | Sound | |
 | – | Phase 5: comparison with a real board | Waits for hardware |

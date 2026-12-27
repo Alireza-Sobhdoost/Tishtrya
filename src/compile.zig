@@ -113,8 +113,18 @@ fn build(io: std.Io, arena: Allocator, source: []const u8, o: *const Options, pr
 fn writeSources(io: std.Io, arena: Allocator, folder: []const u8, design: []const u8, source: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, folder);
-    try cwd.writeFile(io, .{ .sub_path = design, .data = source });
-    try cwd.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/operations.zig", .{folder}), .data = operations });
+    try writeWhole(io, arena, design, source);
+    try writeWhole(io, arena, try std.fmt.allocPrint(arena, "{s}/operations.zig", .{folder}), operations);
+}
+
+/// Writes a file that others may be reading: they see all of it or the one before.
+pub fn writeWhole(io: std.Io, arena: Allocator, path: []const u8, data: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    var random: [8]u8 = undefined;
+    io.random(&random);
+    const temporary = try std.fmt.allocPrint(arena, "{s}.{x}", .{ path, &random });
+    try cwd.writeFile(io, .{ .sub_path = temporary, .data = data });
+    try cwd.rename(temporary, cwd, path, io);
 }
 
 pub const Compiler = struct {

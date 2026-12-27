@@ -5,7 +5,8 @@
 #   3. loads it with tishtrya and compares the report with tests/expected/,
 #   4. runs it in the engine, in every mode, and compares that with GHDL too.
 #      Then it predicts the state 500 clocks ahead, again and again.
-#      The same on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
+#      The same on every GPU here, and also with CUDA if there is nvcc (or NVCC=...).
+#      Without a GPU, a Vulkan driver that calculates on the processor takes its place.
 #   5. does that once more on a board, if the design has a pins file, and
 #      compares a picture of its screen with tests/expected/.  Then a recording
 #      is played twice.
@@ -32,17 +33,37 @@ unit_tests=$!
 wait $unit_tests
 echo "unit tests: ok"
 [ "${1:-}" != --update ] || update=1
-if nvidia-smi -L > /dev/null 2>&1 && command -v "${NVCC:-nvcc}" > /dev/null; then
+gpus=()
+for name in nvidia amd intel llvmpipe; do
+    # The last one is slow, so only if there is nothing else.
+    [ $name != llvmpipe ] || [ ${#gpus[@]} -eq 0 ] || continue
+    if "$root/zig-out/bin/tishtrya" gpus | grep -v "too old" | grep -qi $name; then gpus+=($name); fi
+done
+if nvidia-smi -L > /dev/null 2>&1 && command -v "${NVCC:-nvcc}" > /dev/null; then gpus+=(cuda); fi
+if [ ${#gpus[@]} -gt 0 ]; then
     gpu=1
+    export TISHTRYA_GPU=${gpus[0]}
+    echo "GPU: ${gpus[*]}"
 else
-    echo "GPU: SKIPPED, no NVIDIA GPU or no nvcc here"
+    echo "GPU: SKIPPED, no driver with Vulkan here"
 fi
 
-# Runs a design on the GPU.  The first 4096 clocks always run on the CPU, so this also
-# checks that the GPU really had something to do.
+# Runs a design on each GPU, or only on those in $only.  All must write the same trace or
+# picture.  The first 4096 clocks always run on the CPU, so this also checks that the GPU
+# really had something to do.
 on_gpu() {
-    "$root/zig-out/bin/tishtrya" run "$@" --mode gpu 2> gpu.txt || { cat gpu.txt; return 1; }
-    grep '^GPU: [1-9][0-9]* pieces in' gpu.txt || { cat gpu.txt; return 1; }
+    local name file='' i first=''
+    for ((i = 1; i < $#; i++)); do
+        case ${!i} in --trace | --picture) i=$((i + 1)) && file=${!i} ;; esac
+    done
+    # shellcheck disable=SC2068
+    for name in ${only:-${gpus[@]}}; do
+        "$root/zig-out/bin/tishtrya" run "$@" --mode gpu --gpu "$name" 2> gpu.txt || { cat gpu.txt; return 1; }
+        grep '^GPU: [1-9][0-9]* pieces in' gpu.txt | sed "s/^GPU:/GPU: $name,/" || return 1
+        grep -q '^GPU: [1-9]' gpu.txt || { cat gpu.txt; return 1; }
+        [ -n "$file" ] || continue
+        if [ -z "$first" ]; then first="$file.first" && cp "$file" "$first"; else cmp "$first" "$file"; fi
+    done
 }
 
 check() {
@@ -266,6 +287,15 @@ check_cli() {
     says 'Terasic' state
     cp good.vhd made/ball-game/ball_game.vhd
     says 'is open' build
+    # The GPU that was chosen is the one that is used.
+    if [ -n "${gpu:-}" ]; then
+        says "$TISHTRYA_GPU" gpus
+        says 'done' settings --gpu "$TISHTRYA_GPU" --mode gpu
+        says 'on the graphics card (.*'"$TISHTRYA_GPU" build
+        refuses 'there is no GPU "nonsense" here' settings --gpu nonsense
+        says 'done' settings --gpu auto --mode auto
+        says 'is open' build
+    fi
     says '"ok":true' state --json
     says 'press KEY2' log
     says 'done' close
@@ -383,10 +413,10 @@ check_wide() {
     on_gpu dut.json 3000000 --trace gpu.trace
     cmp one.trace gpu.trace
     # The balls move 59 times.
-    on_gpu dut.json 60000000 > long.txt
+    only=$TISHTRYA_GPU on_gpu dut.json 60000000 > long.txt
     cat long.txt
     [ "$(sed -n 's/^GPU: .* batches, \([0-9]*\) wrong.*/\1/p' long.txt)" -le 150 ]
-    [ "$(sed -n 's/^GPU: \([0-9]*\) pieces.*/\1/p' long.txt)" -ge 1000 ]
+    [ "$(sed -n 's/^GPU: .* \([0-9]*\) pieces.*/\1/p' long.txt)" -ge 1000 ]
 }
 
 # Exactly `dx` may be found.  The outputs must stay the same, no more pieces of time are

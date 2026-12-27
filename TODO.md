@@ -38,8 +38,15 @@ move them to **Done** with the date.
 - [ ] An automatic test that hits a ball in Butterfly-Escape
 - [ ] Compare with a real board (waits for hardware)
 
+## GPUs
+
+- [ ] Run it on real AMD hardware: a card and one inside the processor
+- [ ] The Intel driver takes about 30 seconds for a large game, the first time. Let the
+      processor run the design meanwhile
+
 ## Done
 
+- [x] 2026-12-27: Every GPU through Vulkan: AMD, Intel and NVIDIA
 - [x] 2026-12-27: MCP server and skills for AI agents
 - [x] 2026-12-27: Projects, boards from pin files, waveforms and one report with advice, in the
       window and on the command line

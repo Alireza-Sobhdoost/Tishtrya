@@ -69,7 +69,7 @@ pub const Request = struct {
 };
 
 pub const Recent = struct { dir: []const u8, name: []const u8, board: []const u8 = "", hz: u64 = 0, speed: f64 = 0 };
-pub const Settings = struct { light: bool = false, agent_may_press: bool = true, editor: []const u8 = "", mode: ?Mode = null, sizes: f32 = 1 };
+pub const Settings = struct { light: bool = false, agent_may_press: bool = true, editor: []const u8 = "", mode: ?Mode = null, gpu: []const u8 = "", sizes: f32 = 1 };
 
 pub const BoardInfo = struct {
     id: []const u8,

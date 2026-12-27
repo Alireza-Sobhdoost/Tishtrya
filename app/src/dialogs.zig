@@ -412,6 +412,22 @@ fn settings(ui: *Ui, s: *State) void {
             ui.say("From the next build on");
         }
     }
+    const gpus = ui.gpus orelse gpus: {
+        ui.gpus = tishtrya.vulkan.choices(std.heap.smp_allocator) catch &.{};
+        break :gpus ui.gpus.?;
+    };
+    if (gpus.len > 1) {
+        const f = Field.init("Graphics card", 5);
+        defer f.deinit();
+        var at: usize = 0;
+        for (gpus, 0..) |x, i| if (std.ascii.eqlIgnoreCase(x, now.gpu)) {
+            at = i;
+        };
+        if (choice(gpus, at, "gpu")) |i| {
+            h.later(.{ .do = "settings", .gpu = if (i == 0) "auto" else gpus[i] });
+            ui.say("From the next build on");
+        }
+    }
     {
         const f = Field.init("Editor", 3);
         defer f.deinit();

@@ -1,14 +1,13 @@
 //! Writes a design as CUDA code, for running many pieces of time on a GPU.
 //!
 //! The steps, their order and the groups are those of compile.zig.  What differs is
-//! the language, and where the values are: a value gets its place when the code first
-//! mentions it, so that values that are used together lie together, and it takes only
-//! as many bytes as it needs.
+//! the language, and where the values are, see layout.zig.
 //!
 //! The result is one file: gpu/operations.cu, then the design, then gpu/pieces.cu.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const board = @import("board.zig");
+const layout = @import("layout.zig");
 const compile = @import("compile.zig");
 const cuts = @import("cuts.zig");
 const engine = @import("engine.zig");
@@ -18,110 +17,30 @@ const Operand = engine.Operand;
 
 const none = std.math.maxInt(u32);
 
-/// Where a piece keeps a word of the engine's value array.  The same as in pieces.cu.
-pub const Place = extern struct { at: u32, size: u32 };
-
-pub const Design = struct {
-    code: []const u8,
-    /// The state: words of the registers and memories, then of clocks and inputs.
-    words: []const u32,
-    places: []const Place,
-    /// How many of them are registers and memories.
-    compared: u32,
-    /// Bytes for each piece.
-    value_bytes: u32,
-    pending_bytes: u32,
-    /// 32-bit words for the outputs in one clock.
-    text_words: u32,
-};
-
-pub const Wanted = struct {
-    /// The inputs that are clocks.
-    clocks: []const u32,
-    /// The outputs for a trace.
-    outputs: []const u32,
-    screen: ?*const board.Screen,
-};
+const Design = layout.Design;
+const Wanted = layout.Wanted;
 
 /// `e` must not be compiled.  Everything lives in `arena`.
 pub fn write(arena: Allocator, e: *const Engine, record: ?*const cuts.Record, group: u32, wanted: *const Wanted) !Design {
     var c: Compiler = try .prepare(arena, e, record, group);
     var out: std.Io.Writer.Allocating = .init(arena);
     var w: Writer = .{ .arena = arena, .c = &c, .e = e, .w = &out.writer, .active_words = engine.wordsFor(c.group_sizes.items.len) };
-    w.values = .{ .places = try arena.alloc(u32, e.values.len) };
-    w.pending = .{ .places = try arena.alloc(u32, c.pending) };
-    @memset(w.values.places, none);
-    @memset(w.pending.places, none);
+    w.values = try .init(arena, e.values.len);
+    w.pending = try .init(arena, c.pending);
     try w.groups();
     try w.edges();
     try w.inputs(wanted.clocks);
     const text_words = try w.outputs(wanted);
 
-    var words: std.ArrayList(u32) = .empty;
-    var places: std.ArrayList(Place) = .empty;
-    for (e.registers) |*r| if (!r.fleeting) try w.keep(r, &words, &places);
     // Memories go after everything else.
+    const bases = try arena.alloc(u32, e.memories.len);
+    var design = try layout.finish(arena, e, &w.values, &w.pending, bases, text_words);
     var head: std.Io.Writer.Allocating = .init(arena);
     try head.writer.print("// Written by tishtrya.\n#define ACTIVE_WORDS {d}\n#define TEXT_WORDS {d}\n", .{ @max(1, w.active_words), @max(1, text_words) });
-    for (e.memories, 0..) |*m, number| {
-        const each = sizeOf(m.width);
-        const base = std.mem.alignForward(u32, w.values.used, @min(4, each));
-        w.values.used = base + each * m.size;
-        try head.writer.print("#define MEMORY{d} {d}\n", .{ number, base });
-        for (0..m.size) |address| for (0..m.words) |i| {
-            try words.append(arena, m.base + @as(u32, @intCast(address * m.words + i)));
-            try places.append(arena, .{ .at = base + @as(u32, @intCast(each * address + 8 * i)), .size = lastSize(m.width, i) });
-        };
-    }
-    const compared: u32 = @intCast(words.items.len);
-    for (e.registers) |*r| if (r.fleeting) try w.keep(r, &words, &places);
-    for (e.clocks) |*k| {
-        try words.append(arena, k.previous);
-        try places.append(arena, .{ .at = w.values.at(k.previous, 1), .size = 1 });
-    }
-    for (e.inputs) |*p| for (0..engine.wordsFor(p.value.width)) |i| {
-        try words.append(arena, p.word + @as(u32, @intCast(i)));
-        try places.append(arena, .{ .at = w.values.at(p.word, p.value.width) + @as(u32, @intCast(8 * i)), .size = lastSize(p.value.width, i) });
-    };
-    for (e.frozen) |f| for (0..engine.wordsFor(f.width)) |i| {
-        try words.append(arena, f.q + @as(u32, @intCast(i)));
-        try places.append(arena, .{ .at = w.values.at(f.q, f.width) + @as(u32, @intCast(8 * i)), .size = lastSize(f.width, i) });
-    };
-    return .{
-        .code = try std.mem.concat(arena, u8, &.{ head.written(), @embedFile("gpu/operations.cu"), out.written(), @embedFile("gpu/pieces.cu") }),
-        .words = words.items,
-        .places = places.items,
-        .compared = compared,
-        .value_bytes = std.mem.alignForward(u32, w.values.used, 8),
-        .pending_bytes = std.mem.alignForward(u32, @max(w.pending.used, 8), 8),
-        .text_words = text_words,
-    };
+    for (bases, 0..) |base, number| try head.writer.print("#define MEMORY{d} {d}\n", .{ number, base });
+    design.code = try std.mem.concat(arena, u8, &.{ head.written(), @embedFile("gpu/operations.cu"), out.written(), @embedFile("gpu/pieces.cu") });
+    return design;
 }
-
-/// bytes() in operations.cu
-fn sizeOf(width: u32) u32 {
-    return if (width <= 8) 1 else if (width <= 16) 2 else if (width <= 32) 4 else 8 * engine.wordsFor(width);
-}
-
-/// Bytes of the i-th 64-bit word of a value
-fn lastSize(width: u32, i: usize) u32 {
-    return sizeOf(@intCast(@min(64, width - 64 * i)));
-}
-
-const Space = struct {
-    places: []u32,
-    used: u32 = 0,
-
-    fn at(s: *Space, first: u32, width: u32) u32 {
-        const place = &s.places[first];
-        if (place.* == none) {
-            const size = sizeOf(@max(1, width));
-            place.* = std.mem.alignForward(u32, s.used, @min(4, size));
-            s.used = place.* + size;
-        }
-        return place.*;
-    }
-};
 
 const Writer = struct {
     arena: Allocator,
@@ -129,8 +48,8 @@ const Writer = struct {
     e: *const Engine,
     w: *std.Io.Writer,
     active_words: u32,
-    values: Space = undefined,
-    pending: Space = undefined,
+    values: layout.Space = undefined,
+    pending: layout.Space = undefined,
 
     fn groups(w: *Writer) !void {
         const c = w.c;
@@ -503,15 +422,6 @@ const Writer = struct {
             try w.w.writeAll("    return changed;\n}\n");
         }
         return lists;
-    }
-
-    /// The words of a register belong to the state of a piece.
-    fn keep(w: *Writer, r: *const engine.Register, words: *std.ArrayList(u32), places: *std.ArrayList(Place)) !void {
-        const at = w.values.at(r.q, r.d.width);
-        for (0..engine.wordsFor(r.d.width)) |i| {
-            try words.append(w.arena, r.q + @as(u32, @intCast(i)));
-            try places.append(w.arena, .{ .at = at + @as(u32, @intCast(8 * i)), .size = lastSize(r.d.width, i) });
-        }
     }
 
     fn anyLoads(w: *const Writer, registers: []const u32) bool {

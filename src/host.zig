@@ -21,6 +21,7 @@ const project = @import("project.zig");
 const run = @import("run.zig");
 const serve = @import("serve.zig");
 const template = @import("template.zig");
+const vulkan = @import("vulkan.zig");
 const Mode = @import("engine.zig").Mode;
 const Player = player.Player;
 const Json = std.json.Stringify;
@@ -75,6 +76,7 @@ const Fields = struct {
     part: ?Chosen = null,
     light: ?bool = null,
     editor: ?[]const u8 = null,
+    gpu: ?[]const u8 = null,
     sizes: ?f32 = null,
     agent_may_press: ?bool = null,
     automatic: bool = false,
@@ -426,7 +428,7 @@ pub const Host = struct {
             },
             .use_board => try h.useBoard(arena, f.name orelse return project.fail(arena, problem, "\"name\" is missing", .{}), &f, problem),
             .show => h.show(&f),
-            .settings => try h.changeSettings(arena, &f),
+            .settings => try h.changeSettings(arena, &f, problem),
             .forget => try h.place.forget(arena, f.name orelse return project.fail(arena, problem, "\"name\" is missing: the project or its folder", .{}), problem),
             .remove_board => try h.place.removeBoard(arena, f.name orelse "", problem),
             .window => try h.picture(arena, &f, problem),
@@ -473,7 +475,10 @@ pub const Host = struct {
                     for (files, p.file.files) |*to, from| to.* = try p.path(arena, from);
                     try serve.field(&json, "files", files);
                     try serve.field(&json, "files_changed", h.old);
-                    if (h.holder) |x| try serve.field(&json, "mode", @tagName(x.options.mode));
+                    if (h.holder) |x| {
+                        try serve.field(&json, "mode", @tagName(x.options.mode));
+                        if (x.player.gpu_name.len != 0) try serve.field(&json, "gpu", x.player.gpu_name);
+                    }
                 }
                 try serve.field(&json, "page", @tagName(h.page));
                 try serve.field(&json, "window", h.windowed);
@@ -524,12 +529,19 @@ pub const Host = struct {
         h.changed();
     }
 
-    fn changeSettings(h: *Host, arena: Allocator, f: *const Fields) !void {
+    fn changeSettings(h: *Host, arena: Allocator, f: *const Fields, problem: *nl.Problem) !void {
+        if (f.gpu) |x| if (!std.mem.eql(u8, x, "auto") and !std.ascii.eqlIgnoreCase(x, "cuda")) {
+            for (try vulkan.list(arena)) |*g| {
+                if (g.usable and vulkan.isMeant(g, x)) break;
+            } else return project.fail(arena, problem, "there is no GPU \"{s}\" here; tishtrya gpus shows them", .{x});
+        };
         h.lock.lockUncancelable(h.io);
         if (f.light) |x| h.settings.light = x;
         if (f.sizes) |x| h.settings.sizes = x;
         if (f.agent_may_press) |x| h.settings.agent_may_press = x;
         if (f.editor) |x| h.settings.editor = try h.gpa.dupe(u8, x);
+        // "auto" is the first one, and a GPU is only named to be used.
+        if (f.gpu) |x| h.settings.gpu = if (std.mem.eql(u8, x, "auto")) "" else try h.gpa.dupe(u8, x);
         if (f.automatic) h.settings.mode = null else if (f.mode) |x| h.settings.mode = x;
         const s = h.settings;
         h.changed();
@@ -672,8 +684,10 @@ pub const Host = struct {
     /// Which way to run is the fastest here.
     fn bestMode(h: *Host, arena: Allocator) Mode {
         if (project.onPath(h.io, arena, h.environ, h.environ.get("ZIG") orelse "zig")) {
-            if (project.exists(h.io, "/dev/nvidiactl") and project.onPath(h.io, arena, h.environ, h.environ.get("NVCC") orelse "nvcc")) return .gpu;
-            return .compiled;
+            // A GPU inside the processor is slower than the processor itself, see doc/usage.md.
+            if (h.settings.gpu.len != 0) return .gpu;
+            const gpus = vulkan.list(arena) catch &.{};
+            return if (gpus.len != 0 and gpus[0].usable and gpus[0].kind == .discrete) .gpu else .compiled;
         }
         return .changed;
     }
@@ -704,6 +718,7 @@ pub const Host = struct {
         if (p.file.clock) |c| try x.options.clock_names.append(keep, c);
         const told = p.file.mode orelse h.settings.mode;
         x.options.mode = told orelse h.bestMode(arena);
+        if (h.settings.gpu.len != 0) x.options.gpu = try keep.dupe(u8, h.settings.gpu);
 
         h.begin("Preparing the design. The first time, a large one takes about half a minute");
         h.rememberSpeed();

@@ -26,7 +26,7 @@ pub const usage =
     \\       tishtrya serve NETLIST.json [options]
     \\
     \\Read commands from stdin, one JSON object per line, and answer each with one
-    \\line.  Takes --board, --pins, --clock, --mode, --group, --threads and
+    \\line.  Takes --board, --pins, --clock, --mode, --gpu, --group, --threads and
     \\--piece, as above.
     \\
     \\  {"do":"info"}                          what the design and the board have
@@ -56,7 +56,7 @@ pub const usage =
 
 /// Returns null if the arguments are wrong.
 pub fn parse(arena: Allocator, args: []const [:0]const u8) !?run.Options {
-    const allowed = [_][]const u8{ "--board", "--pins", "--clock", "--mode", "--group", "--threads", "--piece" };
+    const allowed = [_][]const u8{ "--board", "--pins", "--clock", "--mode", "--gpu", "--group", "--threads", "--piece" };
     for (args, 0..) |a, i| if (i % 2 == 0) {
         for (allowed) |x| {
             if (std.mem.eql(u8, a, x)) break;
