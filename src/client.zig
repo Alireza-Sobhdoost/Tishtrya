@@ -57,8 +57,9 @@ fn find(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map) !
     var files = dir.iterate();
     while (try files.next(io)) |f| {
         if (!std.mem.endsWith(u8, f.name, ".sock")) continue;
-        const s = dir.statFile(io, f.name, .{}) catch continue;
-        try all.append(arena, .{ .path = try std.fs.path.join(arena, &.{ path, f.name }), .time = s.mtime.nanoseconds });
+        // Windows opens a socket like a file only if it need not follow it.
+        const time = if (dir.statFile(io, f.name, .{ .follow_symlinks = false })) |s| s.mtime.nanoseconds else |_| 0;
+        try all.append(arena, .{ .path = try std.fs.path.join(arena, &.{ path, f.name }), .time = time });
     }
     std.mem.sort(Found, all.items, {}, struct {
         fn newer(_: void, a: Found, b: Found) bool {
@@ -92,13 +93,18 @@ pub fn start(io: std.Io, arena: Allocator, environ: *const std.process.Environ.M
         argv = try arena.dupe([]const u8, &.{program});
     }
     // In a group of its own, so that Ctrl+C here does not end it.
-    _ = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = system.own_group }) catch |e|
+    const log_path = try std.fs.path.join(arena, &.{ try host.Host.directory(arena, environ), "start.log" });
+    std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(log_path).?) catch {};
+    const log: ?std.Io.File = std.Io.Dir.cwd().createFile(io, log_path, .{}) catch null;
+    defer if (log) |f| f.close(io);
+    _ = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = if (log) |f| .{ .file = f } else .ignore, .pgid = system.own_group }) catch |e|
         return project.fail(arena, problem, "cannot start {s}: {s}", .{ argv[0], @errorName(e) });
     for (0..500) |_| {
         io.sleep(.fromMilliseconds(20), .awake) catch {};
         if (try Connection.open(io, arena, environ)) |c| return c;
     }
-    return project.fail(arena, problem, "{s} did not start", .{argv[0]});
+    const said = std.Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(1 << 16)) catch "";
+    return project.fail(arena, problem, "{s} did not start, or cannot be reached. It says: {s}", .{ argv[0], if (said.len != 0) std.mem.trim(u8, said, "\r\n ") else "nothing" });
 }
 
 pub fn hasDisplay(environ: *const std.process.Environ.Map) bool {

@@ -55,6 +55,7 @@ move them to **Done** with the date.
 
 ## Done
 
+- [x] 2026-12-28: The installer for Windows, tested on a real Windows 10
 - [x] 2026-12-27: Downloads for every system, made and tested by GitHub Actions
 - [x] 2026-12-27: Reading VHDL needs no Bash any more, so it can work on Windows
 - [x] 2026-12-27: The first presses of a game: gaps of 65 to 91 ms instead of 226 to 459
