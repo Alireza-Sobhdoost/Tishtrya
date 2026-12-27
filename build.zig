@@ -1,6 +1,10 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
+
 // Build: zig build -Doptimize=ReleaseFast     (binary in zig-out/bin/tishtrya)
 // Test:  zig build test
 const std = @import("std");
+const version = @import("build.zig.zon").version;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -24,9 +28,13 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
 
+    const facts = b.addOptions();
+    facts.addOption([:0]const u8, "version", version);
+    for ([_]*std.Build.Module{ root, library }) |m| m.addOptions("facts", facts);
+
     // Files that the program carries inside itself, so that it works from any folder.
     for ([_]*std.Build.Module{ root, library }) |m| {
-        for ([_][]const u8{ "scripts/netlist.sh", "boards/de0-cv.zon" }) |path|
+        for ([_][]const u8{"boards/de0-cv.zon"}) |path|
             m.addAnonymousImport(path, .{ .root_source_file = b.path(path) });
     }
 

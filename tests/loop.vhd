@@ -1,5 +1,5 @@
 -- Logic that feeds itself without a clock while `go` is 1.  There is no right answer, so
--- scripts/netlist.sh must refuse it and say where it is.
+-- tishtrya netlist must refuse it and say where it is.
 library ieee;
 use ieee.std_logic_1164.all;
 

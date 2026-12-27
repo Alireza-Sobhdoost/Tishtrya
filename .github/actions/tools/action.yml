@@ -1,0 +1,31 @@
+name: Tools
+description: Zig, GHDL, Yosys and Icarus Verilog, and a graphics driver that calculates on the processor
+runs:
+  using: composite
+  steps:
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: 0.16.0
+    - name: Look for the synthesis tools of an earlier run
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ~/oss-cad-suite
+        key: oss-cad-suite-linux-x64-20261227
+    - name: Download the synthesis tools
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        curl -fsSL --retry 5 https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-27/oss-cad-suite-linux-x64-20261227.tgz |
+            tar xz -C ~
+        # The tests need none of these, and a cache has little room.
+        cd ~/oss-cad-suite
+        rm -rf share/nextpnr share/trellis share/icebox examples
+    - shell: bash
+      run: |
+        echo "$HOME/oss-cad-suite/bin" >> "$GITHUB_PATH"
+        sudo apt-get update -q
+        sudo apt-get install -qy --no-install-recommends zlib1g-dev mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri
+        # zlib is for the simulations of GHDL in the tests. Tishtrya itself does not need it.
+        "$HOME/oss-cad-suite/bin/ghdl" --version | head -1
+        "$HOME/oss-cad-suite/bin/yosys" -V

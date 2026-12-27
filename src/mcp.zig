@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! `tishtrya mcp`: the way of AI agents to the board that is open.  Speaks the Model Context
 //! Protocol on its standard input and output, one JSON message per line.
 //!
@@ -23,7 +25,7 @@ const words = @import("words.zig");
 
 const newest = "2026-07-28";
 const older = [_][]const u8{ "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
-const version = "0.1";
+const version = @import("system.zig").version;
 
 pub const usage =
     \\       tishtrya mcp [--no-window]

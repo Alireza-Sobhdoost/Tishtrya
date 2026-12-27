@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tishtrya
+GenericName=Virtual FPGA board
+Comment=Write VHDL and see it run on a virtual board
+Exec=tishtrya-window %F
+Icon=tishtrya
+Terminal=false
+Categories=Development;Electronics;
+Keywords=VHDL;FPGA;simulation;hardware;
+StartupWMClass=tishtrya

@@ -84,10 +84,9 @@ Tishtrya/
 │       └── *.txt         what check.zig clicks and types
 ├── skills/               guides for AI agents: the board, finding mistakes, writing VHDL
 ├── boards/               board files, one per board, for every design
-├── scripts/
-│   └── netlist.sh        VHDL to netlist
 ├── tests/
 │   ├── run.sh            all tests
+│   ├── download.sh       tries a finished program, on the system it is made for
 │   ├── netlist_tb.v      drives a netlist in Icarus Verilog
 │   ├── cells.sh          writes a design with every kind of cell
 │   ├── cells_tb.sh       writes its test bench
@@ -107,8 +106,18 @@ Tishtrya/
 │   ├── usage.md          how to use Tishtrya
 │   ├── codebase.md       this file
 │   ├── roadmap.md        phases and key decisions
+│   ├── licenses.md       licences of everything that Tishtrya uses
 │   ├── hybrid-mapping.md ideas for dividing work between CPU and GPU
 │   └── previous-work/    related papers and projects
+├── release/              what goes into the files that people download
+│   ├── package.zig       makes all of them
+│   ├── licenses.txt      notices of the parts of others inside them
+│   ├── tishtrya.desktop  the window in the menus of Linux
+│   └── Info.plist        the same for a Mac
+├── .github/              what GitHub runs: tests for every push, files for a release
+├── LICENSE, NOTICE       Apache License 2.0
+├── TRADEMARK.md          what others may do with the name and the logo
+├── CITATION.cff          how to cite Tishtrya
 └── bench/                Phase 0: the speed to beat
     ├── README.md         results
     ├── run.sh            GHDL against Verilator
@@ -126,7 +135,7 @@ Tishtrya/
 ```
    FILE.vhd ...
        │
-       │   scripts/netlist.sh  (ghdl --synth, then yosys)
+       │   src/synthesis.zig   (ghdl --synth, then yosys)
        ▼
   NETLIST.json      adders, multipliers, registers and memories, kept whole
        │
@@ -153,10 +162,10 @@ Tishtrya/
 
 | File | Language | What it does |
 | --- | --- | --- |
-| `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches, loops and registers that feed themselves. Keeps every DSP multiply and memory as one cell |
+| `src/synthesis.zig` | Zig | `tishtrya netlist`, and the same step for projects. Without a shell, so it works on every system. Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches, loops and registers that feed themselves. Keeps every DSP multiply and memory as one cell |
 | `src/netlist.zig` | Zig | Loads the netlist, with the names of all signals. Refuses unknown cells, wrong widths, and nets with no driver or two |
-| `src/unread.zig` | Zig | `tishtrya unread`, called by `netlist.sh`: finds signals that are assigned but never read. Reads the VHDL text, because GHDL drops them without a word |
-| `src/fleeting.zig` | Zig | `tishtrya prove`, called by `netlist.sh`: lets Yosys prove which registers have an old value that never matters, and writes their names into the netlist. See [below](#registers-that-nobody-needs-to-predict) |
+| `src/unread.zig` | Zig | `tishtrya unread`, also used by `synthesis.zig`: finds signals that are assigned but never read. Reads the VHDL text, because GHDL drops them without a word |
+| `src/fleeting.zig` | Zig | `tishtrya prove`, also used by `synthesis.zig`: lets Yosys prove which registers have an old value that never matters, and writes their names into the netlist. See [below](#registers-that-nobody-needs-to-predict) |
 | `src/loads.zig` | Zig | Called by `netlist.zig`. A register that feeds itself without a clock becomes two ordinary ones, which make one step per clock of the board. A latch becomes a register whose clock never moves. Registers that load anything else stay: the engine, `compile.zig` and `cuda.zig` treat the load as a reset with a changing value |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
@@ -475,6 +484,30 @@ CHECK_FLAGS="-Doptimize=ReleaseSafe" app/tests/run.sh                    # write
 CHECK_FLAGS="-Doptimize=ReleaseSafe -Dcheck-threads" app/tests/run.sh    # finds data races; no GPU, and too slow for the test "slow"
 ```
 
+### How a release is made
+
+```
+ git push ─────► test.yml      engine · window · memory and threads       (Linux)
+
+ git tag v0.1.0
+ git push the tag ► release.yml
+                     ├─ the same tests
+                     ├─ release/package.zig: Linux and Windows, .deb .AppImage .tar.gz .zip
+                     ├─ two Macs: Tishtrya.app, because SDL needs files of Apple
+                     ├─ tests/download.sh with the finished files on Linux, Linux on ARM,
+                     │  Windows and both Macs
+                     └─ a draft of the release, which a person reads and publishes
+```
+
+The version is only in `build.zig.zon`; the tag must agree with it. The files are built with
+`ReleaseSafe`, so that a mistake ends with a message. `.github/actions/tools/` installs Zig,
+GHDL and Yosys there, always the same versions.
+
+| Variable for `app/tests/run.sh` | Meaning |
+| --- | --- |
+| `CHECK_FLAGS` | Other build options, see above |
+| `SKIP_SPEED=1` | No test of the real speed, for slow computers such as those of GitHub |
+
 ### How `compile.zig` works
 
 This is not a VHDL compiler. GHDL and Yosys still read the VHDL; this step
@@ -602,7 +635,7 @@ the picture. A predicted start would nearly always be wrong because of it. But i
 value never changes anything else. We call such a register *fleeting*.
 
 ```
- netlist.sh ──► fleeting.zig                       predict.zig, layout.zig
+ synthesis.zig ──► fleeting.zig                    predict.zig, layout.zig
                 registers read only by             do not compare it
                 multiplexers, one by one                  │
                     │                                     ▼

@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! The programs of others that Tishtrya needs: GHDL, Yosys and Zig.  They come from PATH,
 //! unless the person chose a folder for one of them in the settings.  A program that a
 //! desktop starts has another PATH than a terminal, so each of them can be shown.
@@ -67,14 +69,25 @@ pub fn inside(io: std.Io, arena: Allocator, path: []const u8, t: Tool) !?[]const
     return null;
 }
 
+/// The environment that this program needs.  On Windows the OSS CAD Suite keeps the libraries
+/// of bin/yosys.exe in lib/, and Windows only looks for them on PATH.
+pub fn surroundings(arena: Allocator, environ: *const Environ, path: []const u8) !*const Environ {
+    if (!windows) return environ;
+    const bin = std.fs.path.dirname(path) orelse return environ;
+    const new = try arena.create(Environ);
+    new.* = try environ.clone(arena);
+    try new.put("PATH", try std.mem.join(arena, ";", &.{ bin, try std.fs.path.join(arena, &.{ bin, "..", "lib" }), environ.get("PATH") orelse "" }));
+    return new;
+}
+
 /// The first line that it says about itself.  Empty if it does not start.
-pub fn version(io: std.Io, arena: Allocator, path: []const u8, t: Tool) []const u8 {
+pub fn version(io: std.Io, arena: Allocator, environ: *const Environ, path: []const u8, t: Tool) []const u8 {
     const argument = switch (t) {
         .ghdl => "--version",
         .yosys => "-V",
         .zig => "version",
     };
-    const result = std.process.run(arena, io, .{ .argv = &.{ path, argument } }) catch return "";
+    const result = std.process.run(arena, io, .{ .argv = &.{ path, argument }, .environ_map = surroundings(arena, environ, path) catch return "" }) catch return "";
     if (result.term != .exited or result.term.exited != 0) return "";
     const text = std.mem.trim(u8, result.stdout, " \r\n");
     const line = std.mem.trimEnd(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], "\r");

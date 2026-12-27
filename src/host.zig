@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! One open project with its running board, for everybody who wants to see or use it:
 //!
 //!   window ───────────────┐
@@ -483,7 +485,7 @@ pub const Host = struct {
         }
         var json = try serve.begin(out, id.*);
         switch (own) {
-            .hello => try serve.field(&json, "tishtrya", "0.1"),
+            .hello => try serve.field(&json, "tishtrya", system.version),
             .projects => {
                 try serve.field(&json, "projects", try h.place.recent(arena));
             },
@@ -498,7 +500,7 @@ pub const Host = struct {
                 var list: [std.enums.values(tools.Tool).len]ToolInfo = undefined;
                 for (&list, std.enums.values(tools.Tool)) |*to, t| {
                     const path = chosen.where(h.io, arena, h.environ, t) orelse "";
-                    to.* = .{ .name = @tagName(t), .path = path, .version = if (path.len == 0) "" else tools.version(h.io, arena, path, t), .chosen = chosen.get(t).len != 0 };
+                    to.* = .{ .name = @tagName(t), .path = path, .version = if (path.len == 0) "" else tools.version(h.io, arena, h.environ, path, t), .chosen = chosen.get(t).len != 0 };
                 }
                 try serve.field(&json, "tools", &list);
             },
@@ -798,7 +800,7 @@ pub const Host = struct {
         var p = given;
         h.begin("Reading the VHDL");
         const changes = try p.compare(keep);
-        try p.build(h.gpa, arena, again, problem);
+        try p.build(arena, again, problem);
         // Names in `p` that build() made
         p.file.board = try dupe(keep, p.file.board);
         const built = std.Io.Clock.real.now(h.io).toNanoseconds();
@@ -808,7 +810,7 @@ pub const Host = struct {
             p.file.board = null;
             p.pin_file = null;
             p.note = "";
-            try p.build(h.gpa, arena, false, problem);
+            try p.build(arena, false, problem);
             p.file.board = try dupe(keep, p.file.board);
             try h.check(arena, &p, problem);
         };

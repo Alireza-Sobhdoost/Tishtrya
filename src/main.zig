@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! tishtrya: command line.
 //!   tishtrya report NETLIST.json
 //!   tishtrya import PINFILE BOARD.zon [options]
@@ -6,6 +8,7 @@
 //!   tishtrya serve NETLIST.json [options]
 //!   tishtrya unread FILE.vhd...
 //!   tishtrya prove NETLIST.json
+//!   tishtrya netlist TOP OUT.json FILE.vhd...
 //!   tishtrya gpus
 //!   tishtrya host
 //!   tishtrya open|press|run|waves|...    see words.zig
@@ -17,6 +20,7 @@ const serve = @import("serve.zig");
 const board = @import("board.zig");
 const import = @import("import.zig");
 const unread = @import("unread.zig");
+const synthesis = @import("synthesis.zig");
 const fleeting = @import("fleeting.zig");
 const client = @import("client.zig");
 const host = @import("host.zig");
@@ -37,7 +41,7 @@ const short = "usage: tishtrya COMMAND ...\n\n" ++ words.usage ++
 const usage =
     \\usage: tishtrya report NETLIST.json
     \\
-    \\Check a netlist made by scripts/netlist.sh and show how its work could be
+    \\Check a netlist made by tishtrya netlist and show how its work could be
     \\divided between CPU and GPU.
     \\
     \\       tishtrya gpus
@@ -55,6 +59,8 @@ const usage =
     \\
 ++ serve.usage ++
     \\
+++ synthesis.usage ++
+    \\
 ++ unread.usage ++
     \\
 ++ fleeting.usage ++
@@ -65,7 +71,7 @@ const usage =
     \\
 ++ skills.usage;
 
-const Command = enum { report, board, run, serve, import, unread, prove };
+const Command = enum { report, board, run, serve, import, unread, prove, netlist };
 
 fn showGpus(io: std.Io, arena: std.mem.Allocator) !void {
     var text: std.Io.Writer.Allocating = .init(arena);
@@ -86,6 +92,10 @@ pub fn main(init: std.process.Init) !u8 {
     var problem: netlist.Problem = .{};
     if (args.len == 1 or std.mem.eql(u8, args[1], "help") or std.mem.eql(u8, args[1], "--help")) {
         try std.Io.File.stdout().writeStreamingAll(init.io, if (args.len > 2) usage else short);
+        return 0;
+    }
+    if (std.mem.eql(u8, args[1], "version") or std.mem.eql(u8, args[1], "--version")) {
+        try std.Io.File.stdout().writeStreamingAll(init.io, "Tishtrya " ++ @import("system.zig").version ++ "\n");
         return 0;
     }
     if (std.mem.eql(u8, args[1], "host")) {
@@ -116,8 +126,16 @@ pub fn main(init: std.process.Init) !u8 {
         try unread.run(init.io, arena, args[2..]);
         return 0;
     }
+    if (command == .netlist and args.len >= 5) {
+        synthesis.run(init.io, arena, init.environ_map, args[2..], &problem) catch |e| {
+            if (e != error.BadNetlist) return e;
+            std.debug.print("{s}\n", .{problem.text});
+            return 1;
+        };
+        return 0;
+    }
     if (command == .prove) {
-        fleeting.run(init.io, arena, args[2], init.environ_map.get("YOSYS") orelse "yosys", &problem) catch |e| {
+        fleeting.run(init.io, arena, args[2], init.environ_map.get("YOSYS") orelse "yosys", init.environ_map, &problem) catch |e| {
             if (e != error.BadNetlist) return e;
             std.debug.print("tishtrya: {s}: {s}\n", .{ args[2], problem.text });
             return 1;
@@ -229,6 +247,7 @@ test {
     _ = board;
     _ = import;
     _ = unread;
+    _ = synthesis;
     _ = @import("player.zig");
     _ = @import("predict.zig");
     _ = @import("pieces.zig");

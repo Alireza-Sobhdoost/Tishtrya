@@ -1,0 +1,62 @@
+# Every push and pull request.  Only Linux: on a private repository minutes cost money, and
+# those of a Mac ten times as much.  release.yml tries the finished files on all systems.
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Engine, command line and agents
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: zig fmt --check src app/src release build.zig app/build.zig
+      - run: tests/run.sh
+
+  window:
+    name: Window
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SKIP_SPEED: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: mkdir pictures && app/tests/run.sh pictures
+      - name: Keep the pictures of a failed test
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-of-the-window
+          path: pictures
+          retention-days: 7
+
+  memory:
+    name: Memory and threads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SKIP_SPEED: 1
+      CHECK_FLAGS: -Doptimize=ReleaseSafe -Dcheck-threads
+      TSAN_OPTIONS: log_path=/tmp/races exitcode=66
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tools
+      - run: app/tests/run.sh
+      - name: Show what was found
+        if: always()
+        run: |
+          shopt -s nullglob
+          found=(/tmp/races.*)
+          [ ${#found[@]} -eq 0 ] || { cat "${found[@]}"; exit 1; }

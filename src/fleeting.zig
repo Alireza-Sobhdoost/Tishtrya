@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! `tishtrya prove`: finds registers whose old value never matters.
 //!
 //!     for i in balls'range loop
@@ -28,7 +30,7 @@ pub const usage =
     \\       tishtrya prove NETLIST.json
     \\
     \\Find registers whose old value never matters, and write that into the netlist.
-    \\Pieces of time then need not predict them.  scripts/netlist.sh does this.
+    \\Pieces of time then need not predict them.  tishtrya netlist does this.
     \\
 ;
 
@@ -40,7 +42,7 @@ const all_proofs = 20;
 const most = 64;
 
 /// `yosys` is the program that does the proofs.
-pub fn run(io: std.Io, arena: Allocator, path: []const u8, yosys: []const u8, problem: *nl.Problem) !void {
+pub fn run(io: std.Io, arena: Allocator, path: []const u8, yosys: []const u8, environ: *const std.process.Environ.Map, problem: *nl.Problem) !void {
     const cwd = std.Io.Dir.cwd();
     const text = cwd.readFileAlloc(io, path, arena, .limited(1 << 32)) catch |e| {
         problem.text = try std.fmt.allocPrint(arena, "cannot read it: {s}", .{@errorName(e)});
@@ -49,6 +51,7 @@ pub fn run(io: std.Io, arena: Allocator, path: []const u8, yosys: []const u8, pr
     const n = try nl.load(arena, text, problem);
     var p: Prover = try .init(io, arena, &n, try std.fmt.allocPrint(arena, "{s}.proof", .{path}));
     p.yosys = yosys;
+    p.environ = try @import("tools.zig").surroundings(arena, environ, yosys);
     const found = try p.find();
     if (found.len == 0) return;
     var out: std.Io.Writer.Allocating = .init(arena);
@@ -62,6 +65,7 @@ pub fn run(io: std.Io, arena: Allocator, path: []const u8, yosys: []const u8, pr
 const Prover = struct {
     io: std.Io,
     yosys: []const u8 = "yosys",
+    environ: ?*const std.process.Environ.Map = null,
     arena: Allocator,
     n: *const nl.Netlist,
     /// Where the question for Yosys goes.
@@ -159,8 +163,9 @@ const Prover = struct {
         const path = try std.fmt.allocPrint(arena, "{s}{d}", .{ p.path, register });
         try cwd.writeFile(p.io, .{ .sub_path = path, .data = text });
         defer cwd.deleteFile(p.io, path) catch {};
-        const script = try std.fmt.allocPrint(arena, "read_json {s}; opt_clean; memory_map; opt -full; sat -verify -prove ok 1 -timeout " ++ one_proof ++ " proof", .{path});
-        const result = std.process.run(arena, p.io, .{ .argv = &.{ p.yosys, "-q", "-p", script } }) catch return false;
+        // Without its folder: a space in there would end the name for Yosys.
+        const script = try std.fmt.allocPrint(arena, "read_json {s}; opt_clean; memory_map; opt -full; sat -verify -prove ok 1 -timeout " ++ one_proof ++ " proof", .{std.fs.path.basename(path)});
+        const result = std.process.run(arena, p.io, .{ .argv = &.{ p.yosys, "-q", "-p", script }, .environ_map = p.environ, .cwd = if (std.fs.path.dirname(path)) |d| .{ .path = d } else .inherit }) catch return false;
         return result.term == .exited and result.term.exited == 0;
     }
 };

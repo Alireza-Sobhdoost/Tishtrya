@@ -1,5 +1,6 @@
 .{
     .name = .tishtrya_window,
+    // The version that people see is in ../build.zig.zon.
     .version = "0.0.0",
     .fingerprint = 0x43a5a6a244634628,
     .minimum_zig_version = "0.16.0",

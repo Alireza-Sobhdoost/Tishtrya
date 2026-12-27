@@ -20,9 +20,11 @@ How to run a VHDL design on a virtual board. How Tishtrya works inside is in
 The window and the command line use the same open board. Press a button with one, and
 you see it in the other.
 
-## 1. Build Tishtrya
+## 1. Get Tishtrya
 
-You need Zig 0.16, GHDL and Yosys
+Every [release](https://github.com/Alireza-Sobhdoost/Tishtrya/releases) has the window and the
+command line as separate files; the [README](../README.md#download) says which one you need.
+Or build it yourself. You need Zig 0.16, GHDL and Yosys
 ([installing them](../README.md#installing-the-synthesis-tools)).
 
 ```sh
@@ -226,23 +228,23 @@ The examples use
 that serves as Tishtrya's guinea pig.
 
 ```
- your VHDL ──► netlist.sh ──► NETLIST.json ──┐
-                                             ├──► tishtrya run      pictures, outputs
- boards/de0-cv.zon ──────────────────────────┤
- your .qsf, only if your names differ ───────┴──► tishtrya serve    programs
+ your VHDL ──► tishtrya netlist ► NETLIST.json ┐
+                                              ├─► tishtrya run      pictures, outputs
+ boards/de0-cv.zon ───────────────────────────┤
+ your .qsf, only if your names differ ────────┴─► tishtrya serve    programs
 ```
 
 ### Make a netlist
 
 ```sh
-scripts/netlist.sh TOP OUT.json FILE.vhd...
+tishtrya netlist TOP OUT.json FILE.vhd...
 ```
 
 `TOP` is your top-level entity. The files can be in any order. For Butterfly-Escape:
 
 ```sh
 git clone https://github.com/Ohtears/Butterfly-Escape-VHDL.git
-scripts/netlist.sh butterfly_escape \
+tishtrya netlist butterfly_escape \
     game.json $(find Butterfly-Escape-VHDL/rtl -name '*.vhd')
 ```
 
@@ -259,7 +261,7 @@ You do not have to say which VHDL it is:
 | The same, but it loads a value made from itself (`r <= next(r)`) | A warning, with the lines. On a real board this gives a random number. Here it makes one step per clock of the board, so every run gives the same numbers |
 | Other logic that feeds itself without a clock | Refused, with the lines. It never settles |
 
-`x**2` with a signal `x` needs our build of GHDL.
+`x**2` with a signal `x` needs a GHDL that was built after 2026-12-27.
 Older versions of GHDL lose the start value of registers with an asynchronous reset or
 load. They then start with 0. Use one that is built from its current source.
 

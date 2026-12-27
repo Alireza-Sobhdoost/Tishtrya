@@ -1,7 +1,9 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Loads a word-level Yosys netlist (write_json) and checks it.
 //!
 //! A netlist is a list of cells (adders, multiplexers, registers, memories)
-//! joined by numbered one-bit nets.  scripts/netlist.sh makes one from VHDL.
+//! joined by numbered one-bit nets.  synthesis.zig makes one from VHDL.
 const std = @import("std");
 const json = std.json;
 const loads = @import("loads.zig");
@@ -282,7 +284,7 @@ fn checkWidths(arena: Allocator, c: *const Cell, problem: *Problem) !void {
         try expect(arena, c, "WR_ADDR", writes * address, problem);
         try expect(arena, c, "WR_DATA", writes * width, problem);
         try expect(arena, c, "WR_EN", writes * width, problem);
-        // scripts/netlist.sh keeps read registers outside the memory.
+        // synthesis.zig keeps read registers outside the memory.
         for (c.params) |p| if (std.mem.eql(u8, p.name, "RD_CLK_ENABLE") and std.mem.indexOfScalar(u8, p.value, '1') != null)
             return problem.set(arena, "cell {s}: clocked read ports are not supported", .{c.name});
     } else if (c.kind == .dlatch) {

@@ -18,10 +18,13 @@
 #
 # To look for mistakes with memory: CHECK_FLAGS="-Doptimize=ReleaseSafe" writes over all
 # memory that is given back, and with -Dcheck-threads too it finds threads that use the
-# same memory without a lock.  Both are too slow for the tests of the speed.
+# same memory without a lock.  Both are too slow for the test of the
+# speed: SKIP_SPEED=1 leaves it out.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+pictures=
+[ $# -eq 0 ] || pictures=$(realpath "$1")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export ZIG="${ZIG:-zig}" SDL_VIDEODRIVER=offscreen XDG_CACHE_HOME="$work/cache"
@@ -31,11 +34,9 @@ command_line=$!
 (cd "$root/app" && "$ZIG" build check test ${CHECK_FLAGS:--Doptimize=ReleaseFast} --prefix "$work/app")
 wait $command_line
 cd "$work"
-"$root/scripts/netlist.sh" dut vga.json "$root/bench/designs/vga.vhd"
+"$work/root/bin/tishtrya" netlist dut vga.json "$root/bench/designs/vga.vhd"
 board="$root/boards/de0-cv.zon" pins="$root/bench/designs/vga.pins.zon"
 
-pictures=
-[ $# -eq 0 ] || pictures=$(realpath "$1")
 
 window() { # NAME SCRIPT ARGUMENTS
     local name=$1 script=$2 size=${SIZE:-960 860}
@@ -44,7 +45,7 @@ window() { # NAME SCRIPT ARGUMENTS
     # shellcheck disable=SC2086  # the size is two words
     if (cd "$name" && export TISHTRYA="$work/root/bin/tishtrya" TISHTRYA_SOCKET="$work/$name/socket" \
         TISHTRYA_HOME="$work/$name/home" TISHTRYA_PROJECTS="$work/$name/made" &&
-        timeout 90 "$work/app/bin/check" "$script" $size "$@") > "$name.log" 2>&1; then
+        timeout $limit "$work/app/bin/check" "$script" $size "$@") > "$name.log" 2>&1; then
         echo "$name: $(grep '^window: ' "$name.log")"
     else
         echo "$name: FAILED"
@@ -55,8 +56,10 @@ window() { # NAME SCRIPT ARGUMENTS
 }
 
 modes=(compiled)
+limit=90
 if [[ "${CHECK_FLAGS:-}" == *check-threads* ]]; then
     echo "GPU: SKIPPED, the drivers do not run with a check of the threads"
+    limit=900 # some take a minute alone, and here all run at once
     export VK_DRIVER_FILES=/dev/null VK_ICD_FILENAMES=/dev/null
 elif "$work/root/bin/tishtrya" gpus | grep -v "part of the processor\|too old\|no GPU"; then
     modes+=(gpu)
@@ -76,12 +79,26 @@ sed 's/50000000/5000000/' "$board" > slow.zon
 printf 'wait 1500\nexpect speed 5\nshot window.png\n' > slow.txt
 printf 'key 2\nwait 600\nkey space\nexpect paused\nshot window.png\n' > none.txt
 pids=()
-window slow "$work/slow.txt" "$work/vga.json" --board "$work/slow.zon" --pins "$pins" --mode compiled & pids+=($!)
+# The real speed can only be right on a computer that is fast enough.
+if [ -n "${SKIP_SPEED:-}" ]; then
+    echo "slow: SKIPPED, as asked"
+else
+    window slow "$work/slow.txt" "$work/vga.json" --board "$work/slow.zon" --pins "$pins" --mode compiled & pids+=($!)
+fi
 window no_board "$work/none.txt" "$work/vga.json" --clock clk --mode compiled & pids+=($!)
 printf 'expect failed\nshot window.png\n' > broken.txt
 window broken "$work/broken.txt" "$root/app/tests/play.txt" --mode compiled & pids+=($!)
 SIZE="1280 820" window projects "$root/app/tests/projects.txt" & pids+=($!)
-mkdir boards && cp "$root"/tests/{digits,older}.{vhd,ucf} boards
+# GHDL before 2026-12-27 cannot read x**2.  Then the same product is written out.
+old_vhd="$work/older.vhd"
+cp "$root/tests/older.vhd" "$old_vhd"
+"$work/root/bin/tishtrya" netlist dut "$work/older.json" "$old_vhd" > "$work/older.said" 2>&1 || true
+if grep -q 'non-constant exponentiation' "$work/older.said"; then
+    echo "x**2: SKIPPED, this GHDL is too old for it"
+    sed -i 's/(x - 7) \*\* 2/(x - 7) * (x - 7)/' "$old_vhd"
+    ! cmp -s "$root/tests/older.vhd" "$old_vhd"
+fi
+mkdir boards && cp "$root"/tests/{digits,older}.ucf "$root/tests/digits.vhd" "$old_vhd" boards
 cp boards/digits.vhd boards/good.vhd
 sed 's/time <= time + 1;/time <= time + ;/' boards/good.vhd > boards/broken.vhd
 SIZE="1280 820" window boards "$root/app/tests/boards.txt" & pids+=($!)

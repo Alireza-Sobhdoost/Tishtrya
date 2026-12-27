@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! Projects: a folder with a file `tishtrya.zon` that says which VHDL files belong
 //! together, which entity is the whole design, and which board it runs on.
 //!
@@ -24,16 +26,14 @@ const Dir = std.Io.Dir;
 const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const board = @import("board.zig");
-const fleeting = @import("fleeting.zig");
 const import = @import("import.zig");
 const pinfile = @import("pinfile.zig");
 const template = @import("template.zig");
-const unread = @import("unread.zig");
+const synthesis = @import("synthesis.zig");
 const vhdl = @import("vhdl.zig");
 const tools = @import("tools.zig");
 const Mode = @import("engine.zig").Mode;
 
-const script = @embedFile("scripts/netlist.sh");
 /// Boards that come with Tishtrya.
 const own_boards = [_]struct { id: []const u8, text: []const u8 }{
     .{ .id = "de0-cv", .text = @embedFile("boards/de0-cv.zon") },
@@ -988,7 +988,7 @@ pub const Project = struct {
 
     fn key(p: *const Project, arena: Allocator) ![]const u8 {
         var h: std.hash.Wyhash = .init(0);
-        h.update(script);
+        h.update(synthesis.edition);
         h.update(p.file.top);
         for (p.file.files) |f| {
             h.update("\x00");
@@ -1001,7 +1001,7 @@ pub const Project = struct {
 
     /// Makes the netlist, if the VHDL changed.  Afterwards the project has a board, if one
     /// can be guessed.  With an error, `problem` has what GHDL or Yosys says.
-    pub fn build(p: *Project, gpa: Allocator, arena: Allocator, again: bool, problem: *nl.Problem) !void {
+    pub fn build(p: *Project, arena: Allocator, again: bool, problem: *nl.Problem) !void {
         const io = p.place.io;
         const cwd = Dir.cwd();
         if (p.ready != null) return;
@@ -1017,39 +1017,13 @@ pub const Project = struct {
         };
         if (!fresh) {
             try cwd.createDirPath(io, try p.path(arena, ".tishtrya"));
-            // Tishtrya does its own part here, without a second program.
-            var environ = try p.place.environ.clone(gpa);
-            defer environ.deinit();
-            try environ.put("TISHTRYA", "none");
-            for ([_]tools.Tool{ .ghdl, .yosys }) |t| try environ.put(t.variable(), p.place.tools.program(p.place.environ, t));
-            var argv: std.ArrayList([]const u8) = .empty;
-            const new = try std.fmt.allocPrint(arena, "{s}.new", .{out});
-            try argv.appendSlice(arena, &.{ "bash", "-c", script, "tishtrya", p.file.top, new });
-            for (p.file.files) |f| try argv.append(arena, try p.path(arena, f));
-            const result = std.process.run(gpa, io, .{ .argv = argv.items, .environ_map = &environ, .stderr_limit = .limited(1 << 24), .stdout_limit = .limited(1 << 24) }) catch |e|
-                return fail(arena, problem, "cannot start bash: {s}", .{@errorName(e)});
-            defer gpa.free(result.stdout);
-            defer gpa.free(result.stderr);
-            const said = std.mem.trim(u8, result.stderr, " \n\r");
-            if (result.term != .exited or result.term.exited != 0) {
-                for ([_]tools.Tool{ .ghdl, .yosys }) |tool| if (p.place.tools.where(io, arena, p.place.environ, tool) == null)
-                    return fail(arena, problem, "{s} is not on PATH. Tishtrya needs GHDL and Yosys to read VHDL. If you have it, choose its folder in the settings, or with tishtrya settings --{s} FOLDER", .{ p.place.tools.program(p.place.environ, tool), @tagName(tool) });
-                return fail(arena, problem, "{s}", .{if (said.len == 0) "the netlist could not be made" else try p.shorten(arena, said)});
-            }
-            var text: std.Io.Writer.Allocating = .init(arena);
-            if (said.len != 0) try text.writer.print("{s}\n", .{said});
-            var first = true;
-            for (p.file.files) |f| {
-                const source = cwd.readFileAlloc(io, try p.path(arena, f), arena, .limited(1 << 26)) catch continue;
-                for (try unread.find(arena, source)) |n| {
-                    if (first) try text.writer.writeAll("Warning: these get a value, but nothing reads them:\n");
-                    first = false;
-                    try text.writer.print("  {s}:{d}: \"{s}\"\n", .{ std.fs.path.basename(f), n.line, n.shown });
-                }
-            }
-            try fleeting.run(io, arena, new, p.place.tools.program(p.place.environ, .yosys), problem);
-            try cwd.writeFile(io, .{ .sub_path = log_path, .data = text.written() });
-            try cwd.rename(new, cwd, out, io);
+            const files = try arena.alloc([]const u8, p.file.files.len);
+            for (files, p.file.files) |*to, f| to.* = try p.path(arena, f);
+            const said = synthesis.make(io, arena, p.place.environ, &p.place.tools, p.file.top, out, files, problem) catch |e| {
+                if (e == error.BadNetlist) problem.text = try p.shorten(arena, problem.text);
+                return e;
+            };
+            try cwd.writeFile(io, .{ .sub_path = log_path, .data = said });
             try cwd.writeFile(io, .{ .sub_path = key_path, .data = key_now });
         }
         if (p.file.board == null) return p.guessBoard(arena, out, problem);

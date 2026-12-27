@@ -1,3 +1,5 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What the window needs from the computer around it: the file window, files that are
 //! dropped, the clipboard, the person's editor, and pictures of the window itself.
 const std = @import("std");
@@ -26,7 +28,7 @@ pub fn init(given: std.Io, w: ?*c.SDL_Window) void {
 
 /// Before the window opens: desktops find its icon by this name.
 pub fn name() void {
-    _ = c.SDL_SetAppMetadata("Tishtrya", "0.1", "tishtrya");
+    _ = c.SDL_SetAppMetadata("Tishtrya", tishtrya.system.version, "tishtrya");
 }
 
 pub const can_add_icon = @import("builtin").os.tag == .linux;
@@ -41,7 +43,8 @@ pub fn addToApps(on: std.Io, arena: std.mem.Allocator, environ: *const std.proce
     try cwd.createDirPath(on, try std.fmt.allocPrint(arena, "{s}/applications", .{data}));
     const icon = try std.fmt.allocPrint(arena, "{s}/tishtrya.png", .{icons});
     try cwd.writeFile(on, .{ .sub_path = icon, .data = @embedFile("logo") });
-    const self = try std.process.executablePathAlloc(on, arena);
+    // An AppImage runs from a folder that is gone afterwards, but says where it is itself.
+    const self = environ.get("APPIMAGE") orelse try std.process.executablePathAlloc(on, arena);
     try cwd.writeFile(on, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/applications/tishtrya.desktop", .{data}), .data = try std.fmt.allocPrint(arena,
         \\[Desktop Entry]
         \\Type=Application

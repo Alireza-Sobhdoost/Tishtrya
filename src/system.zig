@@ -1,6 +1,11 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
 //! What differs between operating systems and Zig's own library does not hide.
 const std = @import("std");
 const builtin = @import("builtin");
+/// Of Tishtrya, from build.zig.zon.
+pub const version = @import("facts").version;
+
 const windows = builtin.os.tag == .windows;
 
 const win = struct {

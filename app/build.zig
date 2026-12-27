@@ -1,3 +1,6 @@
+// Copyright 2026 Alireza Sobhdoost
+// SPDX-License-Identifier: Apache-2.0
+
 // The window of Tishtrya.  It is a package of its own, because SDL3 and DVUI are
 // large: the command line program in the folder above builds without them.
 //
@@ -10,7 +13,9 @@ pub fn build(b: *std.Build) void {
     const threads = b.option(bool, "check-threads", "Report data races between threads (slow)");
     const dvui = b.dependency("dvui", .{
         .target = target,
-        .optimize = optimize,
+        // Zig 0.16 cannot translate the C headers of Windows in this one mode.  The code of
+        // Tishtrya itself keeps it.
+        .optimize = if (target.result.os.tag == .windows and optimize == .ReleaseSafe) .ReleaseFast else optimize,
         .backend = .sdl3,
         .@"tree-sitter" = false,
         .@"tiny-file-dialogs" = false,
@@ -35,7 +40,11 @@ pub fn build(b: *std.Build) void {
         .{ "fira_sans_bold", "../assets/fonts/FiraSans-SemiBold.ttf" },
         .{ "fira_mono", "../assets/fonts/FiraMono-Regular.ttf" },
     }) |x| root.addAnonymousImport(x[0], .{ .root_source_file = b.path(x[1]) });
-    b.installArtifact(b.addExecutable(.{ .name = "tishtrya-window", .root_module = root }));
+    // On Windows: its icon, and no black window of a terminal behind it.
+    if (target.result.os.tag == .windows) root.addWin32ResourceFile(.{ .file = b.path("tishtrya.rc"), .include_paths = &.{b.path(".")} });
+    const window = b.addExecutable(.{ .name = "tishtrya-window", .root_module = root });
+    if (target.result.os.tag == .windows) window.subsystem = .windows;
+    b.installArtifact(window);
 
     // Clicks through the window without showing it, see src/check.zig.
     const check = b.createModule(.{ .root_source_file = b.path("src/check.zig"), .target = target, .optimize = optimize, .sanitize_thread = threads });

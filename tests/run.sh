@@ -69,7 +69,7 @@ on_gpu() {
 check() {
     local d=$1 vhd="$root/bench/designs/$1.vhd"
     mkdir "$work/$d" && cd "$work/$d"
-    "$root/scripts/netlist.sh" dut dut.json "$vhd"
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$vhd"
     ghdl -a --std=08 "$vhd" "$root/bench/tb.vhd"
     ghdl -e --std=08 tb
     ghdl -r --std=08 tb -gCYCLES=$clocks -gTRACE=vhdl.trace > /dev/null
@@ -206,7 +206,10 @@ check_cells() {
     done
     for mode in "${modes[@]}"; do wait "$mode"; done
     if [ -n "${gpu:-}" ]; then
+        # On the processor this takes almost 4 GB each time, so one set after the other.
+        if [ "${gpus[0]}" = llvmpipe ]; then exec 9> "$work/turn" && flock 9; fi
         on_gpu cells.json 8000 --random stim --trace gpu.trace --threads 64 --piece 128
+        if [ "${gpus[0]}" = llvmpipe ]; then exec 9>&-; fi
         awk -f "$root/tests/compare.awk" cells.trace gpu.trace
     fi
 }
@@ -214,7 +217,7 @@ check_cells() {
 # Digits that share their wires, with a board file made from a .ucf file.
 check_digits() {
     mkdir "$work/digits" && cd "$work/digits"
-    "$root/scripts/netlist.sh" dut dut.json "$root/tests/digits.vhd"
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$root/tests/digits.vhd"
     "$root/zig-out/bin/tishtrya" import "$root/tests/digits.ucf" board.zon
     local mode
     for mode in everything changed compiled; do
@@ -399,16 +402,26 @@ check_agent() {
     [ -s person/.claude/skills/tishtrya/SKILL.md ] && [ -s person/.agents/skills/vhdl-for-boards/references/vga.md ]
 }
 
+# GHDL before 2026-12-27 cannot read x**2.  Then the same product is written out.
+old_vhd="$work/older.vhd"
+cp "$root/tests/older.vhd" "$old_vhd"
+"$root/zig-out/bin/tishtrya" netlist dut "$work/older.json" "$old_vhd" > "$work/older.said" 2>&1 || true
+if grep -q 'non-constant exponentiation' "$work/older.said"; then
+    echo "x**2: SKIPPED, this GHDL is too old for it"
+    sed -i 's/(x - 7) \*\* 2/(x - 7) * (x - 7)/' "$old_vhd"
+    ! cmp -s "$root/tests/older.vhd" "$old_vhd"
+fi
+
 check_older() {
     mkdir "$work/older" && cd "$work/older"
-    "$root/scripts/netlist.sh" dut dut.json "$root/tests/older.vhd" 2> warning.txt
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$old_vhd" 2> warning.txt
     grep 'older.vhd:.*flag' warning.txt
     grep -A 1 'nothing reads them' warning.txt | grep '^  older.vhd:24: "forgotten"$'
     "$root/zig-out/bin/tishtrya" import "$root/tests/older.ucf" board.zon --mhz 24
     printf '%s\n' '{"do":"run","clocks":100}' '{"do":"look"}' |
         "$root/zig-out/bin/tishtrya" serve dut.json --board board.zon > look.txt
     grep '"digit0":"7","digit1":"3"' look.txt
-    if "$root/scripts/netlist.sh" dut loop.json "$root/tests/loop.vhd" 2> loop.txt; then return 1; fi
+    if "$root/zig-out/bin/tishtrya" netlist dut loop.json "$root/tests/loop.vhd" 2> loop.txt; then return 1; fi
     grep 'never settles' loop.txt
     grep '^  loop.vhd:13$' loop.txt
 }
@@ -417,7 +430,7 @@ check_older() {
 # every mode, and the user is told.
 check_spin() {
     mkdir "$work/spin" && cd "$work/spin"
-    "$root/scripts/netlist.sh" dut dut.json "$root/tests/spin.vhd" 2> warning.txt
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$root/tests/spin.vhd" 2> warning.txt
     grep '^  spin.vhd:17$' warning.txt
     local mode
     for mode in everything changed "compiled --threads 1"; do
@@ -442,7 +455,7 @@ check_spin() {
 # still have a formula, or nearly every piece is wrong from then on.
 check_wide() {
     mkdir "$work/wide" && cd "$work/wide"
-    "$root/scripts/netlist.sh" dut dut.json "$root/tests/wide.vhd"
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$root/tests/wide.vhd"
     "$root/zig-out/bin/tishtrya" run dut.json 3000000 --mode compiled --threads 1 --trace one.trace
     [ -z "${gpu:-}" ] && return
     on_gpu dut.json 3000000 --trace gpu.trace
@@ -458,7 +471,7 @@ check_wide() {
 # wrong, and whoever asks for `dx` gets the right value or null, never a wrong one.
 check_fleeting() {
     mkdir "$work/fleeting" && cd "$work/fleeting"
-    "$root/scripts/netlist.sh" dut dut.json "$root/tests/fleeting.vhd"
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$root/tests/fleeting.vhd"
     grep -c '^  "tishtrya_fleeting": \["[^,]*"\],$' dut.json
     sed 2d dut.json > plain.json
     local tool="$root/zig-out/bin/tishtrya" mode x wrong=() inputs="--set stop=0 --set stop=1@700000-900000"
@@ -502,7 +515,7 @@ check_fleeting() {
 # What was learned must be used by the second run.
 check_chaos() {
     mkdir "$work/chaos" && cd "$work/chaos"
-    "$root/scripts/netlist.sh" dut dut.json "$root/tests/chaos.vhd"
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$root/tests/chaos.vhd"
     local i
     "$root/zig-out/bin/tishtrya" run dut.json 1000000 --clock clk --mode compiled --threads 1 --trace one.trace
     for i in 1 2; do
@@ -518,7 +531,7 @@ check_chaos() {
 # has one register for every kind of formula.
 check_formulas() {
     mkdir "$work/formulas" && cd "$work/formulas"
-    "$root/scripts/netlist.sh" dut dut.json "$root/tests/formulas.vhd"
+    "$root/zig-out/bin/tishtrya" netlist dut dut.json "$root/tests/formulas.vhd"
     local inputs="--set rst=0 --set rst=1@0-3 --set fast=0 --set fast=1@7000000-7400000 --mode compiled" ahead
     # shellcheck disable=SC2086
     "$root/zig-out/bin/tishtrya" run dut.json 8000000 $inputs --threads 1 --trace /dev/stdout | sha256sum > one.sum &

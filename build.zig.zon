@@ -1,6 +1,7 @@
 .{
     .name = .tishtrya,
-    .version = "0.0.0",
+    .version = "0.1.0",
+    // The one place with the version: programs, packages and tags take it from here.
     // Identifies the project. Never change it.
     .fingerprint = 0x82125237aa2416,
     .minimum_zig_version = "0.16.0",
@@ -11,6 +12,8 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "boards",
+        "skills",
         "LICENSE",
         "README.md",
     },

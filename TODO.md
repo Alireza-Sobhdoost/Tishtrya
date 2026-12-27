@@ -35,6 +35,18 @@ move them to **Done** with the date.
 - [ ] An automatic test that hits a ball in Butterfly-Escape
 - [ ] Compare with a real board (waits for hardware)
 
+## Releases
+
+- [ ] **One button that downloads GHDL, Yosys and Zig.** Three separate programs are too many
+      for a new user, most of all on Windows
+- [ ] Windows: the ready GHDL there is from 2026-12-17 and cannot read `abs()` of a signal
+- [ ] First release: push a tag `v0.1.0`, read the draft, publish it
+- [ ] A DOI for papers: make the repository public, switch it on at
+      [zenodo.org](https://zenodo.org/account/settings/github/), then publish a release
+- [ ] Sign the programs for Windows and macOS (costs money every year)
+- [ ] An installer for Windows, and `.rpm`
+- [ ] Take a newer OSS CAD Suite in `.github/actions/tools`, so that `x**2` is tested there
+
 ## GPUs
 
 - [ ] Run it on real AMD hardware: a card and one inside the processor
@@ -43,6 +55,8 @@ move them to **Done** with the date.
 
 ## Done
 
+- [x] 2026-12-27: Downloads for every system, made and tested by GitHub Actions
+- [x] 2026-12-27: Reading VHDL needs no Bash any more, so it can work on Windows
 - [x] 2026-12-27: The first presses of a game: gaps of 65 to 91 ms instead of 226 to 459
 - [x] 2026-12-27: Open a folder and choose the top entity, reload, and see which files changed
 - [x] 2026-12-27: Work for nothing: logic sleeps while a simple condition is false. Pac-Man on
