@@ -9,10 +9,9 @@ move them to **Done** with the date.
 - [ ] **Pac-Man on many threads and on a GPU.** One core runs 3.8 million clocks/s, 16 threads
       2.9 and an RTX 4060 with CUDA 2.8: predicting costs more than running. Its registers
       depend on each other in one large ring, so no formulas are found for all of them
-- [ ] The first presses of a game can make a short standstill (goal: 33 ms). Longest of 24
-      presses at the very first start: 277 ms in Butterfly-Escape, 106 ms in the ball game.
-      At the next start: 67 ms (its first four presses) and 26 ms
-- [ ] A press shows after 3 pictures; the goal is 2
+- [ ] The first presses of Butterfly-Escape stand still for up to 90 ms (goal: 33 ms), those
+      of the ball game for up to 44 ms
+- [ ] A press shows after 100 ms. 70 ms works on a fast computer: choose it by measuring
 - [ ] Divide the pieces between CPU and GPU by measured speed
 
 ## Warnings and advice
@@ -42,6 +41,7 @@ move them to **Done** with the date.
 
 ## Done
 
+- [x] 2026-12-27: The first presses of a game: gaps of 65 to 91 ms instead of 226 to 459
 - [x] 2026-12-27: Open a folder and choose the top entity, reload, and see which files changed
 - [x] 2026-12-27: Work for nothing: logic sleeps while a simple condition is false. Pac-Man on
       one core: 0.34 to 3.8 million clocks/s

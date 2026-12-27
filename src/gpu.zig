@@ -174,6 +174,12 @@ pub const Gpu = struct {
             inline else => |x| try x.hostMemory(words * 4),
         });
     }
+    /// One word that the computer writes and a running program sees soon.
+    fn flag(g: *const Gpu) !*std.atomic.Value(u32) {
+        return @ptrCast(@alignCast(switch (g.card) {
+            inline else => |x| try x.flag(),
+        }));
+    }
     fn addressOf(g: *const Gpu, p: [*]u8) !Pointer {
         return switch (g.card) {
             inline else => |x| x.addressOf(p),
@@ -282,7 +288,9 @@ pub const Batches = struct {
     spare: [2]std.heap.ArenaAllocator,
     spares: usize = 0,
     /// Set it to make the GPU give up the batch.
-    cancel: *std.atomic.Value(u32),
+    cancel: std.atomic.Value(u32) = .init(0),
+    /// The same for the GPU.  Reading it here could be slow.
+    flag: *std.atomic.Value(u32),
     /// What is different at the start of each piece: words of the value array.
     given_words: std.ArrayList(u32) = .empty,
     given_room: usize = 0,
@@ -350,7 +358,7 @@ pub const Batches = struct {
         if (count == 0) return fail(g.arena, g.problem, "this design with pieces of {d} clocks does not fit in the memory of the GPU", .{clocks});
         const n: usize = count;
 
-        const cancel = std.mem.sliceAsBytes(try g.hostMemory(16));
+        const flag = try g.flag();
         b.* = .{
             .io = io,
             .gpu = g,
@@ -360,7 +368,7 @@ pub const Batches = struct {
             .count = count,
             .length = clocks,
             .sets = undefined,
-            .cancel = @ptrCast(@alignCast(cancel.ptr)),
+            .flag = flag,
             .spare = .{ .init(gpa), .init(gpa) },
             .given = &.{},
             .levels = undefined,
@@ -375,7 +383,7 @@ pub const Batches = struct {
         b.failed = try arena.alloc(u32, n);
         b.base = try arena.alloc(u64, d.words.len);
         b.wrong = try arena.alloc(u64, r.engine.values.len);
-        b.cancel.* = .init(0);
+        b.flag.* = .init(0);
         b.front = try r.clone(arena);
         b.predictor = try .init(io, arena, r, r.compiled, g.problem);
         errdefer b.predictor.deinit();
@@ -406,7 +414,7 @@ pub const Batches = struct {
         };
         for (&b.sets) |*x| {
             x.* = job;
-            x.cancel = try g.addressOf(cancel.ptr);
+            x.cancel = try g.addressOf(@ptrCast(flag));
             x.levels = try g.allocate(n * inputs * 8);
             x.random = try g.allocate(n * 4);
             if (record.samples) x.samples = try g.allocate(n * clocks * 4);
@@ -538,7 +546,14 @@ pub const Batches = struct {
         to.good = good;
     }
 
-    /// Throws away the running batch and the prepared one.  With `cancel` set, the GPU
+    /// Makes the running batch and all later ones useless, or no longer.  Any thread may
+    /// call it.
+    pub fn giveUp(b: *Batches, on: bool) void {
+        b.cancel.store(@intFromBool(on), .monotonic);
+        b.flag.store(@intFromBool(on), .monotonic);
+    }
+
+    /// Throws away the running batch and the prepared one.  After giveUp(), the GPU
     /// stops soon.
     pub fn abandon(b: *Batches) !void {
         if (b.running != null) try b.gpu.wait();

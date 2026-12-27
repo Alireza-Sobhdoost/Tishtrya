@@ -150,7 +150,10 @@ pub const Cuda = struct {
         try g.check(g.driver.cuMemHostAlloc(&p, size, device_map));
         return @as([*]align(8) u8, @ptrCast(@alignCast(p.?)))[0..size];
     }
-    /// The address by which the GPU knows memory from hostMemory().
+    pub fn flag(g: *Cuda) ![*]align(8) u8 {
+        return (try g.hostMemory(8)).ptr;
+    }
+    /// The address by which the GPU knows memory from hostMemory() or flag().
     pub fn addressOf(g: *const Cuda, p: [*]u8) !Pointer {
         var y: Pointer = 0;
         try g.check(g.driver.cuMemHostGetDevicePointer_v2(&y, p, 0));

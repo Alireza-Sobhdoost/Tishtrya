@@ -133,6 +133,58 @@ pub const Predictor = struct {
 
     const most_pulses = 16;
 
+    /// Adds the registers that become themselves plus a fixed number.  Such a counter can
+    /// stand still for long, until a button is pressed.  To learn it only then would take
+    /// time just when somebody watches, and one that stands still costs nearly nothing.
+    pub fn addCounters(p: *Predictor) Allocator.Error!void {
+        const e = p.plain;
+        var scratch: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        const register_of = try arena.alloc(u32, e.values.len);
+        @memset(register_of, nothing);
+        for (e.registers, 0..) |*x, i| @memset(register_of[x.q..][0..engine.wordsFor(x.d.width)], @intCast(i));
+        const sum = try arena.alloc(bool, e.values.len);
+        var found: std.ArrayList(u32) = .empty;
+        for (e.steps, 0..) |*s, number| {
+            if (s.kind != .add and s.kind != .sub) continue;
+            const from = if (s.b.pieces.len == 0) &s.a else if (s.a.pieces.len == 0 and s.kind == .add) &s.b else continue;
+            if (from.width < least_counter) continue;
+            for (from.pieces) |x| {
+                if (register_of[x.word] == nothing) break;
+            } else {
+                // Where the sum goes, if nothing changes it on the way
+                @memset(sum, false);
+                mark(sum, s);
+                for (e.steps[number + 1 ..]) |*t| if (t.kind == .mux or t.kind == .pmux) {
+                    const comes = any(sum, &t.a) or any(sum, &t.b) or for (t.choices) |*o| {
+                        if (any(sum, o)) break true;
+                    } else false;
+                    if (comes) mark(sum, t);
+                };
+                for (from.pieces) |x| {
+                    const r = &e.registers[register_of[x.word]];
+                    if (!r.fleeting and any(sum, &r.d) and !p.runners[register_of[x.word]]) try found.append(arena, register_of[x.word]);
+                }
+            }
+        }
+        // So many are not counters of a game, but its data.
+        if (found.items.len > most_counters) return;
+        for (found.items) |i| p.addRunner(i);
+    }
+
+    const least_counter = 4;
+    const most_counters = 64;
+
+    fn any(marked: []const bool, o: *const engine.Operand) bool {
+        for (o.pieces) |x| if (marked[x.word]) return true;
+        return false;
+    }
+
+    fn mark(marked: []bool, s: *const engine.Step) void {
+        @memset(marked[s.y..][0..engine.wordsFor(s.y_width)], true);
+    }
+
     const nothing = std.math.maxInt(u32);
 
     fn want(wanted: []bool, o: *const engine.Operand) void {
@@ -359,6 +411,8 @@ pub const Watch = struct {
 
     pub fn finish(w: *const Watch, p: *Predictor) void {
         for (w.changes, w.feedback, 0..) |n, feedback, i| if (feedback and n > 1 and !p.plain.registers[i].fleeting) p.addRunner(i);
+        // Without memory it only learns them later.
+        p.addCounters() catch {};
     }
 };
 

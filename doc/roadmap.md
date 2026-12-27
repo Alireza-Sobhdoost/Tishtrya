@@ -502,6 +502,25 @@ Measured with Butterfly-Escape, 600 million clocks with button presses:
 - **AMD**: the driver builds the programs for a Radeon RX 480, RX 7600 and two integrated
   GPUs, without moving registers to memory. Nobody has run them on real hardware yet.
 
+## Measured: the first presses
+
+The longest gap between two pictures in the window, with presses from the start, on an RTX
+4060 Laptop. "Next start" already has what was learned before.
+
+| Game | First start, before | now | Next start, before | now |
+| --- | --- | --- | --- | --- |
+| Butterfly-Escape | 226 to 459 ms | 65 to 91 ms | 85 to 146 ms | 54 to 90 ms |
+| Ball game | 106 ms | 27 to 44 ms | 26 ms | 27 to 28 ms |
+
+Three changes did it: copies no longer wait behind the running pieces (30 ms to 0.6 ms), a
+stopped batch hears it at once (up to 38 ms to 1.3 ms), and counters that stand still are
+predicted from the start. The total speed is the same as before.
+
+- **Tried and dropped:** pressing every button on a hidden copy to learn ahead. It took 3
+  seconds for each button, and the first start stood still for 550 ms.
+- **A press still shows 100 ms late.** 70 ms made the gaps no longer on this computer, but
+  slower ones need the reserve, and always the same time matters more than a short one.
+
 ## Next steps
 
 | Order | What | State |
@@ -511,7 +530,7 @@ Measured with Butterfly-Escape, 600 million clocks with button presses:
 | 3 | MCP and skills, so that AI agents can write hardware with Tishtrya: a thin layer on the same commands | Done |
 | 4 | [Phase 7](#decision-vulkan-for-all-gpus): GPUs of AMD and integrated GPUs | Done |
 | 5 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Done for one core. Threads and GPUs do not help such a game yet: see [TODO.md](../TODO.md) |
-| 6 | The last short standstills: the first presses of a game, and a press that shows after 3 pictures instead of 2. Then Phase 4 is done | Next |
+| 6 | The last short standstills: the first presses of a game. This ends Phase 4 | Done: see [below](#measured-the-first-presses) |
 | 7 | Sound | |
 | – | Phase 5: comparison with a real board | Waits for hardware |
 

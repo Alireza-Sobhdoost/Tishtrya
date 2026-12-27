@@ -100,6 +100,9 @@ const any_write = 0x10000;
 // Queues
 const compute = 2;
 const transfer = 4;
+const video_decode = 0x20;
+const video_encode = 0x40;
+const optical_flow = 0x100;
 // Memory
 const on_gpu = 1;
 const visible = 2;
@@ -444,7 +447,9 @@ pub const Vulkan = struct {
         // For copies, another family if possible, then another queue, then the same.
         v.copies.family = v.work.family;
         for (families[0..count], 0..) |*q, i| if (i != v.work.family and q.flags & (transfer | compute | graphics) != 0) {
-            // Video queues do not count, and one that only copies is best.
+            // Queues for video can copy too, but wait for the calculations.
+            if (q.flags & (video_decode | video_encode | optical_flow) != 0) continue;
+            // One that only copies is best.
             if (v.copies.family == v.work.family or q.flags & (compute | graphics) == 0) v.copies.family = @intCast(i);
         };
         const same = v.copies.family == v.work.family;
@@ -544,7 +549,13 @@ pub const Vulkan = struct {
         const m = try v.newMemory(size, &.{ visible | coherent | cached, visible | coherent });
         return @alignCast(m.host.?[0..size]);
     }
-    /// The address by which the GPU knows memory from hostMemory().
+    /// A program that runs may never see a change in the memory of the computer: on NVIDIA it
+    /// keeps a copy.  Its own memory is seen at once.
+    pub fn flag(v: *Vulkan) ![*]align(8) u8 {
+        const m = try v.newMemory(8, &.{ on_gpu | visible | coherent, visible | coherent });
+        return @alignCast(m.host.?);
+    }
+    /// The address by which the GPU knows memory from hostMemory() or flag().
     pub fn addressOf(v: *const Vulkan, p: [*]const u8) Pointer {
         const m, const offset = v.hostAt(p).?;
         return m.address + offset;

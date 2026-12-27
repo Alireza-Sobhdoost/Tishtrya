@@ -118,7 +118,7 @@ pub const Ahead = struct {
     pub fn destroy(a: *Ahead) void {
         a.lock.lockUncancelable(a.io);
         a.quit = true;
-        a.batches.cancel.store(1, .monotonic);
+        a.batches.giveUp(true);
         a.lock.unlock(a.io);
         a.for_thread.signal(a.io);
         a.thread.join();
@@ -177,7 +177,7 @@ pub const Ahead = struct {
         if (a.phase == .failed) return;
         a.phase = .idle;
         a.ready = 0;
-        a.batches.cancel.store(1, .monotonic);
+        a.batches.giveUp(true);
     }
 
     fn leave(a: *Ahead, r: *const Run, clock: u64) u64 {
@@ -207,7 +207,7 @@ pub const Ahead = struct {
         a.head = 0;
         a.ready = 0;
         a.phase = .running;
-        a.batches.cancel.store(1, .monotonic); // until the thread has seen it
+        a.batches.giveUp(true); // until the thread has seen it
         a.for_thread.signal(a.io);
     }
 
@@ -323,7 +323,7 @@ pub const Ahead = struct {
                 started = a.start;
                 pieces.copyState(&b.front, &a.base);
                 b.clock = a.base_clock;
-                b.cancel.store(0, .monotonic);
+                b.giveUp(false);
             }
             const batch = &a.slots[(a.head + a.ready) % buffers];
             const steady = a.steady;
@@ -363,6 +363,8 @@ pub const Ahead = struct {
         a.gained += clocks;
         a.spent += nanoseconds;
         if (a.tried < judged and (a.tried < judged_early or a.spent < judged_after)) return;
+        // A small copy that knows more is nearly ready, and then it can be much faster.
+        if (a.batches.predictor.outdated and a.spent < judged_after) return;
         const cpu = a.cpu.load(.monotonic);
         const slow = cpu != 0 and @divTrunc(a.spent * 1000, a.gained) > cpu;
         a.tried = 0;

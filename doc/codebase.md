@@ -565,6 +565,9 @@ both set and reset, and divisions wider than 64 bits are refused.
 - **Which registers run?** First those that others wait for and that change more than
   once in 4,096 clocks. Later also every register that was wrong three times. With it
   come the single bits it listens to, often pulses of one clock.
+- **Counters that stand still run too** (`addCounters`): registers of 4 bits or more that
+  only become themselves plus or minus a constant. Many begin to count at the first press,
+  and so nobody has to be wrong first. If a design has more than 64, none is added.
 - A wrong choice changes the speed, never the result, because every prediction is
   checked.
 - **At the end, `learned.zig` writes the runners down**, up to 256 of them, in
@@ -731,7 +734,8 @@ times as fast. NVIDIA is a tenth faster with plain addresses.
 
 **Memory of the computer.** Where the computer can reach the memory of the GPU, as with a
 GPU inside the processor, nothing is copied. Otherwise copies go through a queue of their
-own while the pieces run.
+own while the pieces run. It must be a queue for copies: those for video or optical flow can
+copy as well, but on NVIDIA they waited 30 ms behind the pieces.
 
 - **The state of a design** is about 5 KB for each piece of Butterfly-Escape. A value of
   8 bits takes one byte, and values that are used together lie together.
@@ -782,7 +786,7 @@ own while the pieces run.
  batch 4 ─► buffer 4
  all full: waits
             ◄─────────────────────── an input changed, or a jump: start again from here
- gives up its batch in about 2 ms
+ gives up its batch in 1 to 2 ms
  window: one wave per batch, with 64, 128, 256 or 400 clocks per piece
 ```
 
@@ -794,6 +798,9 @@ own while the pieces run.
 - **After a press or a wrong prediction the first batch is short**, 64 clocks per piece.
   Its predictions are wrong most often, and this way that is known after about 9 ms
   instead of 25.
+- **A stopped batch hears it at once.** The word that says "stop" lies in the memory of the
+  GPU itself (`flag()` in `vulkan.zig`), where each piece reads it quickly. Before, stopping
+  took up to 38 ms.
 - **Nobody waits for a formula that takes long to learn.** That register is held: a jump
   leaves it as it is. If this is wrong three times, the next small copy learns it in the
   background.
