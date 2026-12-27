@@ -189,8 +189,11 @@ fn same(a: []const u8, b: []const u8) bool {
 
 /// Pressed for as long as it is held, like a real one.
 fn push(ui: *Ui, name: []const u8, does: []const u8, i: usize) void {
+    // Beside the waves there is less room, and five buttons should stay in one row.
+    const tight = ui.now.page != .board;
+    const side: f32 = if (tight) 6 else 10;
     var b: dvui.ButtonWidget = undefined;
-    b.init(@src(), .{}, .{ .id_extra = i, .tag = name, .margin = .{ .w = 10, .y = 3, .h = 3 }, .padding = .{ .x = 10, .w = 10, .y = 5, .h = 5 }, .min_size_content = .{ .w = look.em(46), .h = look.em(36) }, .border = .all(1), .color_border = look.plain(if (ui.view.controls[i]) look.c.chosen else look.c.edge) });
+    b.init(@src(), .{}, .{ .id_extra = i, .tag = name, .margin = .{ .w = if (tight) 6 else 10, .y = 3, .h = 3 }, .padding = .{ .x = side, .w = side, .y = 5, .h = 5 }, .min_size_content = .{ .w = look.em(if (tight) 42 else 46), .h = look.em(36) }, .border = .all(1), .color_border = look.plain(if (ui.view.controls[i]) look.c.chosen else look.c.edge) });
     defer b.deinit();
     b.processEvents();
     var opts = b.style();

@@ -154,6 +154,10 @@ pub const Formulas = struct {
     holds: bool = false,
     /// The same for groups that take long to learn.
     hurried: bool = false,
+    /// Clocks that were watched, less those that were jumped over.
+    watched: u64 = 0,
+    /// Watching costs more than running the small copy.  So after so many it ends.
+    most_watched: u64 = std.math.maxInt(u64),
     /// Step this many clocks before the next jump.
     walk: u64 = 0,
     jumps: u64 = 0,
@@ -626,7 +630,8 @@ pub const Formulas = struct {
     /// Call it after every clock of the small copy.  `clock` is the next one.
     pub fn look(f: *Formulas, e: *const Engine, clock: u64) !void {
         if (f.walk > 0) f.walk -= 1;
-        if (f.ready or f.hopeless) return;
+        if (f.ready or f.hopeless or f.gaveUp()) return;
+        f.watched += 1;
         var all = true;
         next: for (f.groups) |*g| {
             // forget() may have been called for another group.
@@ -668,6 +673,11 @@ pub const Formulas = struct {
             g.learning = false;
         };
         f.ready = all;
+    }
+
+    /// Whether it was watched for so long that there is no hope for this design.
+    pub fn gaveUp(f: *const Formulas) bool {
+        return !f.ready and f.watched >= f.most_watched;
     }
 
     fn startLearning(f: *Formulas, g: *Group, state: u64, clock: u64) !void {

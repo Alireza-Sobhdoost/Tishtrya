@@ -26,6 +26,7 @@ Tishtrya/
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
 │   ├── cuts.zig          decides where that code is cut into groups
+│   ├── gates.zig         lets logic sleep while a simple condition is false
 │   ├── predict.zig       predicts the state many clocks ahead
 │   ├── learned.zig       keeps for the next start which registers to predict
 │   ├── formulas.zig      jumps over clocks, so that predicting is quick
@@ -113,7 +114,7 @@ Tishtrya/
     ├── tb.vhd            drives a design in GHDL
     ├── sim.zig           drives a design in Verilator
     ├── verilator_glue.cpp
-    ├── designs/          six small VHDL designs
+    ├── designs/          seven small VHDL designs
     ├── gpu/              CPU and GPU models of two of them
     └── build/            generated, not in git
 ```
@@ -159,6 +160,7 @@ Tishtrya/
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
 | `src/compile.zig` | Zig | Writes the design as Zig code, builds it with the Zig compiler and hands it to the engine |
 | `src/cuts.zig` | Zig | Records at which moments each step runs, and finds the cheapest places to cut the steps into groups. Used by `compile.zig` |
+| `src/gates.zig` | Zig | Finds simple conditions that many registers share. While one is false, nothing behind it is calculated. Used by `compile.zig`, `shader.zig` and `cuda.zig` |
 | `src/predict.zig` | Zig | Predicts the state of a design many clocks ahead, checks it, and learns which registers to predict. |
 | `src/learned.zig` | Zig | Writes the runners of `predict.zig` to a file in the cache folder, and reads them at the next start. Used by `pieces.zig` and `gpu.zig` |
 | `src/formulas.zig` | Zig | Finds a formula for each register that `predict.zig` runs: counters, periods, random generators. Then a prediction jumps instead of running every clock |
@@ -487,7 +489,7 @@ code and the processor, so an unchanged design is built only once.
 - The steps keep their order, because it follows the chains of logic. Sorting them by
   when they change was slower.
 - `--group N` is the most steps that a group can have.
-- The small copies of `predict.zig` have no recording. Their groups are all equal.
+- The small copies of `predict.zig` are recorded too, for 4096 clocks from the start.
 
 Wide numbers made of many bits are put together word by word (`op.join`). At their
 full width, the Zig compiler needed 28 seconds and sometimes more than 11 GB for
@@ -506,6 +508,27 @@ input, so steps that only feed such inputs are *lazy*:
                          no   leave the mark
                          yes  run the marked groups it needs, then read
 ```
+
+**Gates** (`gates.zig`) let even the conditions of registers sleep:
+
+```
+ if state = MAKE_MAZE and wall(x + random) = '0' then maze(...) <= '1'
+    └── simple, often false     └── busy: changes in every clock
+
+ clock edge ──► is the gate open (state = MAKE_MAZE)?
+                  no   none of these registers changes: skip their conditions and logic
+                  yes  calculate the conditions, then the inputs of the registers
+```
+
+- A condition "a and b and c" is taken apart. Parts with at most 8 steps behind them,
+  shared by at least 8 registers, can be a gate.
+- The recording of the first 4096 clocks says how often each part held. Each register
+  follows the part that held least often. A part that held two thirds of the time or more
+  is no gate, because asking it would only cost time.
+- So a design that is busy with something for its first 4096 clocks can miss a gate. That
+  costs speed, never a wrong result.
+- Pac-Man, one core: 2476 → 338 of 7886 steps per clock, 0.34 → 3.8 million clocks per
+  second. Butterfly-Escape has nothing to gain here and stays as it was.
 
 Limits: values are 0 or 1, and undefined becomes 0. Latches, registers with
 both set and reset, and divisions wider than 64 bits are refused.
@@ -601,6 +624,10 @@ watches it run, finds formulas, and then jumps.
                    wrong three times on the CPU: the small copy runs every clock
                    (on the GPU: see `ahead.zig`)
 ```
+
+- **Watching ends.** It costs more than running the small copy. After 8 million clocks
+  that no jump has paid back, the small copy just runs. A design such as Pac-Man, where
+  everything depends on everything, never gets formulas for all its registers.
 
 - **A counter must stop in time.** `timer >= 833333` does something new at 833,333. The
   logic is searched for all numbers that a counter is compared with. A jump ends just
@@ -760,9 +787,12 @@ own while the pieces run.
 - **Nobody waits for a formula that takes long to learn.** That register is held: a jump
   leaves it as it is. If this is wrong three times, the next small copy learns it in the
   background.
-- **When it does not pay**: after every 6 batches their speed is compared with the CPU. If
-  the GPU was slower, it rests for a quarter of a second, then for half a second, up to a
-  minute, and the CPU goes on. With `--threads N` it never rests, so tests always use it.
+- **When it does not pay**: after every 6 batches their speed is compared with the CPU,
+  or after 3 if they took more than half a second. If the GPU was slower, it rests for a
+  quarter of a second, then for half a second, up to a minute, and the CPU goes on. With
+  `--threads N` it never rests, so tests always use it.
+- **A window that got nothing for 300 ms goes on with the CPU** until a batch is ready. The
+  batch stays right, because the design does the same on both.
 
 ### How `player.zig` keeps the time steady
 

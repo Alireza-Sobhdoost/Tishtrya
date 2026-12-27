@@ -287,97 +287,133 @@ const Writer = struct {
 
     fn banks(w: *Writer, name: []const u8, clock: usize, rising: bool) !void {
         const c = w.c;
-        const e = w.e;
-        try w.w.print("static __device__ __noinline__ Active read_{s}{d}(const Values v, const Values pending, Active a) {{\n", .{ name, clock });
-        for (c.banks.items) |*bank| {
-            if (bank.clock != clock or bank.rising != rising) continue;
-            const outer = c.newScope();
-            const inner = c.newScope();
-            try w.w.writeAll("    {\n");
-            if (bank.write) |i| {
-                const p = &e.writes[i];
-                const width = p.data.width;
-                const words = engine.wordsFor(width);
-                try w.names(&p.enable, outer, outer);
-                try w.w.print("    const T<{d}> enable = ", .{width});
-                try w.operand(&p.enable);
-                try w.w.print(";\n    store<{d}>(pending, {d}, enable);\n    if (nz(enable)) {{\n", .{ width, w.pending.at(p.pending + 1 + words, width) });
-                try w.demand(bank);
-                try w.names(&p.address, inner, outer);
-                try w.names(&p.data, inner, outer);
-                try w.w.print("    store<64>(pending, {d}, ", .{w.pending.at(p.pending, 64)});
-                try w.low(&p.address);
-                try w.w.print(");\n    store<{d}>(pending, {d}, ", .{ width, w.pending.at(p.pending + 1, width) });
-                try w.operand(&p.data);
-                try w.w.writeAll(");\n    }\n    }\n");
-                continue;
-            }
-            const first = &e.registers[bank.registers.items[0]];
-            const sync = if (first.enable_first) null else first.sync_reset;
-            for ([_]?engine.Level{ first.async_reset, first.enable, sync }) |x| if (x) |*l| try w.names(&l.from, outer, outer);
-            try w.w.writeAll("    const bool due = ");
-            if (first.async_reset) |*l| try w.level(l, false) else try w.w.writeAll("true");
-            if (first.enable) |*l| {
-                try w.w.writeAll(" && (");
-                try w.level(l, true);
-                if (sync) |*x| {
-                    try w.w.writeAll(" || ");
-                    try w.level(x, true);
-                }
-                try w.w.writeAll(")");
-            }
-            try w.w.print(";\n    store<1>(pending, {d}, due);\n    if (due) {{\n", .{w.pending.at(bank.due_word, 1)});
-            try w.demand(bank);
-            for (bank.registers.items) |i| {
-                const r = &e.registers[i];
-                try w.names(&r.d, inner, outer);
-                if (r.sync_reset) |*l| try w.names(&l.from, inner, outer);
-                try w.w.print("    store<{d}>(pending, {d}, ", .{ r.d.width, w.pending.at(r.pending, r.d.width) });
-                if (r.sync_reset) |*l| {
-                    try w.level(l, true);
-                    try w.w.print(" ? T<{d}>(", .{r.d.width});
-                    try w.number(r.d.width, r.reset_value);
-                    try w.w.print(") : T<{d}>(", .{r.d.width});
-                    try w.operand(&r.d);
-                    try w.w.writeAll("));\n");
-                    continue;
-                }
-                try w.operand(&r.d);
-                try w.w.writeAll(");\n");
-            }
-            try w.w.writeAll("    }\n    }\n");
-        }
-        try w.w.writeAll("    return a;\n}\n");
+        const all = try c.rows(clock, rising);
+        for (all) |*row| if (row.gate) |g| {
+            try w.w.print("static __device__ __noinline__ Active read_gate{d}(const Values v, const Values pending, Active a) {{\n", .{g.word});
+            try w.demand(try c.conditionNeeds(row.banks));
+            for (row.banks) |*bank| try w.read(bank);
+            try w.w.print("    return a;\n}}\nD bool write_gate{d}(const Values& v, const Values& pending, Active& a) {{\n    bool changed = false;\n", .{g.word});
+            for (row.banks) |*bank| try w.give(bank);
+            try w.w.writeAll("    return changed;\n}\n");
+        };
 
-        try w.w.print("D bool write_{s}{d}(const Values& v, const Values& pending, Active& a) {{\n    bool changed = false;\n", .{ name, clock });
-        for (c.banks.items) |*bank| {
-            if (bank.clock != clock or bank.rising != rising) continue;
-            if (bank.write) |i| {
-                const p = &e.writes[i];
-                const m = &e.memories[p.memory];
-                const enable = w.pending.at(p.pending + 1 + engine.wordsFor(m.width), m.width);
-                try w.w.print("    if (write<{d}>(v, MEMORY{d}, {d}, {d}, load<64>(pending, {d}), load<{d}>(pending, {d}), load<{d}>(pending, {d}))) {{ changed = true;", .{
-                    m.width, p.memory,                             m.size,  m.offset, w.pending.at(p.pending, 64),
-                    m.width, w.pending.at(p.pending + 1, m.width), m.width, enable,
-                });
-                try w.wake(try c.groupsOf(m.readers), none);
-                try w.w.writeAll(" }\n");
+        try w.w.print("static __device__ __noinline__ Active read_{s}{d}(const Values v, const Values pending, Active a) {{\n", .{ name, clock });
+        for (all) |*row| {
+            const g = row.gate orelse {
+                for (row.banks) |*bank| try w.read(bank);
                 continue;
+            };
+            const scope = c.newScope();
+            try w.w.writeAll("    {\n");
+            for (g.parts) |*l| try w.names(&l.from, scope, scope);
+            if (g.reset) |*l| try w.names(&l.from, scope, scope);
+            try w.w.writeAll("    const bool open = (");
+            for (g.parts, 0..) |*l, i| {
+                if (i != 0) try w.w.writeAll(" && ");
+                try w.level(l, true);
             }
-            try w.w.print("    if (load<1>(pending, {d})) {{\n", .{w.pending.at(bank.due_word, 1)});
-            for (bank.registers.items) |i| {
-                const r = &e.registers[i];
-                try w.w.print("    if (store<{d}>(v, {d}, load<{d}>(pending, {d}))) {{ changed = true;", .{ r.d.width, w.values.at(r.q, r.d.width), r.d.width, w.pending.at(r.pending, r.d.width) });
-                try w.wake(c.group_users[r.slot], none);
-                try w.w.writeAll(" }\n");
+            try w.w.writeAll(")");
+            if (g.reset) |*l| {
+                try w.w.writeAll(" || ");
+                try w.level(l, true);
             }
-            try w.w.writeAll("    }\n");
+            try w.w.print(";\n    store<1>(pending, {d}, open);\n    if (open) a = read_gate{d}(v, pending, a);\n    }}\n", .{ w.pending.at(g.word, 1), g.word });
         }
+        try w.w.print("    return a;\n}}\n\nD bool write_{s}{d}(const Values& v, const Values& pending, Active& a) {{\n    bool changed = false;\n", .{ name, clock });
+        for (all) |*row| if (row.gate) |g|
+            try w.w.print("    if (load<1>(pending, {d})) changed = write_gate{d}(v, pending, a) || changed;\n", .{ w.pending.at(g.word, 1), g.word })
+        else for (row.banks) |*bank| try w.give(bank);
         try w.w.writeAll("    return changed;\n}\n");
     }
 
-    fn demand(w: *Writer, bank: *const Compiler.Bank) !void {
-        const masks = try w.c.needs(bank);
+    /// Code by which a bank takes its inputs, if it is due.
+    fn read(w: *Writer, bank: *const Compiler.Bank) !void {
+        const c = w.c;
+        const e = w.e;
+        const outer = c.newScope();
+        const inner = c.newScope();
+        try w.w.writeAll("    {\n");
+        if (bank.write) |i| {
+            const p = &e.writes[i];
+            const width = p.data.width;
+            const words = engine.wordsFor(width);
+            try w.names(&p.enable, outer, outer);
+            try w.w.print("    const T<{d}> enable = ", .{width});
+            try w.operand(&p.enable);
+            try w.w.print(";\n    store<{d}>(pending, {d}, enable);\n    if (nz(enable)) {{\n", .{ width, w.pending.at(p.pending + 1 + words, width) });
+            try w.demand(try c.needs(bank));
+            try w.names(&p.address, inner, outer);
+            try w.names(&p.data, inner, outer);
+            try w.w.print("    store<64>(pending, {d}, ", .{w.pending.at(p.pending, 64)});
+            try w.low(&p.address);
+            try w.w.print(");\n    store<{d}>(pending, {d}, ", .{ width, w.pending.at(p.pending + 1, width) });
+            try w.operand(&p.data);
+            try w.w.writeAll(");\n    }\n    }\n");
+            return;
+        }
+        const first = &e.registers[bank.registers.items[0]];
+        const sync = if (first.enable_first) null else first.sync_reset;
+        for ([_]?engine.Level{ first.async_reset, first.enable, sync }) |x| if (x) |*l| try w.names(&l.from, outer, outer);
+        try w.w.writeAll("    const bool due = ");
+        if (first.async_reset) |*l| try w.level(l, false) else try w.w.writeAll("true");
+        if (first.enable) |*l| {
+            try w.w.writeAll(" && (");
+            try w.level(l, true);
+            if (sync) |*x| {
+                try w.w.writeAll(" || ");
+                try w.level(x, true);
+            }
+            try w.w.writeAll(")");
+        }
+        try w.w.print(";\n    store<1>(pending, {d}, due);\n    if (due) {{\n", .{w.pending.at(bank.due_word, 1)});
+        try w.demand(try c.needs(bank));
+        for (bank.registers.items) |i| {
+            const r = &e.registers[i];
+            try w.names(&r.d, inner, outer);
+            if (r.sync_reset) |*l| try w.names(&l.from, inner, outer);
+            try w.w.print("    store<{d}>(pending, {d}, ", .{ r.d.width, w.pending.at(r.pending, r.d.width) });
+            if (r.sync_reset) |*l| {
+                try w.level(l, true);
+                try w.w.print(" ? T<{d}>(", .{r.d.width});
+                try w.number(r.d.width, r.reset_value);
+                try w.w.print(") : T<{d}>(", .{r.d.width});
+                try w.operand(&r.d);
+                try w.w.writeAll("));\n");
+                continue;
+            }
+            try w.operand(&r.d);
+            try w.w.writeAll(");\n");
+        }
+        try w.w.writeAll("    }\n    }\n");
+    }
+
+    /// Code by which it changes.
+    fn give(w: *Writer, bank: *const Compiler.Bank) !void {
+        const c = w.c;
+        const e = w.e;
+        if (bank.write) |i| {
+            const p = &e.writes[i];
+            const m = &e.memories[p.memory];
+            const enable = w.pending.at(p.pending + 1 + engine.wordsFor(m.width), m.width);
+            try w.w.print("    if (write<{d}>(v, MEMORY{d}, {d}, {d}, load<64>(pending, {d}), load<{d}>(pending, {d}), load<{d}>(pending, {d}))) {{ changed = true;", .{
+                m.width, p.memory,                             m.size,  m.offset, w.pending.at(p.pending, 64),
+                m.width, w.pending.at(p.pending + 1, m.width), m.width, enable,
+            });
+            try w.wake(try c.groupsOf(m.readers), none);
+            try w.w.writeAll(" }\n");
+            return;
+        }
+        try w.w.print("    if (load<1>(pending, {d})) {{\n", .{w.pending.at(bank.due_word, 1)});
+        for (bank.registers.items) |i| {
+            const r = &e.registers[i];
+            try w.w.print("    if (store<{d}>(v, {d}, load<{d}>(pending, {d}))) {{ changed = true;", .{ r.d.width, w.values.at(r.q, r.d.width), r.d.width, w.pending.at(r.pending, r.d.width) });
+            try w.wake(c.group_users[r.slot], none);
+            try w.w.writeAll(" }\n");
+        }
+        try w.w.writeAll("    }\n");
+    }
+
+    fn demand(w: *Writer, masks: Compiler.Masks) !void {
         for (masks.keys(), masks.values()) |word, mask| try w.w.print("    if (a.w[{d}] & 0x{x}ull) a = demand{d}(v, a, 0x{x}ull);\n", .{ word, mask, word, mask });
     }
 

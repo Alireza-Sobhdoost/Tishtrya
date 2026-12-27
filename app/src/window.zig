@@ -489,7 +489,8 @@ pub const Ui = struct {
             defer under.deinit();
             _ = dvui.spacer(@src(), .{ .min_size_content = .height(look.em(47)) });
             look.text(@src(), x[2], .{ .font = look.smallStrong(), .color = ink, .x = 0.5, .wide = true });
-            b.drawFocus();
+            // The doorway already shows which one was clicked last.
+            if (!on) b.drawFocus();
             if (b.clicked()) ui.host.later(.{ .do = "show", .page = @tagName(x[0]) });
         }
     }

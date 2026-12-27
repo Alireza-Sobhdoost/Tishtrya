@@ -510,8 +510,8 @@ Measured with Butterfly-Escape, 600 million clocks with button presses:
 | 2 | Phase 6: one app for everything, as a window and as a command line, with a better screen and waveforms | Done |
 | 3 | MCP and skills, so that AI agents can write hardware with Tishtrya: a thin layer on the same commands | Done |
 | 4 | [Phase 7](#decision-vulkan-for-all-gpus): GPUs of AMD and integrated GPUs | Done |
-| 5 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Next. Tried out: see [TODO.md](../TODO.md) |
-| 6 | The last short standstills: the first presses of a game, and a press that shows after 3 pictures instead of 2. Then Phase 4 is done | |
+| 5 | Work for nothing: logic that is calculated in every clock although nobody needs the result | Done for one core. Threads and GPUs do not help such a game yet: see [TODO.md](../TODO.md) |
+| 6 | The last short standstills: the first presses of a game, and a press that shows after 3 pictures instead of 2. Then Phase 4 is done | Next |
 | 7 | Sound | |
 | – | Phase 5: comparison with a real board | Waits for hardware |
 

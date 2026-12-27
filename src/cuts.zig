@@ -18,6 +18,8 @@ pub const Record = struct {
     ran: []u64,
     words: usize,
     moment: usize = 0,
+    /// For gates.zig: at how many of the moments each simple part of a condition held.
+    held: []const u32 = &.{},
 
     pub const most_moments = 1 << 12;
     /// Large designs record fewer moments.
@@ -43,11 +45,11 @@ pub const Record = struct {
     }
 };
 
-/// What running a group costs, compared to one step.  Measured with
-/// Butterfly-Escape; the best cuts change little when these do.
-const group_cost = 20;
-const load_cost = 4;
-const store_cost = 8;
+/// What running a group costs, compared to one step.  Measured with Pac-Man and
+/// Butterfly-Escape.
+const group_cost = 40;
+const load_cost = 8;
+const store_cost = 16;
 /// Added to how often a group runs, so that steps that never ran are not free.
 const at_least = 0.0005;
 

@@ -1,0 +1,24 @@
+dut: 480 cells, 12 logic levels
+  clock clk: 100 registers and memories
+
+                                feedback  feed-forward
+  steps per clock                    374             6
+  LUTs (high estimate)              3328          1962
+  DSP blocks (estimate)                0             0
+  register bits                      374            32
+  RAM bits                             0             0
+  ROM bits                             0             0
+  depth (levels)                      12             3
+  width, widest level                 92             3
+  width, average                    31.2           2.0
+  slack                          1 clock      no limit
+
+  Feedback to feed-forward: 332 bits per clock
+       128  levels
+       128  marks
+        64  maze
+         6  ticks
+         6  last
+
+  output            bits   depth     feed-forward LUTs    DSPs
+  q                   32      12                  1962       0

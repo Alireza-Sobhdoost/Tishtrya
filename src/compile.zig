@@ -17,6 +17,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const nl = @import("netlist.zig");
 const cuts = @import("cuts.zig");
+const gates = @import("gates.zig");
 const engine = @import("engine.zig");
 const Engine = engine.Engine;
 const Operand = engine.Operand;
@@ -148,11 +149,17 @@ pub const Compiler = struct {
     /// Pending word that counts the lazy steps, for the statistics.
     lazy_steps: u32 = 0,
     banks: std.ArrayList(Bank) = .empty,
+    /// Conditions that keep whole rows of banks from being calculated, see gates.zig.
+    gates: []const gates.Gate = &.{},
     /// Where a new group must start in `order`.
     cuts: std.ArrayList(usize) = .empty,
     /// Steps and groups before this are always calculated, the rest is lazy.
     eager_steps: usize = 0,
     eager_groups: u32 = 0,
+    /// The first lazy ones, up to here, are the conditions behind gates.  These groups end
+    /// with a whole word of active bits, like the eager ones.
+    condition_steps: usize = 0,
+    condition_groups: u32 = 0,
 
     const Value = struct {
         first: u32 = none,
@@ -165,11 +172,20 @@ pub const Compiler = struct {
         named_in: u32 = 0,
     };
 
+    /// The simple parts of conditions, to be watched for a record.
+    pub fn simpleParts(arena: Allocator, e: *const Engine) ![]const engine.Level {
+        var c: Compiler = .{ .arena = arena, .e = e, .out = .init(arena), .pending = 0 };
+        try c.findValues();
+        try c.makeBanks();
+        return gates.watch(&c);
+    }
+
     /// Everything but the code itself.  cuda.zig uses this too.
     pub fn prepare(arena: Allocator, e: *const Engine, record: ?*const cuts.Record, most: u32) !Compiler {
         var c: Compiler = .{ .arena = arena, .e = e, .out = .init(arena), .pending = @intCast(e.pending.len) };
         try c.findValues();
         try c.makeBanks();
+        try gates.find(&c, record);
         try c.sortSteps();
         try c.makeGroups(most, if (record) |r| try c.chooseCuts(r, most) else null);
         return c;
@@ -204,7 +220,26 @@ pub const Compiler = struct {
         due: []const u8 = "",
         /// Pending word that remembers it.
         due_word: u32 = 0,
+        /// Its number in `gates`.  Banks with the same one are next to each other.
+        gate: u32 = none,
     };
+
+    /// The banks of one clock edge that have the same gate, or none.
+    pub const Row = struct { gate: ?*const gates.Gate, banks: []Bank, first: usize };
+
+    pub fn rows(c: *const Compiler, clock: usize, rising: bool) ![]const Row {
+        var list: std.ArrayList(Row) = .empty;
+        const all = c.banks.items;
+        var from: usize = 0;
+        while (from < all.len) {
+            var to = from + 1;
+            while (to < all.len and all[to].gate == all[from].gate and all[to].clock == all[from].clock and all[to].rising == all[from].rising) to += 1;
+            if (all[from].clock == clock and all[from].rising == rising)
+                try list.append(c.arena, .{ .gate = if (all[from].gate == none) null else &c.gates[all[from].gate], .banks = all[from..to], .first = from });
+            from = to;
+        }
+        return list.items;
+    }
 
     fn makeBanks(c: *Compiler) !void {
         const e = c.e;
@@ -242,11 +277,19 @@ pub const Compiler = struct {
         @memset(seen, false);
         // Always needed: whatever decides if and when something happens.
         for (e.clocks) |*k| try c.keep(&k.from, seen);
-        for (e.registers) |*r| for ([_]?engine.Level{ r.enable, r.sync_reset, r.async_reset }) |level| if (level) |l| try c.keep(&l.from, seen);
+        for (e.registers) |*r| for ([_]?engine.Level{ r.sync_reset, r.async_reset }) |level| if (level) |l| try c.keep(&l.from, seen);
+        for (c.banks.items) |*b| if (b.gate == none and b.write == null) if (e.registers[b.registers.items[0]].enable) |*l| try c.keep(&l.from, seen);
+        for (c.gates) |*g| for (g.parts) |*l| try c.keep(&l.from, seen);
         for (e.registers) |*r| if (r.load) |*o| try c.keep(o, seen);
         for (e.writes) |*w| try c.keep(&w.enable, seen);
         for (e.outputs) |*p| try c.keep(&p.value, seen);
         c.eager_steps = c.order.items.len;
+        // Then the conditions behind each gate, needed only while it is open.
+        for (c.gates, 0..) |_, gate| {
+            try c.cuts.append(c.arena, c.order.items.len);
+            for (c.banks.items) |*b| if (b.gate == gate) try c.keep(&e.registers[b.registers.items[0]].enable.?.from, seen);
+        }
+        c.condition_steps = c.order.items.len;
         for (c.banks.items) |*b| {
             try c.cuts.append(c.arena, c.order.items.len);
             for (b.registers.items) |i| try c.keep(&e.registers[i].d, seen);
@@ -254,16 +297,29 @@ pub const Compiler = struct {
         }
     }
 
+    pub const Masks = std.AutoArrayHashMapUnmanaged(u32, u64);
+
     /// The lazy groups that must be up to date before this bank reads.
-    pub fn needs(c: *Compiler, b: *const Bank) !std.AutoArrayHashMapUnmanaged(u32, u64) {
+    pub fn needs(c: *Compiler, b: *const Bank) !Masks {
+        var stack: std.ArrayList(u32) = .empty;
+        for (b.registers.items) |i| try c.pushSteps(&stack, &c.e.registers[i].d);
+        if (b.write) |i| for ([_]*const Operand{ &c.e.writes[i].address, &c.e.writes[i].data }) |o| try c.pushSteps(&stack, o);
+        return c.groupsBehind(&stack);
+    }
+
+    /// The same before anybody asks which banks behind an open gate take their inputs.
+    pub fn conditionNeeds(c: *Compiler, banks: []const Bank) !Masks {
+        var stack: std.ArrayList(u32) = .empty;
+        for (banks) |*b| try c.pushSteps(&stack, &c.e.registers[b.registers.items[0]].enable.?.from);
+        return c.groupsBehind(&stack);
+    }
+
+    fn groupsBehind(c: *Compiler, stack: *std.ArrayList(u32)) !Masks {
         const e = c.e;
         const seen = try c.arena.alloc(bool, e.steps.len);
         defer c.arena.free(seen);
         @memset(seen, false);
-        var stack: std.ArrayList(u32) = .empty;
-        for (b.registers.items) |i| try c.pushSteps(&stack, &e.registers[i].d);
-        if (b.write) |i| for ([_]*const Operand{ &e.writes[i].address, &e.writes[i].data }) |o| try c.pushSteps(&stack, o);
-        var masks: std.AutoArrayHashMapUnmanaged(u32, u64) = .empty;
+        var masks: Masks = .empty;
         while (stack.pop()) |step| {
             const group = c.group_of[step];
             // whatever an eager step needs is eager too
@@ -272,7 +328,7 @@ pub const Compiler = struct {
             const mask = try masks.getOrPutValue(c.arena, group / 64, 0);
             mask.value_ptr.* |= @as(u64, 1) << @intCast(group % 64);
             var operands: Operands = .{ .step = &e.steps[step] };
-            while (operands.next()) |o| try c.pushSteps(&stack, o);
+            while (operands.next()) |o| try c.pushSteps(stack, o);
         }
         // Lower groups first: they can wake higher ones.
         const Sort = struct {
@@ -285,7 +341,7 @@ pub const Compiler = struct {
         return masks;
     }
 
-    fn pushSteps(c: *Compiler, stack: *std.ArrayList(u32), o: *const Operand) !void {
+    pub fn pushSteps(c: *Compiler, stack: *std.ArrayList(u32), o: *const Operand) !void {
         for (o.pieces) |*p| {
             const step = c.valueOf(p).step;
             if (step != none) try stack.append(c.arena, step);
@@ -371,7 +427,9 @@ pub const Compiler = struct {
         for (e.outputs) |*p| kept(c, &p.value, place, last_use);
         const must = try c.arena.alloc(bool, n);
         @memset(must, false);
-        if (c.eager_steps < n) must[c.eager_steps] = true;
+        for ([_]usize{ c.eager_steps, c.condition_steps }) |i| if (i < n) {
+            must[i] = true;
+        };
         for (c.cuts.items) |i| if (i < n) {
             must[i] = true;
         };
@@ -384,7 +442,11 @@ pub const Compiler = struct {
         var cut: usize = 0;
         var room: u32 = 0;
         for (c.order.items, 0..) |step, i| {
-            if (i == c.eager_steps) try c.endEager();
+            if (i == c.eager_steps) c.eager_groups = try c.fillWord();
+            if (i == c.condition_steps) {
+                _ = try c.fillWord();
+                c.condition_groups = @intCast(c.group_sizes.items.len);
+            }
             while (cut < c.cuts.items.len and c.cuts.items[cut] <= i) : (cut += 1) room = 0;
             if (if (begins) |b| b[i] or i == 0 else room == 0) {
                 try c.group_sizes.append(c.arena, 0);
@@ -394,16 +456,22 @@ pub const Compiler = struct {
             c.group_of[step] = @intCast(c.group_sizes.items.len - 1);
             c.group_sizes.items[c.group_sizes.items.len - 1] += 1;
         }
-        if (c.eager_steps == c.order.items.len) try c.endEager();
+        if (c.eager_steps == c.order.items.len) c.eager_groups = try c.fillWord();
+        if (c.condition_steps == c.order.items.len) {
+            _ = try c.fillWord();
+            c.condition_groups = @intCast(c.group_sizes.items.len);
+        }
         c.group_users = try c.arena.alloc([]const u32, c.e.users.len);
         for (c.group_users, c.e.users) |*to, from| to.* = try c.groupsOf(from);
     }
 
-    /// Lazy groups start in a new word of active bits, so that the engine can
-    /// leave those words alone.  The groups in between are empty.
-    fn endEager(c: *Compiler) !void {
-        c.eager_groups = @intCast(c.group_sizes.items.len);
+    /// Eager groups, conditions behind gates and the rest start in new words of active bits,
+    /// so that each kind can be left alone.  The groups in between are empty.  Returns how
+    /// many there were before.
+    fn fillWord(c: *Compiler) !u32 {
+        const count: u32 = @intCast(c.group_sizes.items.len);
         while (c.group_sizes.items.len % 64 != 0) try c.group_sizes.append(c.arena, 0);
+        return count;
     }
 
     pub fn groupsOf(c: *Compiler, steps: []const u32) ![]u32 {
@@ -528,7 +596,7 @@ pub const Compiler = struct {
     }
 
     /// An operand without bits is written as one 0 bit.
-    fn writeOperand(c: *Compiler, w: *std.Io.Writer, o: *const Operand) !void {
+    pub fn writeOperand(c: *Compiler, w: *std.Io.Writer, o: *const Operand) !void {
         const width = @max(1, o.width);
         try w.writeAll("(");
         if (width > 64 and o.pieces.len > 8) {
@@ -629,82 +697,120 @@ pub const Compiler = struct {
 
     fn writeBanks(c: *Compiler, name: []const u8, clock: usize, rising: bool) !void {
         const w = &c.out.writer;
-        const e = c.e;
-        try w.print("fn read_{s}{d}(noalias v: [*]u64, noalias pending: [*]u64, noalias active: [*]u64) void {{\n    @setEvalBranchQuota(1000000);\n", .{ name, clock });
-        for (c.banks.items) |*bank| {
-            if (bank.clock != clock or bank.rising != rising) continue;
-            const outer = c.newScope();
-            const inner = c.newScope();
-            try w.writeAll("    {\n");
-            if (bank.write) |i| {
-                const p = &e.writes[i];
-                try c.nameValues(&p.enable, outer, outer);
-                try w.print("    const enable: u{d} = ", .{p.data.width});
-                try c.writeOperand(w, &p.enable);
-                try w.print(";\n    _ = op.store({d}, pending, {d}, enable);\n    if (enable != 0) {{\n", .{ p.data.width, p.pending + 1 + engine.wordsFor(p.data.width) });
-                try c.writeDemand(bank);
-                try c.nameValues(&p.address, inner, outer);
-                try c.nameValues(&p.data, inner, outer);
-                try w.print("    pending[{d}] = ", .{p.pending});
-                try c.writeOperand(w, &p.address);
-                try w.print(";\n    _ = op.store({d}, pending, {d}, ", .{ p.data.width, p.pending + 1 });
-                try c.writeOperand(w, &p.data);
-                try w.writeAll(");\n    }\n    }\n");
-                continue;
-            }
-            const first = &e.registers[bank.registers.items[0]];
-            for ([_]?engine.Level{ first.async_reset, first.enable, if (first.enable_first) null else first.sync_reset }) |level|
-                if (level) |*l| try c.nameValues(&l.from, outer, outer);
-            try w.print("    const due = {s};\n    pending[{d}] = @intFromBool(due);\n    if (due) {{\n", .{ bank.due, bank.due_word });
-            try c.writeDemand(bank);
-            for (bank.registers.items) |i| {
-                const r = &e.registers[i];
-                try c.nameValues(&r.d, inner, outer);
-                if (r.sync_reset) |*l| try c.nameValues(&l.from, inner, outer);
-                try w.print("    _ = op.store({d}, pending, {d}, ", .{ r.d.width, r.pending });
-                if (r.sync_reset) |*l| {
-                    try w.writeAll("if (");
-                    try c.writeLevel(w, l, true);
-                    try w.writeAll(") ");
-                    try writeNumber(w, r.reset_value);
-                    try w.writeAll(" else ");
-                }
-                try c.writeOperand(w, &r.d);
-                try w.writeAll(");\n");
-            }
-            try w.writeAll("    }\n    }\n");
-        }
-        try w.writeAll("    _ = .{ v, pending, active };\n}\n");
+        const all = try c.rows(clock, rising);
+        const quota = "    @setEvalBranchQuota(1000000);\n";
+        const values = "(noalias v: [*]u64, noalias pending: [*]u64, noalias active: [*]u64)";
+        for (all) |*row| if (row.gate) |g| {
+            try w.print("noinline fn read_gate{d}{s} void {{\n{s}", .{ g.word, values, quota });
+            try c.writeDemand(try c.conditionNeeds(row.banks));
+            for (row.banks) |*bank| try c.writeRead(bank);
+            try w.print("    _ = .{{ v, pending, active }};\n}}\nnoinline fn write_gate{d}{s} bool {{\n{s}    var changed = false;\n", .{ g.word, values, quota });
+            for (row.banks) |*bank| try c.writeWrite(bank);
+            try w.writeAll("    _ = .{ &changed, pending, active };\n    return changed;\n}\n");
+        };
 
-        try w.print("fn write_{s}{d}(noalias v: [*]u64, noalias pending: [*]const u64, noalias active: [*]u64) bool {{\n    @setEvalBranchQuota(1000000);\n    var changed = false;\n", .{ name, clock });
-        for (c.banks.items) |*bank| {
-            if (bank.clock != clock or bank.rising != rising) continue;
-            if (bank.write) |i| {
-                const p = &e.writes[i];
-                const m = &e.memories[p.memory];
-                const words = engine.wordsFor(m.width);
-                try w.print("    if (op.write({d}, v, {d}, {d}, {d}, pending[{d}], op.load({d}, pending, {d}), op.load({d}, pending, {d}))) {{ changed = true;", .{
-                    m.width, m.base,        m.size,  m.offset,              p.pending,
-                    m.width, p.pending + 1, m.width, p.pending + 1 + words,
-                });
-                try c.writeWakes(try c.groupsOf(m.readers), none);
-                try w.writeAll(" }\n");
+        try w.print("fn read_{s}{d}{s} void {{\n{s}", .{ name, clock, values, quota });
+        for (all) |*row| {
+            const g = row.gate orelse {
+                for (row.banks) |*bank| try c.writeRead(bank);
                 continue;
+            };
+            const scope = c.newScope();
+            try w.writeAll("    {\n");
+            for (g.parts) |*l| try c.nameValues(&l.from, scope, scope);
+            if (g.reset) |*l| try c.nameValues(&l.from, scope, scope);
+            try w.writeAll("    const open = (");
+            for (g.parts, 0..) |*l, i| {
+                if (i != 0) try w.writeAll(" and ");
+                try c.writeLevel(w, l, true);
             }
-            try w.print("    if (pending[{d}] != 0) {{\n", .{bank.due_word});
-            for (bank.registers.items) |i| {
-                const r = &e.registers[i];
-                try w.print("    if (op.store({d}, v, {d}, op.load({d}, pending, {d}))) {{ changed = true;", .{ r.d.width, r.q, r.d.width, r.pending });
-                try c.writeWakes(c.group_users[r.slot], none);
-                try w.writeAll(" }\n");
+            try w.writeAll(")");
+            if (g.reset) |*l| {
+                try w.writeAll(" or ");
+                try c.writeLevel(w, l, true);
             }
-            try w.writeAll("    }\n");
+            try w.print(";\n    pending[{d}] = @intFromBool(open);\n    if (open) read_gate{d}(v, pending, active);\n    }}\n", .{ g.word, g.word });
         }
+        try w.print("    _ = .{{ v, pending, active }};\n}}\n\nfn write_{s}{d}{s} bool {{\n{s}    var changed = false;\n", .{ name, clock, values, quota });
+        for (all) |*row| if (row.gate) |g|
+            try w.print("    if (pending[{d}] != 0) changed = write_gate{d}(v, pending, active) or changed;\n", .{ g.word, g.word })
+        else for (row.banks) |*bank| try c.writeWrite(bank);
         try w.writeAll("    _ = .{ &changed, pending, active };\n    return changed;\n}\n");
     }
 
-    fn writeDemand(c: *Compiler, b: *const Bank) !void {
-        const masks = try c.needs(b);
+    /// Code by which a bank takes its inputs, if it is due.
+    fn writeRead(c: *Compiler, bank: *const Bank) !void {
+        const w = &c.out.writer;
+        const e = c.e;
+        const outer = c.newScope();
+        const inner = c.newScope();
+        try w.writeAll("    {\n");
+        if (bank.write) |i| {
+            const p = &e.writes[i];
+            try c.nameValues(&p.enable, outer, outer);
+            try w.print("    const enable: u{d} = ", .{p.data.width});
+            try c.writeOperand(w, &p.enable);
+            try w.print(";\n    _ = op.store({d}, pending, {d}, enable);\n    if (enable != 0) {{\n", .{ p.data.width, p.pending + 1 + engine.wordsFor(p.data.width) });
+            try c.writeDemand(try c.needs(bank));
+            try c.nameValues(&p.address, inner, outer);
+            try c.nameValues(&p.data, inner, outer);
+            try w.print("    pending[{d}] = ", .{p.pending});
+            try c.writeOperand(w, &p.address);
+            try w.print(";\n    _ = op.store({d}, pending, {d}, ", .{ p.data.width, p.pending + 1 });
+            try c.writeOperand(w, &p.data);
+            try w.writeAll(");\n    }\n    }\n");
+            return;
+        }
+        const first = &e.registers[bank.registers.items[0]];
+        for ([_]?engine.Level{ first.async_reset, first.enable, if (first.enable_first) null else first.sync_reset }) |level|
+            if (level) |*l| try c.nameValues(&l.from, outer, outer);
+        try w.print("    const due = {s};\n    pending[{d}] = @intFromBool(due);\n    if (due) {{\n", .{ bank.due, bank.due_word });
+        try c.writeDemand(try c.needs(bank));
+        for (bank.registers.items) |i| {
+            const r = &e.registers[i];
+            try c.nameValues(&r.d, inner, outer);
+            if (r.sync_reset) |*l| try c.nameValues(&l.from, inner, outer);
+            try w.print("    _ = op.store({d}, pending, {d}, ", .{ r.d.width, r.pending });
+            if (r.sync_reset) |*l| {
+                try w.writeAll("if (");
+                try c.writeLevel(w, l, true);
+                try w.writeAll(") ");
+                try writeNumber(w, r.reset_value);
+                try w.writeAll(" else ");
+            }
+            try c.writeOperand(w, &r.d);
+            try w.writeAll(");\n");
+        }
+        try w.writeAll("    }\n    }\n");
+    }
+
+    /// Code by which it changes.
+    fn writeWrite(c: *Compiler, bank: *const Bank) !void {
+        const w = &c.out.writer;
+        const e = c.e;
+        if (bank.write) |i| {
+            const p = &e.writes[i];
+            const m = &e.memories[p.memory];
+            const words = engine.wordsFor(m.width);
+            try w.print("    if (op.write({d}, v, {d}, {d}, {d}, pending[{d}], op.load({d}, pending, {d}), op.load({d}, pending, {d}))) {{ changed = true;", .{
+                m.width, m.base,        m.size,  m.offset,              p.pending,
+                m.width, p.pending + 1, m.width, p.pending + 1 + words,
+            });
+            try c.writeWakes(try c.groupsOf(m.readers), none);
+            try w.writeAll(" }\n");
+            return;
+        }
+        try w.print("    if (pending[{d}] != 0) {{\n", .{bank.due_word});
+        for (bank.registers.items) |i| {
+            const r = &e.registers[i];
+            try w.print("    if (op.store({d}, v, {d}, op.load({d}, pending, {d}))) {{ changed = true;", .{ r.d.width, r.q, r.d.width, r.pending });
+            try c.writeWakes(c.group_users[r.slot], none);
+            try w.writeAll(" }\n");
+        }
+        try w.writeAll("    }\n");
+    }
+
+    fn writeDemand(c: *Compiler, masks: Masks) !void {
         for (masks.keys(), masks.values()) |word, mask| try c.out.writer.print("    demand(v, pending, active, {d}, 0x{x});\n", .{ word, mask });
     }
 
@@ -753,7 +859,7 @@ pub const Compiler = struct {
         try w.writeAll(if (l.active_high == active) " != 0" else " == 0");
     }
 
-    fn newPending(c: *Compiler, words: u32) u32 {
+    pub fn newPending(c: *Compiler, words: u32) u32 {
         defer c.pending += words;
         return c.pending;
     }

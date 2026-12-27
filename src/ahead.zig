@@ -25,6 +25,11 @@ const buffers = 4;
 const window_lengths = [_]u32{ 64, 128, 256, 400 };
 /// After so many batches, their speed is compared with the CPU.
 const judged = 6;
+/// Or earlier, when they took so long.
+const judged_early = 3;
+const judged_after = 500_000_000;
+/// When a window got nothing for so long, the CPU goes on until something comes.
+const most_waiting = 300_000_000;
 const first_rest = 250_000_000;
 /// The caller gets so many clocks at a time, or a little more.
 const most_taken = 200_000;
@@ -79,6 +84,8 @@ pub const Ahead = struct {
     expected_random: u32 = 0,
     expected_levels: []u64,
     taking: i96 = 0,
+    /// Since when there was nothing to take, or 0.
+    waiting: i96 = 0,
 
     /// `r` must stay where it is, and must have its `gpu`.
     pub fn create(io: std.Io, r: *const Run, count: u32, length: u32, record: gpu.Batches.Record) !*Ahead {
@@ -213,7 +220,10 @@ pub const Ahead = struct {
         while (true) {
             while (a.ready != 0) {
                 const batch = &a.slots[a.head];
-                if (clock < batch.end()) return .{ .batch = batch };
+                if (clock < batch.end()) {
+                    a.waiting = 0;
+                    return .{ .batch = batch };
+                }
                 a.head = (a.head + 1) % buffers;
                 a.ready -= 1;
                 a.for_thread.signal(a.io);
@@ -233,7 +243,13 @@ pub const Ahead = struct {
                     return .cpu;
                 },
                 // While the small copy is made, the design should not stand still.
-                .idle, .running => if (!exact) return if (a.building) .cpu else .nothing,
+                .idle, .running => if (!exact) {
+                    if (a.building) return .cpu;
+                    const now = a.time();
+                    if (a.waiting == 0) a.waiting = now;
+                    // What the GPU calculates stays right: it does the same from there on.
+                    return if (now - a.waiting > most_waiting) .cpu else .nothing;
+                },
             }
             a.for_caller.waitUncancelable(a.io, &a.lock);
         }
@@ -316,11 +332,13 @@ pub const Ahead = struct {
             const begun = a.time();
             const result = a.compute(batch, steady);
             a.lock.lockUncancelable(a.io);
+            // That happens once and says nothing about the GPU.
+            const built = a.building;
             a.building = false;
             result catch |e| return a.fail(e);
             // Meanwhile the caller may have gone somewhere else.
             if (started != a.start or a.phase != .running) continue;
-            if (batch.good != 0) a.judge(@as(u64, batch.good) * batch.length, a.time() - begun);
+            if (batch.good != 0 and !built) a.judge(@as(u64, batch.good) * batch.length, a.time() - begun);
             if (batch.good == 0) a.phase = .stuck else a.ready += 1;
             a.for_caller.signal(a.io);
         }
@@ -344,7 +362,7 @@ pub const Ahead = struct {
         a.tried += 1;
         a.gained += clocks;
         a.spent += nanoseconds;
-        if (a.tried < judged) return;
+        if (a.tried < judged and (a.tried < judged_early or a.spent < judged_after)) return;
         const cpu = a.cpu.load(.monotonic);
         const slow = cpu != 0 and @divTrunc(a.spent * 1000, a.gained) > cpu;
         a.tried = 0;

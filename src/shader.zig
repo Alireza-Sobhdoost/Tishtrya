@@ -53,7 +53,7 @@ pub const bound = 6;
 pub fn write(comptime Job: type, arena: Allocator, e: *const Engine, record: ?*const cuts.Record, most: u32, wanted: *const layout.Wanted, reach: Reach) !layout.Design {
     var c: Compiler = try .prepare(arena, e, record, most);
     var m: Module = try .init(arena);
-    var w: Writer = .{ .arena = arena, .c = &c, .e = e, .m = &m, .cells = .{ .m = &m }, .reach = reach, .active = undefined, .need = undefined, .due = undefined, .names = .empty };
+    var w: Writer = .{ .arena = arena, .c = &c, .e = e, .m = &m, .cells = .{ .m = &m }, .reach = reach, .active = undefined, .need = undefined, .due = undefined, .open = undefined, .names = .empty };
     w.values = try .init(arena, e.values.len);
     w.pending = try .init(arena, c.pending);
     w.bases = try arena.alloc(Id, e.memories.len);
@@ -61,6 +61,7 @@ pub fn write(comptime Job: type, arena: Allocator, e: *const Engine, record: ?*c
     w.active = try w.variables(2 * engine.wordsFor(c.group_sizes.items.len));
     w.need = try w.variables(w.active.len);
     w.due = try w.variables((c.banks.items.len + 31) / 32);
+    w.open = try w.variables((c.gates.len + 31) / 32);
     for (&w.value_memory, &w.pending_memory, &w.value_start, &w.pending_start, 0..) |*a, *b, *x, *y, size| {
         a.* = if (reach == .addresses) try m.address(@intCast(size)) else try m.bind(@intCast(size), @intCast(size));
         b.* = if (reach == .addresses) try m.address(@intCast(size)) else try m.bind(@intCast(size), @intCast(size + 3));
@@ -116,10 +117,11 @@ const Writer = struct {
     bases: []Id = undefined,
 
     // Variables of a piece.  Bits: groups to calculate, groups that are needed for this
-    // edge, and banks that take their inputs.
+    // edge, banks that take their inputs, and gates that are open.
     active: []Id,
     need: []Id,
     due: []Id,
+    open: []Id,
     changed: Id = 0,
     /// The level of the clocks
     level: Id = 0,
@@ -134,6 +136,7 @@ const Writer = struct {
     /// Functions
     calculate: Id = 0,
     demand: Id = 0,
+    demand_conditions: Id = 0,
     settle_edges: Id = 0,
 
     fn variables(w: *Writer, count: usize) ![]Id {
@@ -277,9 +280,14 @@ const Writer = struct {
         w.begin();
         for (0..@min(first_lazy / 32, w.active.len)) |word| try w.runGroups(functions, word, null);
         try w.m.end(w.calculate);
+        const rest = @min(@max(first_lazy, c.condition_groups) / 32, w.active.len);
+        w.demand_conditions = w.m.new();
+        w.begin();
+        for (@min(first_lazy / 32, w.active.len)..rest) |word| try w.runGroups(functions, word, w.need[word]);
+        try w.m.end(w.demand_conditions);
         w.demand = w.m.new();
         w.begin();
-        for (@min(first_lazy / 32, w.active.len)..w.active.len) |word| try w.runGroups(functions, word, w.need[word]);
+        for (rest..w.active.len) |word| try w.runGroups(functions, word, w.need[word]);
         try w.m.end(w.demand);
     }
 
@@ -388,12 +396,12 @@ const Writer = struct {
     fn edges(w: *Writer) !void {
         const m = w.m;
         const e = w.e;
-        const Edge = struct { clock: usize, rising: bool, plan: Id, take: Id, give: Id };
+        const Edge = struct { clock: usize, rising: bool, plan: Id, ask: ?Id, take: Id, give: Id };
         var list: std.ArrayList(Edge) = .empty;
         for (e.clocks, 0..) |*k, i| for ([_]bool{ true, false }) |rising| {
             const users = if (rising) &k.rising else &k.falling;
             if (users.registers.len == 0 and users.writes.len == 0) continue;
-            try list.append(w.arena, .{ .clock = i, .rising = rising, .plan = try w.plan(i, rising), .take = try w.take(i, rising), .give = try w.give(i, rising) });
+            try list.append(w.arena, .{ .clock = i, .rising = rising, .plan = try w.plan(i, rising), .ask = try w.ask(i, rising), .take = try w.take(i, rising), .give = try w.give(i, rising) });
         };
         const resets = try w.resetSignals();
 
@@ -420,6 +428,8 @@ const Writer = struct {
 
         for (w.need) |x| try m.store(x, zero);
         for (list.items, happens) |edge, now| try w.callWhen(now, edge.plan);
+        if (w.c.condition_steps > w.c.eager_steps) try m.call(w.demand_conditions);
+        for (list.items, happens) |edge, now| if (edge.ask) |f| try w.callWhen(now, f);
         try m.call(w.demand);
         for (list.items, happens) |edge, now| try w.callWhen(now, edge.take);
         // Before anything changes.
@@ -461,56 +471,129 @@ const Writer = struct {
         try m.done(x);
     }
 
-    /// Which banks take their inputs at this edge, and what must be calculated for them.
+    /// Bits that are collected one by one, for a list of variables.
+    const Bits = struct {
+        w: *Writer,
+        words: []Id,
+
+        fn init(w: *Writer, variables_: []const Id) !Bits {
+            const words = try w.arena.alloc(Id, variables_.len);
+            @memset(words, try w.m.number(0));
+            return .{ .w = w, .words = words };
+        }
+
+        fn add(b: *Bits, word: usize, bits: u32, when: Id) !void {
+            const m = b.w.m;
+            if (bits == 0) return;
+            const x = try m.number(bits);
+            b.words[word] = try m.u(.BitwiseOr, b.words[word], if (when == m.true) x else try m.choose(when, x, try m.number(0)));
+        }
+
+        fn addGroups(b: *Bits, masks: Compiler.Masks, when: Id) !void {
+            for (masks.keys(), masks.values()) |word, mask| for (0..2) |half|
+                try b.add(word * 2 + half, @truncate(mask >> @intCast(half * 32)), when);
+        }
+
+        fn save(b: *const Bits, variables_: []const Id) !void {
+            const m = b.w.m;
+            for (variables_, b.words) |variable, x| if (m.isNumber(x) != 0) try m.store(variable, try m.u(.BitwiseOr, try m.load(variable), x));
+        }
+    };
+
+    /// Which gates are open at this edge, which banks without a gate take their inputs,
+    /// and what must be calculated for both.
     fn plan(w: *Writer, clock: usize, rising: bool) !Id {
         const m = w.m;
-        const e = w.e;
         const id = m.new();
         w.begin();
-        const bits = try w.arena.alloc(Id, w.due.len);
-        @memset(bits, try m.number(0));
-        const needs = try w.arena.alloc(Id, w.need.len);
-        @memset(needs, try m.number(0));
-        for (w.c.banks.items, 0..) |*bank, number| {
-            if (bank.clock != clock or bank.rising != rising) continue;
-            var due = m.true;
-            if (bank.write) |i| {
-                const p = &e.writes[i];
-                const enable = try w.operand(&p.enable);
-                due = try w.cells.notZero(enable);
-                try w.put(.pending, w.pending.at(p.pending + 1 + engine.wordsFor(p.data.width), p.data.width), p.data.width, enable);
-            } else {
-                const first = &e.registers[bank.registers.items[0]];
-                const sync = if (first.enable_first) null else first.sync_reset;
-                if (first.async_reset) |*l| due = try w.isAt(l, false);
-                if (first.enable) |*l| {
-                    var on = try w.isAt(l, true);
-                    if (sync) |*x| on = try m.either(on, try w.isAt(x, true));
-                    due = try m.both(due, on);
-                }
-            }
-            const zero = try m.number(0);
-            const one = try m.number(@as(u32, 1) << @intCast(number % 32));
-            bits[number / 32] = try m.u(.BitwiseOr, bits[number / 32], if (due == m.true) one else try m.choose(due, one, zero));
-            const masks = try w.c.needs(bank);
-            for (masks.keys(), masks.values()) |word, mask| for (0..2) |half| {
-                const part: u32 = @truncate(mask >> @intCast(half * 32));
-                if (part == 0) continue;
-                const to = &needs[word * 2 + half];
-                to.* = try m.u(.BitwiseOr, to.*, if (due == m.true) try m.number(part) else try m.choose(due, try m.number(part), zero));
-            };
-        }
         // Other clocks may move at the same time.
-        for (w.due, bits, 0..) |variable, x, word| {
+        for (w.due, 0..) |variable, word| {
             var own: u32 = 0;
             for (w.c.banks.items, 0..) |*bank, number| if (bank.clock == clock and bank.rising == rising and number / 32 == word) {
                 own |= @as(u32, 1) << @intCast(number % 32);
             };
-            if (own != 0) try m.store(variable, try m.u(.BitwiseOr, try m.with(.BitwiseAnd, try m.load(variable), ~own), x));
+            if (own != 0) try m.store(variable, try m.with(.BitwiseAnd, try m.load(variable), ~own));
         }
-        for (w.need, needs) |variable, x| if (m.isNumber(x) != 0) try m.store(variable, try m.u(.BitwiseOr, try m.load(variable), x));
+        const rows = try w.c.rows(clock, rising);
+        var due: Bits = try .init(w, w.due);
+        var need: Bits = try .init(w, w.need);
+        for (rows) |*row| if (row.gate == null) for (row.banks, row.first..) |*bank, number| try w.askBank(bank, number, &due, &need);
+        const open = try w.arena.alloc(Id, w.open.len);
+        for (w.open, open) |variable, *x| x.* = try m.load(variable);
+        for (rows) |*row| if (row.gate) |g| {
+            var now = m.true;
+            for (g.parts) |*l| now = try m.both(now, try w.isAt(l, true));
+            if (g.reset) |*l| now = try m.either(now, try w.isAt(l, true));
+            const number = row.banks[0].gate;
+            const bit = @as(u32, 1) << @intCast(number % 32);
+            open[number / 32] = try m.u(.BitwiseOr, try m.with(.BitwiseAnd, open[number / 32], ~bit), try m.choose(now, try m.number(bit), try m.number(0)));
+            try need.addGroups(try w.c.conditionNeeds(row.banks), now);
+            // What the banks share with conditions behind other gates is calculated now too.
+            for (row.banks) |*bank| {
+                var masks = try w.c.needs(bank);
+                for (masks.keys(), masks.values()) |word, *mask| if (word * 64 >= w.c.condition_groups) {
+                    mask.* = 0;
+                };
+                try need.addGroups(masks, now);
+            }
+        };
+        try due.save(w.due);
+        try need.save(w.need);
+        for (w.open, open) |variable, x| try m.store(variable, x);
         try m.end(id);
         return id;
+    }
+
+    /// Which banks behind open gates take their inputs.  Returns null if there are none.
+    fn ask(w: *Writer, clock: usize, rising: bool) !?Id {
+        const rows = try w.c.rows(clock, rising);
+        for (rows) |*row| {
+            if (row.gate != null) break;
+        } else return null;
+        const id = w.m.new();
+        w.begin();
+        for (rows) |*row| if (row.gate != null) {
+            const x = try w.enter(row);
+            var due: Bits = try .init(w, w.due);
+            var need: Bits = try .init(w, w.need);
+            for (row.banks, row.first..) |*bank, number| try w.askBank(bank, number, &due, &need);
+            try due.save(w.due);
+            try need.save(w.need);
+            try w.m.done(x);
+        };
+        try w.m.end(id);
+        return id;
+    }
+
+    /// What follows is only for an open gate, until done().
+    fn enter(w: *Writer, row: *const Compiler.Row) !Module.If {
+        const number = row.banks[0].gate;
+        const x = try w.m.when(try w.m.isSet(try w.m.with(.BitwiseAnd, try w.m.load(w.open[number / 32]), @as(u32, 1) << @intCast(number % 32))));
+        w.names.clearRetainingCapacity();
+        return x;
+    }
+
+    fn askBank(w: *Writer, bank: *const Compiler.Bank, number: usize, due: *Bits, need: *Bits) !void {
+        const m = w.m;
+        const e = w.e;
+        var now = m.true;
+        if (bank.write) |i| {
+            const p = &e.writes[i];
+            const enable = try w.operand(&p.enable);
+            now = try w.cells.notZero(enable);
+            try w.put(.pending, w.pending.at(p.pending + 1 + engine.wordsFor(p.data.width), p.data.width), p.data.width, enable);
+        } else {
+            const first = &e.registers[bank.registers.items[0]];
+            const sync = if (first.enable_first) null else first.sync_reset;
+            if (first.async_reset) |*l| now = try w.isAt(l, false);
+            if (first.enable) |*l| {
+                var on = try w.isAt(l, true);
+                if (sync) |*x| on = try m.either(on, try w.isAt(x, true));
+                now = try m.both(now, on);
+            }
+        }
+        try due.add(number / 32, @as(u32, 1) << @intCast(number % 32), now);
+        try need.addGroups(try w.c.needs(bank), now);
     }
 
     fn isDue(w: *Writer, number: usize) !Id {
@@ -523,22 +606,25 @@ const Writer = struct {
         const e = w.e;
         const id = m.new();
         w.begin();
-        for (w.c.banks.items, 0..) |*bank, number| {
-            if (bank.clock != clock or bank.rising != rising) continue;
-            const x = try m.when(try w.isDue(number));
-            w.names.clearRetainingCapacity();
-            if (bank.write) |i| {
-                const p = &e.writes[i];
-                const address = try w.operand(&p.address);
-                try w.put(.pending, w.pending.at(p.pending, 64), 64, (try w.cells.extend(address, 0, false, 2))[0..2]);
-                try w.put(.pending, w.pending.at(p.pending + 1, p.data.width), p.data.width, try w.operand(&p.data));
-            } else for (bank.registers.items) |i| {
-                const r = &e.registers[i];
-                var value = try w.operand(&r.d);
-                if (r.sync_reset) |*l| value = try w.cells.choose(try w.isAt(l, true), try w.cells.constant(r.reset_value, r.d.width), value);
-                try w.put(.pending, w.pending.at(r.pending, r.d.width), r.d.width, value);
+        for (try w.c.rows(clock, rising)) |*row| {
+            const inside = if (row.gate != null) try w.enter(row) else null;
+            for (row.banks, row.first..) |*bank, number| {
+                const x = try m.when(try w.isDue(number));
+                w.names.clearRetainingCapacity();
+                if (bank.write) |i| {
+                    const p = &e.writes[i];
+                    const address = try w.operand(&p.address);
+                    try w.put(.pending, w.pending.at(p.pending, 64), 64, (try w.cells.extend(address, 0, false, 2))[0..2]);
+                    try w.put(.pending, w.pending.at(p.pending + 1, p.data.width), p.data.width, try w.operand(&p.data));
+                } else for (bank.registers.items) |i| {
+                    const r = &e.registers[i];
+                    var value = try w.operand(&r.d);
+                    if (r.sync_reset) |*l| value = try w.cells.choose(try w.isAt(l, true), try w.cells.constant(r.reset_value, r.d.width), value);
+                    try w.put(.pending, w.pending.at(r.pending, r.d.width), r.d.width, value);
+                }
+                try m.done(x);
             }
-            try m.done(x);
+            if (inside) |x| try m.done(x);
         }
         try m.end(id);
         return id;
@@ -550,14 +636,17 @@ const Writer = struct {
         const e = w.e;
         const id = m.new();
         w.begin();
-        for (w.c.banks.items, 0..) |*bank, number| {
-            if (bank.clock != clock or bank.rising != rising) continue;
-            const x = try m.when(try w.isDue(number));
-            if (bank.write) |i| try w.writeMemory(&e.writes[i]) else for (bank.registers.items) |i| {
-                const r = &e.registers[i];
-                try w.assign(r, try w.load(.pending, w.pending.at(r.pending, r.d.width), r.d.width));
+        for (try w.c.rows(clock, rising)) |*row| {
+            const inside = if (row.gate != null) try w.enter(row) else null;
+            for (row.banks, row.first..) |*bank, number| {
+                const x = try m.when(try w.isDue(number));
+                if (bank.write) |i| try w.writeMemory(&e.writes[i]) else for (bank.registers.items) |i| {
+                    const r = &e.registers[i];
+                    try w.assign(r, try w.load(.pending, w.pending.at(r.pending, r.d.width), r.d.width));
+                }
+                try m.done(x);
             }
-            try m.done(x);
+            if (inside) |x| try m.done(x);
         }
         try m.end(id);
         return id;

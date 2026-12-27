@@ -336,7 +336,7 @@ pub const Engine = struct {
         if (signed) extend(out, o.width);
     }
 
-    fn isActive(e: *const Engine, l: *const Level) bool {
+    pub fn isActive(e: *const Engine, l: *const Level) bool {
         return (e.read1(&l.from) & 1 != 0) == l.active_high;
     }
 

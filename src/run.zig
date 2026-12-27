@@ -206,14 +206,19 @@ pub const Run = struct {
 
 /// Runs the first clocks of the design, one step at a time, to see which steps
 /// change together.  `r` itself does not move.
-fn recordStart(arena: std.mem.Allocator, r: *const Run) !cuts.Record {
+pub fn recordStart(arena: std.mem.Allocator, r: *const Run) !cuts.Record {
     var copy = try r.clone(arena);
     var record: cuts.Record = try .init(arena, r.engine.steps.len);
     copy.engine.record = &record;
+    const parts = try compile.Compiler.simpleParts(arena, &r.engine);
+    const held = try arena.alloc(u32, parts.len);
+    @memset(held, 0);
+    record.held = held;
     for (0..record.moments()) |number| {
         record.moment = number;
         // The real run will find the same mistake and explain it.
         _ = copy.clock(number, null, null) catch break;
+        for (parts, held) |*l, *n| n.* += @intFromBool(copy.engine.isActive(l));
     }
     return record;
 }

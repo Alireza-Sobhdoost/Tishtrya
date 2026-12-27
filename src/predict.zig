@@ -51,6 +51,8 @@ pub const Predictor = struct {
     outdated: bool = false,
     /// To jump instead of running the small copy, or null if that cannot work.
     formulas: ?*Formulas = null,
+    /// How long the next small copy may be watched for formulas.
+    patience: u64 = 1 << 23,
     /// Set until the inputs have reached the small copy.
     fresh: bool = true,
     /// The small copy did not jump back or forth since the last clock.
@@ -118,8 +120,18 @@ pub const Predictor = struct {
             for ([_]*const engine.Operand{ &s.a, &s.b, &s.s }) |o| want(wanted, o);
             for (s.choices) |*o| want(wanted, o);
         }
-        for (wanted, register_of) |on, source| if (on and source != nothing and e.registers[source].d.width == 1 and !e.registers[source].fleeting) p.addRunner(source);
+        var few: [most_pulses]u32 = undefined;
+        var count_: usize = 0;
+        for (wanted, register_of) |on, source| if (on and source != nothing and e.registers[source].d.width == 1 and !e.registers[source].fleeting and !p.runners[source]) {
+            // So many bits are not pulses but data, such as the walls of a maze.
+            if (count_ == few.len) return;
+            few[count_] = source;
+            count_ += 1;
+        };
+        for (few[0..count_]) |source| p.addRunner(source);
     }
+
+    const most_pulses = 16;
 
     const nothing = std.math.maxInt(u32);
 
@@ -131,7 +143,11 @@ pub const Predictor = struct {
     /// changes.
     pub fn build(p: *Predictor, r: *const Run) !void {
         if (p.copy != null) return;
-        if (p.formulas) |f| f.deinit();
+        if (p.formulas) |f| {
+            // One more register rarely changes that.
+            if (f.gaveUp()) p.patience /= 4;
+            f.deinit();
+        }
         p.formulas = null;
         _ = p.arena.reset(.free_all);
         const arena = p.arena.allocator();
@@ -140,7 +156,15 @@ pub const Predictor = struct {
         copy.levels = p.levels;
         // With random inputs, nothing can be known in advance.
         if (r.random.len == 0) p.formulas = try .init(std.heap.smp_allocator, &copy.engine);
-        if (p.options) |*o| try compile.apply(p.io, arena, &copy.engine, null, o, p.problem);
+        if (p.formulas) |f| f.most_watched = p.patience;
+        if (p.options) |*o| {
+            // It begins as the board does when it is switched on, so the code is the same
+            // every time.
+            var scratch: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+            defer scratch.deinit();
+            const record = try @import("run.zig").recordStart(scratch.allocator(), &copy);
+            try compile.apply(p.io, arena, &copy.engine, &record, o, p.problem);
+        }
         p.copy = copy;
     }
 
@@ -150,7 +174,7 @@ pub const Predictor = struct {
         p.start(r, clock);
         const f = p.formulas orelse return;
         f.hold();
-        while (!f.ready and !f.hopeless and p.clock < clock + clocks) try p.advance(p.clock + 1000);
+        while (!f.ready and !f.hopeless and !f.gaveUp() and p.clock < clock + clocks) try p.advance(p.clock + 1000);
     }
 
     /// One register without a formula does not stop the others from jumping, unless it
@@ -201,7 +225,9 @@ pub const Predictor = struct {
                 p.continues = true;
                 continue;
             }
-            p.clock += f.jump(&copy.engine, p.clock, @min(goal, change));
+            const jumped = f.jump(&copy.engine, p.clock, @min(goal, change));
+            f.watched -|= jumped;
+            p.clock += jumped;
         }
     }
 

@@ -6,15 +6,9 @@ move them to **Done** with the date.
 
 ## Speed
 
-- [ ] **Work for nothing.** A maze game makes its maze once, but a random direction of
-      2 bits still changes in nearly every clock, and the logic of the generator follows it:
-      2474 steps per clock. Three steps, for every design:
-      1. Every register behind it also has conditions that do not depend on it. While they
-         are false, let that logic sleep. Tried on a copy of the netlist: 329 steps, same
-         outputs, 0.34 to 0.59 M clocks/s on one core
-      2. Ask such a condition once for hundreds of registers. Now about 830 are asked one by
-         one in every clock
-      3. Find out why 18 threads give only 0.63 M, although nearly all predictions are right
+- [ ] **Pac-Man on many threads and on a GPU.** One core runs 3.8 million clocks/s, 16 threads
+      2.9 and an RTX 4060 with CUDA 2.8: predicting costs more than running. Its registers
+      depend on each other in one large ring, so no formulas are found for all of them
 - [ ] The first presses of a game can make a short standstill (goal: 33 ms). Longest of 24
       presses at the very first start: 277 ms in Butterfly-Escape, 106 ms in the ball game.
       At the next start: 67 ms (its first four presses) and 26 ms
@@ -41,11 +35,13 @@ move them to **Done** with the date.
 ## GPUs
 
 - [ ] Run it on real AMD hardware: a card and one inside the processor
-- [ ] The Intel driver takes about 30 seconds for a large game, the first time. Let the
-      processor run the design meanwhile
+- [ ] The Intel driver takes about 30 seconds for a large game, the first time, and more than
+      4 minutes for Pac-Man. Let the processor run the design meanwhile
 
 ## Done
 
+- [x] 2026-12-27: Work for nothing: logic sleeps while a simple condition is false. Pac-Man on
+      one core: 0.34 to 3.8 million clocks/s
 - [x] 2026-12-27: Every GPU through Vulkan: AMD, Intel and NVIDIA
 - [x] 2026-12-27: MCP server and skills for AI agents
 - [x] 2026-12-27: Projects, boards from pin files, waveforms and one report with advice, in the

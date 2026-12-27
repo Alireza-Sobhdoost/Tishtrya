@@ -102,10 +102,16 @@ check() {
             --outputs q --skip 4 --trace engine.trace $mode
         cmp vhdl.trace engine.trace
     done
+    # Its three state machines must be found, or it tests nothing.
+    if [ "$d" = gates ]; then
+        grep -c 'fn read_gate' "$XDG_CACHE_HOME"/tishtrya/*/design.zig | grep -q ':3$' || { echo "no gates found"; return 1; }
+    fi
     # Predictions must not disturb the run.  All must be right, except for memory:
     # nobody can predict random writes, so there all wrong ones must be noticed.
     local right="32 of 32"
     [ "$d" != memory ] || right="0 of 32"
+    # Some registers of this one change for the first time after the predictor has begun.
+    [ "$d" != gates ] || right="29 of 32"
     for mode in changed compiled; do
         "$root/zig-out/bin/tishtrya" run dut.json $clocks --random stim --set rst=0 --set rst=1@0-3 \
             --outputs q --skip 4 --trace engine.trace --mode $mode --predict 500 2> predict.txt

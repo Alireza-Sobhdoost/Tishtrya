@@ -63,7 +63,7 @@ fn waves(ui: *Ui) void {
     }
     if (ui.find[0] != 0) return results(ui);
     const x = t orelse {
-        look.text(@src(), if (v.paused) "No waves yet" else "The board runs. Pause it, then you can walk through every clock.", .{ .color = c.dim, .x = 0.5, .pad = .all(20), .tag = "no waves" });
+        look.text(@src(), if (v.paused) "Calculating the waves" else "The board runs. Pause it, then you can walk through every clock.", .{ .color = c.dim, .x = 0.5, .pad = .all(20), .tag = "no waves" });
         if (!v.paused) {
             var row = dvui.box(@src(), .{}, .{ .gravity_x = 0.5 });
             defer row.deinit();
