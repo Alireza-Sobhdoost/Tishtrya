@@ -78,6 +78,8 @@ const Fields = struct {
     sizes: ?f32 = null,
     agent_may_press: ?bool = null,
     automatic: bool = false,
+    /// The design stands still at clock 0 at first.
+    paused: bool = false,
 };
 
 /// Something the window asked for.  Free it with Host.finish.
@@ -129,6 +131,8 @@ pub const Host = struct {
     /// Lives as long as the open project.
     holder: ?*Holder = null,
     socket: []const u8 = "",
+    /// The next design begins like this.
+    paused: bool = false,
     /// Things the window asked for.
     asked: std.ArrayList(*Job) = .empty,
     asked_wake: std.Io.Condition = .init,
@@ -414,7 +418,7 @@ pub const Host = struct {
         switch (own) {
             .open => try h.open(arena, &f, problem),
             .new => try h.new(arena, &f, problem),
-            .build => try h.build(arena, problem),
+            .build => try h.build(arena, &f, problem),
             .close => {
                 h.work.lockUncancelable(h.io);
                 defer h.work.unlock(h.io);
@@ -535,6 +539,8 @@ pub const Host = struct {
     fn picture(h: *Host, arena: Allocator, f: *const Fields, problem: *nl.Problem) !void {
         if (!h.windowed) return project.fail(arena, problem, "there is no window; \"picture\" gives the screen of the board", .{});
         var shot: Shot = .{ .path = f.file orelse return project.fail(arena, problem, "\"file\" is missing", .{}) };
+        // What was done just before must be drawn first.
+        h.io.sleep(.fromMilliseconds(60), .awake) catch {};
         h.lock.lockUncancelable(h.io);
         if (h.shot != null) {
             h.lock.unlock(h.io);
@@ -575,6 +581,7 @@ pub const Host = struct {
     fn open(h: *Host, arena: Allocator, f: *const Fields, problem: *nl.Problem) !void {
         h.work.lockUncancelable(h.io);
         defer h.work.unlock(h.io);
+        h.paused = f.paused;
         h.begin("Looking at the files");
         errdefer |e| h.failed(if (e == error.BadNetlist) problem.text else @errorName(e));
         const x = try h.gpa.create(Holder);
@@ -597,6 +604,7 @@ pub const Host = struct {
     fn new(h: *Host, arena: Allocator, f: *const Fields, problem: *nl.Problem) !void {
         h.work.lockUncancelable(h.io);
         defer h.work.unlock(h.io);
+        h.paused = f.paused;
         h.begin("Writing the example");
         errdefer |e| h.failed(if (e == error.BadNetlist) problem.text else @errorName(e));
         const x = try h.gpa.create(Holder);
@@ -613,9 +621,10 @@ pub const Host = struct {
     }
 
     /// Reads the VHDL again.  If that fails, the design that runs goes on.
-    fn build(h: *Host, arena: Allocator, problem: *nl.Problem) !void {
+    fn build(h: *Host, arena: Allocator, f: *const Fields, problem: *nl.Problem) !void {
         h.work.lockUncancelable(h.io);
         defer h.work.unlock(h.io);
+        h.paused = f.paused;
         const now = h.project orelse return project.fail(arena, problem, "no project is open", .{});
         try h.reopen(arena, now.dir, now.ready, null, null, problem);
     }
@@ -623,6 +632,7 @@ pub const Host = struct {
     fn useBoard(h: *Host, arena: Allocator, name: []const u8, f: *const Fields, problem: *nl.Problem) !void {
         h.work.lockUncancelable(h.io);
         defer h.work.unlock(h.io);
+        h.paused = f.paused;
         const now = h.project orelse return project.fail(arena, problem, "no project is open", .{});
         try h.reopen(arena, now.dir, now.ready, name, if (f.mhz) |m| @intFromFloat(m) else null, problem);
     }
@@ -703,6 +713,8 @@ pub const Host = struct {
             x.player = .init(h.io, h.gpa, h.environ, try p.netlist(keep), &x.options, awake);
             x.player.log = p.log(keep);
             x.player.first_signals = p.file.signals;
+            x.player.paused = h.paused;
+            x.player.view.paused = h.paused;
             try x.player.start();
             const ok = h.waitUntilReady(&x.player);
             if (ok) break;

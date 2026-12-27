@@ -148,7 +148,7 @@ pub const Session = struct {
             .look => try s.look(out),
             .picture => |c| {
                 const m = if (s.monitor) |*m| m else return s.fail(scratch, "no screen is connected", .{});
-                if (m.pictures == 0) return s.fail(scratch, "no complete picture yet; use {{\"do\":\"run\",\"pictures\":1}}", .{});
+                if (m.pictures == 0) return s.fail(scratch, "no complete picture yet: run 1 picture first", .{});
                 try field(out, "picture", m.pictures);
                 try field(out, "width", screen.width);
                 try field(out, "height", screen.height);

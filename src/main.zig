@@ -20,11 +20,14 @@ const fleeting = @import("fleeting.zig");
 const client = @import("client.zig");
 const host = @import("host.zig");
 const words = @import("words.zig");
+const mcp = @import("mcp.zig");
+const skills = @import("skills.zig");
 const Engine = @import("engine.zig").Engine;
 
 /// What most people need.
 const short = "usage: tishtrya COMMAND ...\n\n" ++ words.usage ++
     \\
+    \\For AI agents: tishtrya mcp (the board as an MCP server), tishtrya skills (guides).
     \\"tishtrya help files" shows the commands that work with files, without an open board.
     \\
 ;
@@ -50,7 +53,11 @@ const usage =
     \\
 ++ fleeting.usage ++
     \\
-++ host.usage;
+++ host.usage ++
+    \\
+++ mcp.usage ++
+    \\
+++ skills.usage;
 
 const Command = enum { report, board, run, serve, import, unread, prove };
 
@@ -66,6 +73,11 @@ pub fn main(init: std.process.Init) !u8 {
         try client.runHost(init.io, std.heap.smp_allocator, arena, init.environ_map);
         return 0;
     }
+    if (std.mem.eql(u8, args[1], "mcp")) {
+        try mcp.run(init.io, std.heap.smp_allocator, init.environ_map, args[2..]);
+        return 0;
+    }
+    if (std.mem.eql(u8, args[1], "skills")) return skills.run(init.io, arena, init.environ_map, args[2..]);
     if (isForOpenBoard(args)) return client.run(init.io, arena, init.environ_map, @ptrCast(args[1..]), &problem) catch |e| {
         if (e != error.BadNetlist) return e;
         std.debug.print("tishtrya: {s}\n", .{problem.text});

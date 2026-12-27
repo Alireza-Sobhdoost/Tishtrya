@@ -27,6 +27,9 @@ pub fn build(b: *std.Build) void {
             m.addAnonymousImport(path, .{ .root_source_file = b.path(path) });
     }
 
+    for ([_][]const u8{ "tishtrya/SKILL.md", "tishtrya-debug/SKILL.md", "vhdl-for-boards/SKILL.md", "vhdl-for-boards/references/vga.md" }) |path|
+        root.addAnonymousImport(b.fmt("skills/{s}", .{path}), .{ .root_source_file = b.path(b.fmt("skills/{s}", .{path})) });
+
     const tests = b.addTest(.{ .root_module = root });
     b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);
 }

@@ -17,6 +17,7 @@ pub const usage =
     \\  new NAME [--board B]           a new project with an example that works.  Also
     \\                                 --example lights|screen|empty, --folder DIR
     \\  build                          read the VHDL again after a change
+    \\                                 These three begin at clock 0; with --paused they stay there
     \\  close | projects | forget DIR
     \\
     \\  boards                         all boards
@@ -119,7 +120,7 @@ fn untilOf(text: []const u8) Until {
     return .{ .signal = text[0..equal], .is = text[equal + 1 ..] };
 }
 
-const flags = [_][]const u8{ "replace", "use", "no-screen", "add", "remove", "json", "no-window" };
+const flags = [_][]const u8{ "replace", "use", "no-screen", "add", "remove", "json", "no-window", "paused" };
 
 /// The command that somebody probably meant.
 pub fn nearest(word: []const u8) ?[]const u8 {
@@ -217,6 +218,7 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                 .clock = w.option("clock"),
                 .mhz = try w.number(f64, "mhz"),
                 .mode = w.option("mode"),
+                .paused = if (w.flag("paused")) true else null,
             });
         },
         .new => try w.json(.{
@@ -225,8 +227,10 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
             .board = try w.board(w.option("board")),
             .folder = if (w.option("folder")) |p| try w.path(p) else null,
             .example = w.option("example"),
+            .paused = if (w.flag("paused")) true else null,
         }),
-        .build, .close, .projects, .boards, .state, .go, .pause, .next, .reset, .look, .advice, .log, .quit => try w.json(.{ .do = @tagName(verb) }),
+        .build => try w.json(.{ .do = "build", .paused = if (w.flag("paused")) true else null }),
+        .close, .projects, .boards, .state, .go, .pause, .next, .reset, .look, .advice, .log, .quit => try w.json(.{ .do = @tagName(verb) }),
         .forget => try w.json(.{ .do = "forget", .name = try w.path(if (w.free.len > 1) try std.mem.join(arena, " ", w.free) else try w.word(0, "the project or its folder")) }),
         .board => board: {
             const What = enum { add, new, use, remove };
@@ -257,7 +261,7 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                     .low = w.option("low"),
                     .replace = w.flag("replace"),
                 }),
-                .use => try w.json(.{ .do = "use_board", .name = (try w.board(name)).?, .mhz = try w.number(f64, "mhz") }),
+                .use => try w.json(.{ .do = "use_board", .name = (try w.board(name)).?, .mhz = try w.number(f64, "mhz"), .paused = if (w.flag("paused")) true else null }),
                 .remove => try w.json(.{ .do = "remove_board", .name = name }),
             };
         },
@@ -466,7 +470,7 @@ pub fn show(arena: Allocator, w: *std.Io.Writer, verb: Verb, answer: []const u8)
         .picture, .window, .recording => try w.print("Saved {s}\n", .{textOf(o.get("file"))}),
         .run, .until => {
             const why = textOf(o.get("stopped"));
-            try w.print("{s}, now at clock {f}\n", .{ if (verb == .until and std.mem.eql(u8, why, "clocks")) "It did not happen in that time" else "Done", Value{ .v = o.get("clock").? } });
+            try w.print("{s}, now at clock {f}\n", .{ if (verb == .until and std.mem.eql(u8, why, "clocks")) "It did not happen in that time" else if (std.mem.eql(u8, why, "asked")) "Stopped early" else "Done", Value{ .v = o.get("clock").? } });
         },
         .do => try w.print("{s}\n", .{std.mem.trimEnd(u8, answer, "\n")}),
         .settings, .theme, .show, .close, .forget, .quit => try w.writeAll("Done\n"),

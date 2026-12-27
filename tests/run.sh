@@ -9,7 +9,7 @@
 #   5. does that once more on a board, if the design has a pins file, and
 #      compares a picture of its screen with tests/expected/.  Then a recording
 #      is played twice.
-# It also tests the command line on an open board, the formulas of tests/formulas.vhd, and a design without one.
+# It also tests the command line and the agent server on an open board, the formulas of tests/formulas.vhd, and a design without one.
 # Last, it compares every kind of cell with the models that come with Yosys.
 #
 #   tests/run.sh             check
@@ -277,6 +277,63 @@ check_cli() {
     wait $cli_host
 }
 
+# The same board for an AI agent, over the Model Context Protocol: an old client, which begins
+# with `initialize`, and a new one, whose every message says its version.
+check_agent() {
+    mkdir "$work/agent" && cd "$work/agent"
+    export TISHTRYA_HOME="$PWD/home" TISHTRYA_PROJECTS="$PWD/made" TISHTRYA_SOCKET="$PWD/socket"
+    coproc agent { exec "$root/zig-out/bin/tishtrya" mcp --no-window 2> agent.err; }
+    agent_pid=$agent_PID
+    trap '"$root/zig-out/bin/tishtrya" quit > /dev/null 2>&1; kill $agent_pid 2> /dev/null || true' EXIT
+    local number=0 meta='' taken_back=none
+    ask() { # TEXT METHOD PARAMS: the answer has that text
+        number=$((number + 1))
+        echo "{\"jsonrpc\":\"2.0\",\"id\":$number,\"method\":\"$2\",\"params\":{$3}}" >&"${agent[1]}"
+        local line=''
+        while read -r -t 60 -u "${agent[0]}" line; do
+            [[ $line == *"\"id\":$taken_back,"* ]] && { echo "an answer that nobody wants: ${line:0:300}"; return 1; }
+            [[ $line == *"\"id\":$number,"* ]] && break
+        done
+        [[ $line == *"$1"* ]] || { echo "\"$1\" is missing after: $2 $3"; echo "${line:0:600}"; return 1; }
+    }
+    tool() { ask "$1" tools/call "\"name\":\"$2\",\"arguments\":{$3}$meta"; }
+    ask '"code":-32602' tools/list ''
+    ask '"protocolVersion":"2025-06-18"' initialize '"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}'
+    echo '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&"${agent[1]}"
+    ask '"name":"commands"' tools/list ''
+    ask '"code":-32601' nonsense ''
+    tool 'no board is open' run '"for":"1ms"'
+    tool 'Terasic DE0-CV' commands '"lines":["boards"]'
+    tool 'is open' new_project '"name":"Agent game","example":"screen"'
+    tool 'agent_game.vhd' state ''
+    tool 'Stands still at clock 0 ' state ''
+    tool '"type":"image"' run '"for":"3 pictures","picture":true'
+    tool 'at clock' press '"name":"KEY3","for":"100ms"'
+    tool 'left = ' signals '"read":["left"]'
+    tool 'left' waves '"signals":["left"],"before":5'
+    tool '2 commands after it were not' commands '"lines":["run 5","prss KEY1","state","state"]'
+    tool '"isError":true' press '"name":"KEY9"'
+    # The command line sees what the agent did.
+    "$root/zig-out/bin/tishtrya" log | grep -q '^agent .*press KEY3 --for 100ms'
+    meta=',"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
+    ask '"resultType":"complete"' server/discover "${meta:1}"
+    ask '"code":-32022' server/discover '"_meta":{"io.modelcontextprotocol/protocolVersion":"1900-01-01"}'
+    tool '"resultType":"complete"' build ''
+    # The answer to a call that was taken back must not come.
+    number=$((number + 1))
+    echo "{\"jsonrpc\":\"2.0\",\"id\":$number,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":{\"for\":\"9000s\"}$meta}}" >&"${agent[1]}"
+    sleep 0.5
+    echo "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":$number}}" >&"${agent[1]}"
+    taken_back=$number
+    tool 'Stands still' state ''
+    # It ends when the client is gone.
+    exec {agent[1]}>&-
+    timeout 5 tail --pid=$agent_pid -f /dev/null
+    [ ! -s agent.err ]
+    HOME="$PWD/person" "$root/zig-out/bin/tishtrya" skills > /dev/null
+    [ -s person/.claude/skills/tishtrya/SKILL.md ] && [ -s person/.agents/skills/vhdl-for-boards/references/vga.md ]
+}
+
 check_older() {
     mkdir "$work/older" && cd "$work/older"
     "$root/scripts/netlist.sh" dut dut.json "$root/tests/older.vhd" 2> warning.txt
@@ -441,6 +498,8 @@ chaos=$!
 digits=$!
 ( set -e; check_cli ) > "$work/cli.log" 2>&1 &
 cli=$!
+( set -e; check_agent ) > "$work/agent.log" 2>&1 &
+agent_check=$!
 ( set -e; check_older ) > "$work/older.log" 2>&1 &
 older=$!
 ( set -e; check_spin ) > "$work/spin.log" 2>&1 &
@@ -493,6 +552,14 @@ if wait $cli; then
 else
     echo "command line: FAILED"
     sed 's/^/    /' "$work/cli.log" | tail -20
+    failed=1
+fi
+
+if wait $agent_check; then
+    echo "agent: plays over MCP with old and new clients, and takes a run back"
+else
+    echo "agent: FAILED"
+    sed 's/^/    /' "$work/agent.log" | tail -20
     failed=1
 fi
 

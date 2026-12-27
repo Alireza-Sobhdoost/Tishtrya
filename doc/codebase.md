@@ -51,6 +51,8 @@ Tishtrya/
 │   ├── host.zig          the open project, for the window, the command line and agents
 │   ├── client.zig        the command line's connection to it
 │   ├── words.zig         typed commands to JSON, and answers to text
+│   ├── mcp.zig           the same commands for AI agents, as an MCP server
+│   ├── skills.zig        copies skills/ to where agents look for them
 │   ├── project.zig       projects, added boards, settings
 │   ├── vhdl.zig          which VHDL files and which entity belong together
 │   ├── template.zig      the first design of a new project
@@ -71,6 +73,7 @@ Tishtrya/
 │   └── tests/
 │       ├── run.sh        all tests of the window
 │       └── *.txt         what check.zig clicks and types
+├── skills/               guides for AI agents: the board, finding mistakes, writing VHDL
 ├── boards/               board files, one per board, for every design
 ├── scripts/
 │   └── netlist.sh        VHDL to netlist
@@ -174,6 +177,8 @@ Tishtrya/
 | `src/host.zig` | Zig | Opens and builds projects, runs the player, and answers commands from the window and from a socket. See [below](#one-board-for-everybody) |
 | `src/client.zig` | Zig | Sends commands to that socket, and runs a host without a window (`tishtrya host`) |
 | `src/words.zig` | Zig | The language of the command line: `press KEY1 --for 200ms` to JSON, and answers to sentences. Also for the terminal in the window |
+| `src/mcp.zig` | Zig | `tishtrya mcp`: tools for AI agents. Each one becomes commands of the command line. See [below](#how-mcpzig-serves-agents) |
+| `src/skills.zig` | Zig | `tishtrya skills`: carries the files of `skills/` inside the program and copies them to `~/.claude/skills` and `~/.agents/skills` |
 | `src/project.zig` | Zig | Projects, boards that the user added, settings, and the list of the last projects |
 | `src/vhdl.zig` | Zig | Reads the names in VHDL files: which entity is the whole design, and which files it needs |
 | `src/template.zig` | Zig | Writes the first VHDL of a new project, for any board, and a board without a pin file |
@@ -355,6 +360,25 @@ Tishtrya's own folder, and nothing is written next to the VHDL:
 
 `TISHTRYA_PROJECTS`, `TISHTRYA_HOME` and `TISHTRYA_SOCKET` move the first two and the
 socket. The tests use them.
+
+### How `mcp.zig` serves agents
+
+```
+ agent ──► tool `press` {"name":"KEY1"} ──► mcp.zig ──► press KEY1 --for 100ms ──► words.zig
+                                               ▲                                      │
+       ◄── text and pictures ──────────────────┴──────────── answer ◄── Host ◄── JSON ┘
+```
+
+It has no knowledge of its own: 11 tools, which all become words of the command line. So an
+agent can do what a person can, and the person sees it in the window and in its log.
+
+| Question | Answer |
+| --- | --- |
+| Which version of the protocol? | 2026-07-28, where every message says its version, and the four before it, which begin with `initialize` |
+| No board is open? | `open` and `new_project` start a window, or a host without one if there is no display |
+| Same steps, same result? | Yes. Designs that an agent opens or builds stand still at clock 0 until it runs them |
+| A run takes very long? | After 25 s a second connection sends `pause`, and the answer says how far it got. The same when the agent takes a call back |
+| May it press buttons? | Yes, until the person clicks "only let it look" in the window |
 
 ### How `history.zig` looks back
 
@@ -744,6 +768,9 @@ For every design in `bench/designs`:
 
  command line ──► tishtrya host without a window: new project, press, waves, boards,
                      a mistake and its repair, commands that must be refused
+
+ an agent ──────► tishtrya mcp, as an old and as a new client: every tool, wrong input,
+                     a call that is taken back, the end of the client
 
  play.jsonl, twice ──► tishtrya serve, in all three modes and with pieces
                          ├─► the second time equal to the first?

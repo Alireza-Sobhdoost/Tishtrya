@@ -114,15 +114,15 @@ pub fn run(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map
     const steps = try words.translate(io, arena, args, problem);
     const first = steps[0].verb;
     const connection = try Connection.open(io, arena, environ) orelse switch (first) {
-        .open, .new, .boards, .board, .projects => try start(io, arena, environ, windowed and (first == .open or first == .new), problem),
-        else => return project.fail(arena, problem, "no board is open. Open one with: tishtrya open FILE.vhd", .{}),
+        .open, .new => try start(io, arena, environ, windowed, problem),
+        else => if (needsBoard(first)) return project.fail(arena, problem, "no board is open. Open one with: tishtrya open FILE.vhd", .{}) else null,
     };
-    defer connection.close();
+    defer if (connection) |c| c.close();
     var buffer: [4096]u8 = undefined;
     var file = std.Io.File.stdout().writerStreaming(io, &buffer);
     const out = &file.interface;
     for (steps) |s| {
-        const answer = connection.ask(s.json) catch |e| return project.fail(arena, problem, "the program with the board went away ({s})", .{@errorName(e)});
+        const answer = if (connection) |c| c.ask(s.json) catch |e| return project.fail(arena, problem, "the program with the board went away ({s})", .{@errorName(e)}) else try alone(io, arena, environ, s.json);
         var said: std.Io.Writer.Allocating = .init(arena);
         const ok = if (raw) raw: {
             try said.writer.print("{s}\n", .{answer});
@@ -136,8 +136,22 @@ pub fn run(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map
         try out.writeAll(said.written());
         try out.flush();
     }
-    // Only to see a list, nothing needs to stay.
     return 0;
+}
+
+/// False for lists and settings, which are files.
+pub fn needsBoard(verb: words.Verb) bool {
+    return switch (verb) {
+        .boards, .board, .projects, .forget, .theme, .settings => false,
+        else => true,
+    };
+}
+
+/// Does a command that needs no board, while no program runs.
+pub fn alone(io: std.Io, arena: Allocator, environ: *const std.process.Environ.Map, json: []const u8) ![]const u8 {
+    host.Host.awake_target = nothing;
+    var h: host.Host = try .init(io, std.heap.smp_allocator, arena, environ, false, nothing);
+    return h.do(json, .terminal);
 }
 
 fn nothing() void {}

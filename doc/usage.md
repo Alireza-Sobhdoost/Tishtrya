@@ -8,6 +8,7 @@ How to run a VHDL design on a virtual board. How Tishtrya works inside is in
 | Write hardware and play with it | [The window](#2-the-window) |
 | Do the same from a terminal or a script | [The command line](#3-the-command-line) |
 | Use your own board | [Boards](#4-boards) |
+| Let an AI agent write and test hardware | [Agents](#5-ai-agents) |
 | Test a design in a script, clock by clock | [Working with files](#working-with-files) |
 
 ```
@@ -145,6 +146,37 @@ board that has a part for every port of the design.
 **Check the active levels**, because a pin file does not say whether a button is 0 or 1
 while it is pressed. If something is wrong, import it again with the
 [options for that](#options-for-pin-files).
+
+## 5. AI agents
+
+An agent can do everything that you can: write VHDL, build it, press buttons, see the
+screen, and read every signal. You see all of it in the window, live.
+
+```sh
+tishtrya skills                                     # teach agents how, once
+claude mcp add tishtrya -- tishtrya mcp             # Claude Code
+codex mcp add tishtrya -- tishtrya mcp              # Codex
+opencode mcp add tishtrya -- tishtrya mcp           # opencode
+```
+
+Then ask for something: *"Make a game where I catch falling stars, and test it."* If no
+window is open, the agent opens one.
+
+| Tool | What the agent does with it |
+| --- | --- |
+| `new_project`, `open`, `build` | Starts, and builds again after a change. Mistakes come with file and line |
+| `run`, `press` | Runs an exact time, or until something happens; uses buttons and switches |
+| `picture`, `state` | Sees the screen, the window, lights and digits |
+| `signals`, `waves` | Looks inside the design, also at the clocks before |
+| `advice` | Finds waste and probable mistakes |
+| `commands` | Everything else on the [command line](#3-the-command-line) |
+
+- Agents without MCP can use the command line. The skills explain both.
+- `tishtrya skills --here` copies the skills only into the project in this folder.
+- An agent may press buttons. To let it only look, click `It can press: only let it look` at
+  the bottom of the window, or type `tishtrya settings --agent look`.
+- The page Terminal shows what the agent did. For an agent, the design stands still between
+  its steps. Press `Space` to go on playing.
 
 ## Working with files
 

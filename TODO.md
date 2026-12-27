@@ -33,10 +33,6 @@ move them to **Done** with the date.
 - [ ] Digits that share their wires show late in large designs: `look` runs up to 1/50
       second of the board ahead
 
-## Agents
-
-- [ ] MCP on top of the commands of the open board
-
 ## Tests
 
 - [ ] An automatic test that hits a ball in Butterfly-Escape
@@ -44,6 +40,7 @@ move them to **Done** with the date.
 
 ## Done
 
+- [x] 2026-12-27: MCP server and skills for AI agents
 - [x] 2026-12-27: Projects, boards from pin files, waveforms and one report with advice, in the
       window and on the command line
 - [x] 2026-12-27: Old values that do not matter are not predicted any more
