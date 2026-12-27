@@ -6,7 +6,7 @@ const tishtrya = @import("tishtrya");
 const main = @import("window.zig");
 const c = Backend.c;
 
-pub const Why = enum { vhdl, pins, folder, dropped };
+pub const Why = enum { vhdl, pins, design, folder, dropped };
 pub const Got = struct { why: Why, paths: []const []const u8 };
 
 /// SDL answers whenever and from wherever it likes, so the paths wait here.
@@ -22,6 +22,38 @@ pub fn init(given: std.Io, w: ?*c.SDL_Window) void {
     io = given;
     window = w;
     _ = c.SDL_AddEventWatch(watch, null);
+}
+
+/// Before the window opens: desktops find its icon by this name.
+pub fn name() void {
+    _ = c.SDL_SetAppMetadata("Tishtrya", "0.1", "tishtrya");
+}
+
+pub const can_add_icon = @import("builtin").os.tag == .linux;
+
+/// Desktops on Linux only show icons of programs that they have in their list.  This puts
+/// the window there, for this person.
+pub fn addToApps(on: std.Io, arena: std.mem.Allocator, environ: *const std.process.Environ.Map) !void {
+    const data = environ.get("XDG_DATA_HOME") orelse try std.fmt.allocPrint(arena, "{s}/.local/share", .{environ.get("HOME") orelse return error.NoHome});
+    const cwd = std.Io.Dir.cwd();
+    const icons = try std.fmt.allocPrint(arena, "{s}/icons/hicolor/512x512/apps", .{data});
+    try cwd.createDirPath(on, icons);
+    try cwd.createDirPath(on, try std.fmt.allocPrint(arena, "{s}/applications", .{data}));
+    const icon = try std.fmt.allocPrint(arena, "{s}/tishtrya.png", .{icons});
+    try cwd.writeFile(on, .{ .sub_path = icon, .data = @embedFile("logo") });
+    const self = try std.process.executablePathAlloc(on, arena);
+    try cwd.writeFile(on, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/applications/tishtrya.desktop", .{data}), .data = try std.fmt.allocPrint(arena,
+        \\[Desktop Entry]
+        \\Type=Application
+        \\Name=Tishtrya
+        \\Comment=Write VHDL and see it run on a virtual board
+        \\Exec="{s}" %F
+        \\Icon={s}
+        \\Terminal=false
+        \\Categories=Development;Electronics;
+        \\StartupWMClass=tishtrya
+        \\
+    , .{ self, icon }) });
 }
 
 fn watch(_: ?*anyopaque, event: [*c]c.SDL_Event) callconv(.c) bool {
@@ -62,13 +94,17 @@ pub fn take(arena: std.mem.Allocator) ?Got {
 const vhdl_filter = [_]c.SDL_DialogFileFilter{ .{ .name = "VHDL", .pattern = "vhd;vhdl" }, .{ .name = "All files", .pattern = "*" } };
 const pins_filter = [_]c.SDL_DialogFileFilter{ .{ .name = "Pin files (.qsf .xdc .ucf .lpf .pcf)", .pattern = "qsf;xdc;ucf;lpf;pcf" }, .{ .name = "All files", .pattern = "*" } };
 
-/// Opens the file window of the computer.  The answer comes through take().
-pub fn choose(what: Why) void {
+/// Opens the file window of the computer, in this folder.  The answer comes through take().
+pub fn choose(what: Why, from: []const u8) void {
+    // SDL copies it.  With the stroke at the end every kind of file window goes into the
+    // folder, and does not only mark it.
+    var buffer: [std.fs.max_path_bytes + 2]u8 = undefined;
+    const place: [*c]const u8 = if (from.len == 0) null else (std.fmt.bufPrintZ(&buffer, "{s}/", .{std.mem.trimEnd(u8, from, "/")}) catch return).ptr;
     const user: ?*anyopaque = @ptrFromInt(@as(usize, @intFromEnum(what)) + 1);
     switch (what) {
-        .folder => c.SDL_ShowOpenFolderDialog(chosen, user, window, null, false),
-        .pins => c.SDL_ShowOpenFileDialog(chosen, user, window, &pins_filter, pins_filter.len, null, true),
-        else => c.SDL_ShowOpenFileDialog(chosen, user, window, &vhdl_filter, vhdl_filter.len, null, true),
+        .folder, .design => c.SDL_ShowOpenFolderDialog(chosen, user, window, place, false),
+        .pins => c.SDL_ShowOpenFileDialog(chosen, user, window, &pins_filter, pins_filter.len, place, true),
+        else => c.SDL_ShowOpenFileDialog(chosen, user, window, &vhdl_filter, vhdl_filter.len, place, true),
     }
 }
 

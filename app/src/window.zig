@@ -57,6 +57,7 @@ pub fn main(init: std.process.Init) !u8 {
     const host = try arena.create(Host);
     host.* = try .init(init.io, std.heap.smp_allocator, arena, init.environ_map, true, refresh);
 
+    files.name();
     var backend = try Backend.initWindow(.{
         .io = init.io,
         .environ_map = init.environ_map,
@@ -127,7 +128,7 @@ pub fn parse(io: std.Io, arena: std.mem.Allocator, args: []const [:0]const u8) !
 }
 
 /// Everything a menu or a shortcut can do.
-pub const Do = enum { new, open, pins, boards, save_picture, save_recording, close, quit, editor, build, copy_picture, find, settings, pause, next, before, after, remember, back, reset, board, waves, advice, terminal, theme, larger, smaller, agent, connect, keys, about };
+pub const Do = enum { new, open, open_files, top, pins, boards, save_picture, save_recording, close, quit, editor, build, copy_picture, find, settings, pause, next, before, after, remember, back, reset, board, waves, advice, terminal, theme, larger, smaller, agent, connect, keys, about };
 
 pub const Item = struct {
     menu: enum { File, Edit, Run, View, Agent, Help },
@@ -142,7 +143,9 @@ pub const Item = struct {
 };
 pub const items = [_]Item{
     .{ .menu = .File, .name = "New project", .do = .new, .keys = "Ctrl+N", .key = .n, .ctrl = true, .open = false },
-    .{ .menu = .File, .name = "Open VHDL files", .do = .open, .keys = "Ctrl+O", .key = .o, .ctrl = true, .open = false },
+    .{ .menu = .File, .name = "Open a folder", .do = .open, .keys = "Ctrl+O", .key = .o, .ctrl = true, .open = false },
+    .{ .menu = .File, .name = "Open VHDL files", .do = .open_files, .open = false },
+    .{ .menu = .File, .name = "Change the top entity", .do = .top },
     .{ .menu = .File, .name = "Choose a pin file", .do = .pins, .keys = "Ctrl+Shift+O", .key = .o, .ctrl = true, .shift = true, .open = false },
     .{ .menu = .File, .name = "Boards", .do = .boards, .open = false },
     .{ .menu = .File, .name = "Save picture", .do = .save_picture, .keys = "Ctrl+S", .key = .s, .ctrl = true },
@@ -150,7 +153,7 @@ pub const items = [_]Item{
     .{ .menu = .File, .name = "Close project", .do = .close, .keys = "Ctrl+W", .key = .w, .ctrl = true },
     .{ .menu = .File, .name = "Quit", .do = .quit, .keys = "Ctrl+Q", .key = .q, .ctrl = true, .open = false },
     .{ .menu = .Edit, .name = "Open code in my editor", .do = .editor, .keys = "Ctrl+E", .key = .e, .ctrl = true },
-    .{ .menu = .Edit, .name = "Build again", .do = .build, .keys = "Ctrl+B", .key = .b, .ctrl = true },
+    .{ .menu = .Edit, .name = "Reload the code", .do = .build, .keys = "Ctrl+R", .key = .r, .ctrl = true },
     .{ .menu = .Edit, .name = "Find a signal", .do = .find, .keys = "Ctrl+F", .key = .f, .ctrl = true },
     .{ .menu = .Edit, .name = "Copy picture", .do = .copy_picture, .keys = "Ctrl+Shift+C", .key = .c, .ctrl = true, .shift = true },
     .{ .menu = .Edit, .name = "Settings", .do = .settings, .keys = "Ctrl+,", .key = .comma, .ctrl = true, .open = false },
@@ -198,6 +201,8 @@ pub const Ui = struct {
     held: []bool = &.{},
     keys: []bool = &.{},
     message_number: u64 = 0,
+    /// The changes that were read and closed.
+    changes_read: u64 = 0,
 
     // Copied from the host.
     now: Now = .{},
@@ -205,6 +210,8 @@ pub const Ui = struct {
     version: u64 = std.math.maxInt(u64),
 
     // What only the window knows.
+    /// To say when the design runs.
+    news: []const u8 = "",
     note: []const u8 = "",
     note_new: bool = false,
     /// This error was read and closed.
@@ -224,6 +231,14 @@ pub const Ui = struct {
     line_problem: []const u8 = "",
     said: usize = 0,
     dialog: dialogs.State = .{},
+    /// Looking for the entities of a folder.
+    survey: ?*tishtrya.host.Job = null,
+    /// It is already open, so the person wants to choose in any case.
+    survey_asks: bool = false,
+    survey_folder: []const u8 = "",
+    /// The door that is large, and all three for the arrow keys.
+    door: ?usize = null,
+    doors: [3]?dvui.Id = @splat(null),
     lists: start.Lists,
     /// The GPUs to choose from, once somebody opens the settings
     gpus: ?[]const []const u8 = null,
@@ -233,10 +248,15 @@ pub const Ui = struct {
         message: []const u8 = "",
         name: []const u8 = "",
         dir: []const u8 = "",
+        /// Where the person has its VHDL
+        folder: []const u8 = "",
+        top: []const u8 = "",
         files: []const []const u8 = &.{},
         mode: []const u8 = "",
         gpu: []const u8 = "",
         old: bool = false,
+        changes: ?[]const tishtrya.project.Change = null,
+        changes_number: u64 = 0,
         agents: u32 = 0,
         settings: tishtrya.project.Settings = .{},
         page: tishtrya.host.Page = .board,
@@ -256,6 +276,8 @@ pub const Ui = struct {
         ui.lists.arena.deinit();
         ui.dialog.close(ui);
         if (ui.found) |j| if (j.done.load(.acquire)) ui.host.finish(j);
+        if (ui.survey) |j| if (j.done.load(.acquire)) ui.host.finish(j);
+        ui.gpa.free(ui.survey_folder);
     }
 
     fn forget(ui: *Ui) void {
@@ -291,6 +313,8 @@ pub const Ui = struct {
             defer h.lock.unlock(h.io);
             if (ui.version != h.version) {
                 ui.version = h.version;
+                const dir = ui.arena.dupe(u8, ui.now.dir) catch "";
+                const number = ui.now.changes_number;
                 _ = ui.now_arena.reset(.retain_capacity);
                 const a = ui.now_arena.allocator();
                 ui.now = .{ .phase = h.phase, .message = try a.dupe(u8, h.message), .old = h.old, .agents = h.agents, .settings = h.settings, .page = h.page, .chosen = h.chosen };
@@ -299,6 +323,8 @@ pub const Ui = struct {
                     ui.now.note = try a.dupe(u8, x.note);
                     ui.now.name = try a.dupe(u8, x.file.name);
                     ui.now.dir = try a.dupe(u8, x.dir);
+                    ui.now.top = try a.dupe(u8, x.file.top);
+                    ui.now.folder = try a.dupe(u8, try x.folder(a));
                     const list = try a.alloc([]const u8, x.file.files.len);
                     for (list, x.file.files) |*to, from| to.* = try x.path(a, from);
                     ui.now.files = list;
@@ -307,6 +333,18 @@ pub const Ui = struct {
                 if (h.holder) |x| {
                     ui.now.mode = @tagName(x.options.mode);
                     ui.now.gpu = try a.dupe(u8, x.player.gpu_name);
+                }
+                ui.now.changes_number = h.changes_number;
+                if (h.changes) |from| {
+                    const list = try a.dupe(tishtrya.project.Change, from);
+                    for (list) |*x| x.file = try a.dupe(u8, x.file);
+                    ui.now.changes = list;
+                    if (number != h.changes_number and !h.old) {
+                        // Whoever just reloaded knows what they changed.
+                        const again = std.mem.eql(u8, dir, ui.now.dir);
+                        if (again or list.len == 0) ui.changes_read = h.changes_number;
+                        ui.news = if (list.len == 0) "The code is the same as last time" else if (again) "Reloaded with your changes" else "";
+                    }
                 }
                 const log = try a.alloc(tishtrya.host.Entry, h.log.items.len);
                 for (log, h.log.items) |*to, e| to.* = .{ .who = e.who, .text = try a.dupe(u8, e.text), .answer = try a.dupe(u8, e.answer) };
@@ -318,7 +356,8 @@ pub const Ui = struct {
         if (p != ui.player) {
             ui.forget();
             ui.player = p;
-            if (p != null) ui.say(ui.now.note);
+            if (p != null) ui.say(if (ui.now.note.len != 0) ui.now.note else ui.news);
+            ui.news = "";
         }
         try ui.copyView(p orelse return);
     }
@@ -406,6 +445,7 @@ pub const Ui = struct {
             defer rest.deinit();
             ui.header();
             look.line(@src(), 1);
+            ui.changed();
             {
                 var work = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .min_size_content = .height(120) });
                 defer work.deinit();
@@ -513,8 +553,8 @@ pub const Ui = struct {
         if (ui.now.phase == .working) {
             dvui.spinner(@src(), .{ .min_size_content = .all(20), .gravity_y = 0.5, .color_text = look.plain(look.c.chosen) });
             look.text(@src(), "Building", .{ .pad = .{ .x = 6, .w = 14 }, .color = look.c.dim });
-        } else if (ui.now.old) {
-            if (look.button(@src(), "The VHDL changed: build again", .{ .tag = "build", .chosen = v.paused })) ui.act(.build);
+        } else {
+            if (look.button(@src(), "Reload", .{ .tag = "build", .key = if (row.data().contentRect().w < 860) "" else "Ctrl+R" })) ui.act(.build);
             _ = dvui.spacer(@src(), gap.override(.{ .id_extra = 9 }));
         }
         const wide = dvui.Font.textSize(look.strong(), "Go on ").w;
@@ -528,6 +568,53 @@ pub const Ui = struct {
         if (look.button(@src(), "Remember", .{ .key = if (narrow) "" else "F5", .tag = "save" })) ui.act(.remember);
         _ = dvui.spacer(@src(), gap);
         if (look.button(@src(), "Go back", .{ .key = if (narrow) "" else "F9", .off = !v.saved, .tag = "load" })) ui.act(.back);
+    }
+
+    /// Which files are not as they were: since this project was open last, or since the
+    /// design that runs was built.
+    fn changed(ui: *Ui) void {
+        const list = ui.now.changes orelse return;
+        if (ui.now.phase != .open or list.len == 0 or ui.changes_read == ui.now.changes_number) return;
+        const c = look.c;
+        const mine = for (list) |*x| {
+            if (x.design) break true;
+        } else false;
+        var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(c.panel), .padding = .{ .x = 16, .y = 0, .w = 16, .h = 10 }, .tag = "changes" });
+        defer box.deinit();
+        look.cornice(@src());
+        {
+            var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 8 } });
+            defer top.deinit();
+            look.text(@src(), if (ui.now.old) "You changed the code. The board still runs the one from before." else if (mine) "Your design changed since last time. The board runs the new code." else "Your design is the same as last time. Only other files changed.", .{ .font = look.strong() });
+            var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
+            defer right.deinit();
+            if (ui.now.old) {
+                if (look.button(@src(), "Reload", .{ .small = true, .chosen = true, .tag = "changes reload" })) ui.act(.build);
+                _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+            }
+            if (look.button(@src(), if (ui.now.old) "Later" else "OK", .{ .small = true, .tag = "changes close" })) ui.changes_read = ui.now.changes_number;
+        }
+        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .background = false, .max_size_content = .height(look.em(110)) });
+        defer scroll.deinit();
+        var columns = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal });
+        defer columns.deinit();
+        for ([_]bool{ true, false }) |design| {
+            for (list) |*x| {
+                if (x.design == design) break;
+            } else continue;
+            var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = @intFromBool(design), .expand = .horizontal });
+            defer column.deinit();
+            var any = false;
+            for (list, 0..) |*x, i| {
+                if (x.design != design) continue;
+                if (!any) look.text(@src(), if (design) "In the design" else "Not used by the design", .{ .font = look.small(), .color = c.dim, .pad = .{ .y = 8, .h = 3 } });
+                any = true;
+                var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .padding = .{ .y = 2, .h = 2 } });
+                defer row.deinit();
+                look.text(@src(), if (std.mem.startsWith(u8, x.file, ui.now.folder)) std.mem.trimStart(u8, x.file[ui.now.folder.len..], "/") else x.file, .{ .font = look.mono(), .color = if (design) c.ink else c.dim });
+                look.text(@src(), @tagName(x.what), .{ .font = look.small(), .color = if (design) c.signal else c.dim, .pad = .{ .x = 10 } });
+            }
+        }
     }
 
     /// Something did not work, but the old design still runs.
@@ -597,8 +684,10 @@ pub const Ui = struct {
         for (&items) |*x| if (x.do == what and x.open and !ui.working()) return;
         switch (what) {
             .new => ui.dialog.open(ui, .new),
-            .open => files.choose(.vhdl),
-            .pins => files.choose(.pins),
+            .open => files.choose(.design, ui.folder()),
+            .open_files => files.choose(.vhdl, ui.folder()),
+            .top => ui.lookInto(ui.now.folder, true),
+            .pins => files.choose(.pins, ui.folder()),
             .boards => ui.dialog.open(ui, .boards),
             .save_picture => p.?.send(.write_picture),
             .save_recording => p.?.send(.write_recording),
@@ -670,8 +759,40 @@ pub const Ui = struct {
         ui.say(std.fmt.allocPrint(ui.arena, "Opened {s} with {s}", .{ std.fs.path.basename(path), program }) catch "Opened");
     }
 
+    /// Where file windows begin: at the open project, or else at the last one.
+    pub fn folder(ui: *Ui) []const u8 {
+        if (ui.working() and ui.now.folder.len != 0) return ui.now.folder;
+        ui.lists.read(ui);
+        return if (ui.lists.recent.len != 0) ui.lists.recent[0].folder else "";
+    }
+
+    /// Opens a folder.  If more than one entity could be the design, the person chooses.
+    fn lookInto(ui: *Ui, path: []const u8, asks: bool) void {
+        if (ui.survey != null) return;
+        ui.gpa.free(ui.survey_folder);
+        ui.survey_folder = ui.gpa.dupe(u8, path) catch "";
+        ui.survey_asks = asks;
+        ui.survey = ui.host.begun(.{ .do = "entities", .paths = &[_][]const u8{path} });
+    }
+
+    fn takeSurvey(ui: *Ui) void {
+        const j = ui.survey orelse return;
+        if (!j.done.load(.acquire)) return;
+        ui.survey = null;
+        defer ui.host.finish(j);
+        const Found = struct { ok: bool = false, project: bool = false, entities: []const struct {} = &.{} };
+        const found = std.json.parseFromSliceLeaky(Found, ui.arena, j.answer, .{ .ignore_unknown_fields = true }) catch Found{};
+        // Without a choice, or with a mistake that opening tells about as well.
+        if (!found.ok or !ui.survey_asks and (found.project or found.entities.len == 1)) {
+            ui.dialog.close(ui);
+            return ui.host.later(.{ .do = "open", .paths = &[_][]const u8{ui.survey_folder} });
+        }
+        ui.dialog.openSurvey(ui, ui.survey_folder, j.answer);
+    }
+
     /// Files that were chosen in the file window, or dropped on this one.
     fn takeFiles(ui: *Ui) void {
+        ui.takeSurvey();
         const got = files.take(ui.arena) orelse return;
         if (got.paths.len == 0) return;
         const first = got.paths[0];
@@ -683,12 +804,16 @@ pub const Ui = struct {
         } else false;
         switch (got.why) {
             .folder => ui.dialog.setFolder(first),
+            .design => ui.lookInto(first, false),
             .vhdl, .pins, .dropped => {
                 // With VHDL it is a whole project.  Alone it can be a new board, or the
                 // one for the design that is open.
                 if (code) {
+                    if (got.paths.len == 1 and (if (std.Io.Dir.cwd().statFile(ui.io, first, .{})) |s| s.kind == .directory else |_| false)) return ui.lookInto(first, false);
                     ui.host.later(.{ .do = "open", .paths = got.paths, .board = if (ui.dialog.kind == .import) ui.dialog.made else null });
                     ui.dialog.close(ui);
+                } else if (ui.dialog.kind == .entity) {
+                    ui.dialog.addPins(first);
                 } else {
                     ui.dialog.open(ui, .import);
                     ui.dialog.setFile(ui, first);

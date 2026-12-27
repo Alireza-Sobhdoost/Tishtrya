@@ -164,7 +164,7 @@ pub fn line(src: std.builtin.SourceLocation, id: usize) void {
     _ = dvui.separator(src, .{ .id_extra = id, .expand = .horizontal, .color_fill = plain(c.line), .min_size_content = .height(1) });
 }
 
-pub const Button = struct { key: []const u8 = "", chosen: bool = false, off: bool = false, id: usize = 0, tag: ?[]const u8 = null, wide: bool = false, least: f32 = 0, small: bool = false };
+pub const Button = struct { key: []const u8 = "", chosen: bool = false, off: bool = false, id: usize = 0, tag: ?[]const u8 = null, wide: bool = false, least: f32 = 0, small: bool = false, focus: bool = false };
 
 pub fn button(src: std.builtin.SourceLocation, str: []const u8, o: Button) bool {
     var b: dvui.ButtonWidget = undefined;
@@ -183,6 +183,7 @@ pub fn button(src: std.builtin.SourceLocation, str: []const u8, o: Button) bool 
         .min_size_content = .{ .w = o.least, .h = 0 },
     });
     defer b.deinit();
+    if (o.focus) dvui.focusWidget(b.data().id, null, null);
     b.processEvents();
     b.drawBackground();
     const style = b.style();
@@ -237,6 +238,17 @@ pub fn door(rs: dvui.RectScale, w: f32, h: f32, large: bool, fill: Color, ink: C
     var x: f32 = if (large) 14 else 9;
     while (x <= w - (if (large) @as(f32, 13) else 7)) : (x += step) stroke(rs, &.{ .{ x, from }, .{ x, to } }, 1.3, flute);
     stroke(rs, &.{ .{ k, low + 1.5 }, .{ w - k, low + 1.5 } }, 1.4, flute);
+}
+
+/// The flutes of a doorway as a line above something that needs to be read.
+pub fn cornice(src: std.builtin.SourceLocation) void {
+    var place = dvui.box(src, .{}, .{ .expand = .horizontal, .min_size_content = .height(12), .margin = .{ .x = -16, .w = -16 } });
+    defer place.deinit();
+    const rs = place.data().contentRectScale();
+    const w = place.data().contentRect().w;
+    rs.rectToPhysical(.{ .w = w, .h = 12 }).fill(.{}, .{ .color = plain(c.chosen) });
+    var x: f32 = 5;
+    while (x < w - 2) : (x += 6) stroke(rs, &.{ .{ x, 3 }, .{ x, 9 } }, 1.3, c.on_chosen.opacity(0.45));
 }
 
 pub fn stroke(rs: dvui.RectScale, points: []const [2]f32, thickness: f32, color: Color) void {

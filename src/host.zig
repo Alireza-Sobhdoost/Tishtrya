@@ -41,10 +41,10 @@ pub const Who = enum { you, terminal, agent };
 pub const Entry = struct { who: Who, text: []const u8, answer: []const u8 };
 
 /// Commands of the Host itself.
-const Own = enum { hello, status, open, new, build, close, projects, forget, boards, use_board, import_board, new_board, remove_board, settings, show, window, log, quit };
+const Own = enum { hello, status, entities, open, new, build, close, projects, forget, boards, use_board, import_board, new_board, remove_board, settings, show, window, log, quit };
 
 /// What an agent may do as long as the person has not allowed more.
-const looking = [_][]const u8{ "hello", "status", "projects", "boards", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "advice" };
+const looking = [_][]const u8{ "hello", "status", "entities", "projects", "boards", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "advice" };
 
 const Fields = struct {
     do: []const u8 = "",
@@ -127,6 +127,13 @@ pub const Host = struct {
     /// The VHDL changed after it was built.
     old: bool = false,
     built: i96 = 0,
+    /// The files that changed: since the project was open last, or, if `old`, since the
+    /// build that runs.  Null if there is nothing to compare with.
+    changes: ?[]const project.Change = null,
+    /// Counts what there is to tell about them.
+    changes_number: u64 = 0,
+    /// The newest file that was compared.
+    compared: i96 = 0,
 
     /// One thing after the other: open, build, close.
     work: std.Io.Mutex = .init,
@@ -260,12 +267,40 @@ pub const Host = struct {
             const holder = h.holder orelse continue;
             _ = holder;
             const p = h.project orelse continue;
-            const old = p.changed(scratch.allocator()) > h.built;
-            if (old == h.old) continue;
+            const arena = scratch.allocator();
+            const newest = p.changed(arena);
+            if (newest <= h.built or newest == h.compared) continue;
+            h.compared = newest;
+            // Saved again without a change, or with the change taken back, it is not old.
+            var again = p;
+            const found = again.compare(arena) catch continue;
+            const list = h.keepChanges(found) catch continue;
+            const old = if (list) |l| for (l) |x| {
+                if (x.design) break true;
+            } else false else true;
+            if (old == h.old and !old) {
+                h.freeChanges(list);
+                continue;
+            }
             h.lock.lockUncancelable(h.io);
             h.old = old;
+            h.freeChanges(h.changes);
+            h.changes = if (old) list else null;
+            if (!old) h.freeChanges(list);
+            h.changes_number += 1;
             h.changed();
         }
+    }
+
+    fn keepChanges(h: *Host, from: ?[]const project.Change) !?[]const project.Change {
+        const list = try h.gpa.dupe(project.Change, from orelse return null);
+        for (list) |*x| x.file = h.gpa.dupe(u8, x.file) catch "";
+        return list;
+    }
+    fn freeChanges(h: *Host, from: ?[]const project.Change) void {
+        const list = from orelse return;
+        for (list) |x| h.gpa.free(x.file);
+        h.gpa.free(list);
     }
 
     // Others
@@ -440,6 +475,10 @@ pub const Host = struct {
             .projects => {
                 try serve.field(&json, "projects", try h.place.recent(arena));
             },
+            .entities => {
+                const found = try h.place.survey(arena, f.paths, problem);
+                inline for (@typeInfo(project.Survey).@"struct".fields) |x| try serve.field(&json, x.name, @field(found, x.name));
+            },
             .boards => try serve.field(&json, "boards", try h.place.boards(arena)),
             .import_board => {
                 const from = f.file orelse return project.fail(arena, problem, "\"file\" is missing", .{});
@@ -475,6 +514,7 @@ pub const Host = struct {
                     for (files, p.file.files) |*to, from| to.* = try p.path(arena, from);
                     try serve.field(&json, "files", files);
                     try serve.field(&json, "files_changed", h.old);
+                    if (h.changes) |x| try serve.field(&json, "changes", x);
                     if (h.holder) |x| {
                         try serve.field(&json, "mode", @tagName(x.options.mode));
                         if (x.player.gpu_name.len != 0) try serve.field(&json, "gpu", x.player.gpu_name);
@@ -697,6 +737,7 @@ pub const Host = struct {
         const keep = x.arena.allocator();
         var p = given;
         h.begin("Reading the VHDL");
+        const changes = try p.compare(keep);
         try p.build(h.gpa, arena, again, problem);
         // Names in `p` that build() made
         p.file.board = try dupe(keep, p.file.board);
@@ -750,11 +791,19 @@ pub const Host = struct {
         h.message = "";
         h.old = false;
         h.built = built;
+        h.freeChanges(h.changes);
+        h.changes = h.keepChanges(changes) catch null;
+        h.changes_number += 1;
         const b = x.player.board;
         h.chosen = if (b == null) .design else if (b.?.buttons.len != 0) .buttons else if (b.?.switches.len != 0) .switches else .design;
         h.changed();
         h.put(&x.player);
-        if (p.dir.len != 0) h.place.remember(arena, .{ .dir = p.dir, .name = p.file.name, .board = if (b) |y| y.name else "", .hz = if (b) |y| y.hz else 0 }) catch {};
+        // The list of its files may be another one now.
+        if (p.dir.len != 0 and p.ready == null) {
+            p.save(arena) catch {};
+            p.remember(arena) catch {};
+        }
+        if (p.dir.len != 0) h.place.remember(arena, .{ .dir = p.dir, .name = p.file.name, .board = if (b) |y| y.name else "", .hz = if (b) |y| y.hz else 0, .folder = p.folder(arena) catch "" }) catch {};
     }
 
     /// Finds out whether the board fits, before the running design is given up.
@@ -833,7 +882,7 @@ pub const Host = struct {
         var state: std.heap.ArenaAllocator = .init(h.gpa);
         defer state.deinit();
         const speed = x.player.view.speed;
-        h.place.remember(state.allocator(), .{ .dir = p.dir, .name = p.file.name, .board = b.name, .hz = b.hz, .speed = speed }) catch {};
+        h.place.remember(state.allocator(), .{ .dir = p.dir, .name = p.file.name, .board = b.name, .hz = b.hz, .speed = speed, .folder = p.folder(state.allocator()) catch "" }) catch {};
     }
 };
 

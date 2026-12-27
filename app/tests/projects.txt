@@ -1,7 +1,7 @@
 # A person makes a project.  Then the command line works on it, and the window shows it.
 expect empty
 shot start.png
-click New project
+click door New project
 expect widget dialog
 wait 200
 click name

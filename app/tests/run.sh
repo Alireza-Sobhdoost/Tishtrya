@@ -4,7 +4,8 @@
 #      `tishtrya serve`, which must end with exactly the same picture,
 #   2. runs on a slower board, which must give that board's real speed,
 #   3. runs without a board, and with a file that is not a netlist,
-#   4. makes projects and boards, drops files, breaks and repairs the VHDL, uses the menus,
+#   4. opens a folder and chooses its top entity,
+#   5. makes projects and boards, drops files, breaks and repairs the VHDL, uses the menus,
 #      waves and advice, in a large and a small window, while the real command line
 #      changes the same board.
 # The first one also on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
@@ -75,6 +76,10 @@ mkdir boards && cp "$root"/tests/{digits,older}.{vhd,ucf} boards
 cp boards/digits.vhd boards/good.vhd
 sed 's/time <= time + 1;/time <= time + ;/' boards/good.vhd > boards/broken.vhd
 SIZE="1280 820" window boards "$root/app/tests/boards.txt" & pids+=($!)
+mkdir -p folders/nothing && cp -r "$root/tests/folder" folders
+cp folders/folder/rtl/lamp.vhd folders/folder/rtl/parts/lamp_types.vhd folders
+sed "s/downto count_t'high - 3/downto count_t'high - 3) xor \"1111\"/; s/\"1111\"));/\"1111\");/" folders/lamp.vhd > folders/lamp2.vhd
+SIZE="1280 820" window folders "$root/app/tests/folders.txt" & pids+=($!)
 for size in "1280 820" "800 600"; do
     SIZE=$size window "tools_${size% *}" "$root/app/tests/tools.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode compiled & pids+=($!)
 done

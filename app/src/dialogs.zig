@@ -9,7 +9,7 @@ const window = @import("window.zig");
 const Ui = window.Ui;
 const Example = tishtrya.template.Example;
 
-pub const Kind = enum { none, new, boards, import, new_board, settings, keys, about };
+pub const Kind = enum { none, new, entity, boards, import, new_board, settings, keys, about };
 
 pub const State = struct {
     kind: Kind = .none,
@@ -32,6 +32,11 @@ pub const State = struct {
     report: []const u8 = "",
     problem: []const u8 = "",
     job: ?*tishtrya.host.Job = null,
+    /// What is in the folder that will be opened.
+    survey: ?std.json.Parsed(Survey) = null,
+    entity: usize = 0,
+    /// Of the list of boards: 0 is what was found.
+    pins: usize = 0,
     rect: dvui.Rect = .{},
     id: dvui.Id = .zero,
 
@@ -52,9 +57,26 @@ pub const State = struct {
         ui.gpa.free(s.report);
         ui.gpa.free(s.problem);
         if (s.made) |m| ui.gpa.free(m);
+        if (s.survey) |x| x.deinit();
         // An answer that still comes frees itself, see poll().
         if (s.job) |j| if (j.done.load(.acquire)) ui.host.finish(j);
         s.* = .{};
+    }
+
+    pub fn openSurvey(s: *State, ui: *Ui, folder: []const u8, answer_text: []const u8) void {
+        s.open(ui, .entity);
+        s.survey = std.json.parseFromSlice(Survey, ui.gpa, answer_text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return s.close(ui);
+        put(&s.folder, folder);
+        // The one that is open now
+        for (s.survey.?.value.entities, 0..) |e, i| if (ui.working() and std.mem.eql(u8, folder, ui.now.folder) and std.ascii.eqlIgnoreCase(e.name, ui.now.top)) {
+            s.entity = i;
+        };
+    }
+
+    /// A pin file from somewhere else, for the folder that will be opened.
+    pub fn addPins(s: *State, path: []const u8) void {
+        put(&s.file, path);
+        s.pins = 1;
     }
 
     pub fn setFolder(s: *State, path: []const u8) void {
@@ -89,6 +111,8 @@ pub const State = struct {
     }
 };
 
+const Survey = tishtrya.project.Survey;
+
 fn put(to: []u8, text: []const u8) void {
     @memset(to, 0);
     const n = @min(text.len, to.len - 1);
@@ -108,6 +132,7 @@ pub fn show(ui: *Ui) void {
     const heading = switch (s.kind) {
         .none => unreachable,
         .new => "New project",
+        .entity => "Which entity is the whole design?",
         .boards => "Boards",
         .import => "A board from a pin file",
         .new_board => "A board without a pin file",
@@ -151,6 +176,7 @@ pub fn show(ui: *Ui) void {
         switch (s.kind) {
             .none => {},
             .new => new(ui, s, &open),
+            .entity => entity(ui, s, &open),
             .boards => boards(ui, s, &open),
             .import => import(ui, s, &open),
             .new_board => newBoard(ui, s),
@@ -240,12 +266,87 @@ fn new(ui: *Ui, s: *State, open: *bool) void {
         defer f.deinit();
         _ = entry(ui, &s.folder, 3, "folder", "Tishtrya in your home folder", true, false);
         _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
-        if (look.button(@src(), "Choose", .{ .small = true, .tag = "choose folder" })) files.choose(.folder);
+        if (look.button(@src(), "Choose", .{ .small = true, .tag = "choose folder" })) files.choose(.folder, if (get(&s.folder).len != 0) get(&s.folder) else ui.host.place.projects(ui.arena) catch "");
     }
     var row = end();
     defer row.deinit();
     if (look.button(@src(), "Create project", .{ .chosen = true, .tag = "create" }) or go) {
         ui.host.later(.{ .do = "new", .name = get(&s.name), .board = if (ui.lists.boards.len == 0) null else @as(?[]const u8, ui.lists.boards[s.board].id), .folder = orNull(get(&s.folder)), .example = @tagName(s.example) });
+        open.* = false;
+    }
+}
+
+/// `path` as it is seen from the folder.
+fn within(folder: []const u8, path: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, path, folder)) std.mem.trimStart(u8, path[folder.len..], "/") else path;
+}
+
+fn entity(ui: *Ui, s: *State, open: *bool) void {
+    const c = look.c;
+    const found = (s.survey orelse return).value;
+    const a = ui.arena;
+    look.paragraph(@src(), found.folder, .{ .font = look.smallMono(), .color = c.dim, .pad = .{ .h = 10 }, .tag = "survey folder" });
+    {
+        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .background = false, .max_size_content = .height(look.em(300)) });
+        defer scroll.deinit();
+        var parts = false;
+        for (found.entities, 0..) |*e, i| {
+            if (e.part and !parts) {
+                parts = true;
+                look.text(@src(), "Parts of other entities", .{ .font = look.small(), .color = c.dim, .pad = .{ .y = 14, .h = 4 } });
+            }
+            const now = i == s.entity;
+            var b: dvui.ButtonWidget = undefined;
+            b.init(@src(), .{}, .{ .id_extra = i, .tag = std.fmt.allocPrint(a, "entity {s}", .{e.name}) catch "", .expand = .horizontal, .margin = .{ .h = 4 }, .padding = .{ .x = look.em(12), .w = look.em(12), .y = look.em(7), .h = look.em(7) }, .border = .all(1), .color_border = look.plain(if (now) c.chosen else c.line), .color_fill = look.plain(if (now) c.chosen else c.panel), .color_fill_hover = look.plain(if (now) c.chosen else c.button) });
+            defer b.deinit();
+            b.processEvents();
+            b.drawBackground();
+            {
+                var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+                defer row.deinit();
+                var texts = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+                look.text(@src(), e.name, .{ .font = look.strong(), .color = if (now) c.on_chosen else c.ink });
+                look.text(@src(), within(found.folder, e.file), .{ .font = look.smallMono(), .color = if (now) c.on_chosen else c.dim, .pad = .{ .y = 2 } });
+                texts.deinit();
+                look.text(@src(), if (e.files == 1) "1 file" else std.fmt.allocPrint(a, "{d} files", .{e.files}) catch "", .{ .font = look.small(), .color = if (now) c.on_chosen else c.dim, .x = 1 });
+            }
+            b.drawFocus();
+            if (b.clicked()) s.entity = i;
+        }
+    }
+    const e = &found.entities[@min(s.entity, found.entities.len - 1)];
+    // What stands in the list, and what it means for "open"
+    var names: std.ArrayList([]const u8) = .empty;
+    var values: std.ArrayList(?[]const u8) = .empty;
+    const Add = struct {
+        fn add(at: std.mem.Allocator, n: *std.ArrayList([]const u8), v: *std.ArrayList(?[]const u8), name: []const u8, value: ?[]const u8) void {
+            n.append(at, name) catch return;
+            v.append(at, value) catch {};
+        }
+    };
+    Add.add(a, &names, &values, if (e.board) |x|
+        std.fmt.allocPrint(a, "{s}, like last time", .{x}) catch ""
+    else if (e.pins) |x|
+        within(found.folder, x)
+    else
+        "None", null);
+    const own = get(&s.file);
+    if (own.len != 0) Add.add(a, &names, &values, within(found.folder, own), own);
+    for (found.pins) |x| if (e.board != null or !std.mem.eql(u8, x, e.pins orelse "")) Add.add(a, &names, &values, within(found.folder, x), x);
+    for (ui.lists.boards) |*b| Add.add(a, &names, &values, b.name, b.id);
+    if (e.board != null or e.pins != null) Add.add(a, &names, &values, "None", "");
+    s.pins = @min(s.pins, names.items.len - 1);
+    {
+        const f = Field.init("Pins or board", 1);
+        defer f.deinit();
+        _ = dvui.dropdown(@src(), names.items, .{ .choice = &s.pins }, .{}, .{ .expand = .horizontal, .margin = .{}, .font = look.body(), .tag = "pins list" });
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+        if (look.button(@src(), "Choose a pin file", .{ .small = true, .tag = "choose pins" })) files.choose(.pins, found.folder);
+    }
+    var row = end();
+    defer row.deinit();
+    if (look.button(@src(), std.fmt.allocPrint(a, "Open {s}", .{e.name}) catch "Open", .{ .chosen = true, .tag = "open entity", .focus = s.fresh })) {
+        ui.host.later(.{ .do = "open", .paths = &[_][]const u8{found.folder}, .top = e.name, .board = values.items[s.pins] });
         open.* = false;
     }
 }
@@ -282,7 +383,7 @@ fn boards(ui: *Ui, s: *State, open: *bool) void {
     defer row.deinit();
     if (look.button(@src(), "Make one without a pin file", .{ .tag = "new board" })) return s.open(ui, .new_board);
     _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
-    if (look.button(@src(), "From a pin file", .{ .chosen = true, .tag = "import board" })) files.choose(.pins);
+    if (look.button(@src(), "From a pin file", .{ .chosen = true, .tag = "import board" })) files.choose(.pins, ui.folder());
 }
 
 fn import(ui: *Ui, s: *State, open: *bool) void {
@@ -304,7 +405,7 @@ fn import(ui: *Ui, s: *State, open: *bool) void {
             open.* = false;
         }
         _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
-        if (look.button(@src(), "Open VHDL files for it", .{ .chosen = true, .tag = "open for made" })) files.choose(.vhdl);
+        if (look.button(@src(), "Open VHDL files for it", .{ .chosen = true, .tag = "open for made" })) files.choose(.vhdl, std.fs.path.dirname(get(&s.file)) orelse ui.folder());
         return;
     }
     look.paragraph(@src(), std.fmt.allocPrint(ui.arena, "Tishtrya finds the screen, buttons and lights of the board in {s}.", .{std.fs.path.basename(get(&s.file))}) catch "", .{ .color = c.dim, .pad = .{ .h = 8 } });
@@ -411,6 +512,12 @@ fn settings(ui: *Ui, s: *State) void {
             if (list[i]) |m| h.later(.{ .do = "settings", .mode = @tagName(m) }) else h.later(.{ .do = "settings", .automatic = true });
             ui.say("From the next build on");
         }
+    }
+    if (files.can_add_icon) {
+        const f = Field.init("Among my programs", 7);
+        defer f.deinit();
+        if (look.button(@src(), "Add Tishtrya with its icon", .{ .small = true, .tag = "add icon" }))
+            ui.say(if (files.addToApps(ui.io, ui.arena, h.environ)) "Added. The next window has its icon in the dock" else |_| "Tishtrya could not be added");
     }
     const gpus = ui.gpus orelse gpus: {
         ui.gpus = tishtrya.vulkan.choices(std.heap.smp_allocator) catch &.{};

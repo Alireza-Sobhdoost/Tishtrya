@@ -27,6 +27,8 @@ move them to **Done** with the date.
 - [ ] Digits that share their wires show late in large designs: `look` runs up to 1/50
       second of the board ahead
 
+- [ ] The message about changed files: one of four sketches will be chosen
+
 ## Tests
 
 - [ ] An automatic test that hits a ball in Butterfly-Escape
@@ -40,6 +42,7 @@ move them to **Done** with the date.
 
 ## Done
 
+- [x] 2026-12-27: Open a folder and choose the top entity, reload, and see which files changed
 - [x] 2026-12-27: Work for nothing: logic sleeps while a simple condition is false. Pac-Man on
       one core: 0.34 to 3.8 million clocks/s
 - [x] 2026-12-27: Every GPU through Vulkan: AMD, Intel and NVIDIA

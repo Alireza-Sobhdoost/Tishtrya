@@ -13,6 +13,8 @@ pub const File = struct {
     units: []const Unit,
     /// Entities and packages that it uses, in lower case.
     uses: []const []const u8,
+    /// Of its text, to see whether it changed.
+    hash: u64 = 0,
 };
 pub const Unit = struct {
     name: []const u8,
@@ -56,7 +58,7 @@ pub fn scan(arena: Allocator, path: []const u8, text: []const u8) !File {
             try uses.append(arena, try lower(arena, rest[0].text));
         }
     }
-    return .{ .path = path, .units = units.items, .uses = uses.items };
+    return .{ .path = path, .units = units.items, .uses = uses.items, .hash = std.hash.Wyhash.hash(0, text) };
 }
 
 fn is(t: Token, text: []const u8) bool {
@@ -129,6 +131,22 @@ pub fn needed(arena: Allocator, files: []const File, top: []const u8, preferred:
     var list: std.ArrayList([]const u8) = .empty;
     for (files, in) |*f, taken| if (taken) try list.append(arena, f.path);
     return list.items;
+}
+
+/// Every name that this design uses is in one of the files.  Parts of a chip, such as a
+/// PLL, are in none, so this can be false for a good design.
+pub fn complete(arena: Allocator, files: []const File, top: []const u8, preferred: []const []const u8) !bool {
+    const taken = try needed(arena, files, top, preferred);
+    for (files) |*f| {
+        if (!has(taken, f.path)) continue;
+        for (f.uses) |name| {
+            const known = search: for (files) |*other| {
+                for (other.units) |u| if (std.mem.eql(u8, u.name, name)) break :search true;
+            } else false;
+            if (!known) return false;
+        }
+    }
+    return true;
 }
 
 fn has(list: []const []const u8, name: []const u8) bool {

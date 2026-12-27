@@ -28,16 +28,16 @@ expect project dut
 cli show board design
 # Somebody saves it with a mistake
 copy broken.vhd digits.vhd
-expect widget build
+expect widget changes
 cli pause
 expect paused
 shot changed.png
-key Ctrl+B
+key Ctrl+R
 expect widget trouble
 shot trouble.png
 expect board digits
 copy good.vhd digits.vhd
-key Ctrl+B
+key Ctrl+R
 expect gone trouble
 expect project dut
 expect open

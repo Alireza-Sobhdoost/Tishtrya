@@ -193,7 +193,7 @@ Tishtrya/
 | `src/words.zig` | Zig | The language of the command line: `press KEY1 --for 200ms` to JSON, and answers to sentences. Also for the terminal in the window |
 | `src/mcp.zig` | Zig | `tishtrya mcp`: tools for AI agents. Each one becomes commands of the command line. See [below](#how-mcpzig-serves-agents) |
 | `src/skills.zig` | Zig | `tishtrya skills`: carries the files of `skills/` inside the program and copies them to `~/.claude/skills` and `~/.agents/skills` |
-| `src/project.zig` | Zig | Projects, boards that the user added, settings, and the list of the last projects |
+| `src/project.zig` | Zig | Projects, what a folder contains, which files changed since the last build, boards that the user added, settings, and the list of the last projects |
 | `src/vhdl.zig` | Zig | Reads the names in VHDL files: which entity is the whole design, and which files it needs |
 | `src/template.zig` | Zig | Writes the first VHDL of a new project, for any board, and a board without a pin file |
 | `src/advice.zig` | Zig | Turns what GHDL and Yosys said, and the netlist, into advice |
@@ -366,6 +366,15 @@ Tishtrya's own folder, and nothing is written next to the VHDL:
                          └──► or a board made for the ports of the design
 ```
 
+- **One file is enough.** If a name is in no file beside it, the folders below are read, and
+  then the one above, but never the whole home folder.
+- **`survey()` looks without opening.** The window asks with it which entity is the design,
+  and `tishtrya entities` prints it.
+- **`compare()` finds what changed.** `.tishtrya/seen.zon` in the project has a number for
+  the text of every VHDL file at the last build. Opening and reloading compare with it, and
+  find the files of the design again, because it may use others by now. While a design runs,
+  `host.zig` does the same when a file is saved.
+
 | Folder | What is in it |
 | --- | --- |
 | `~/Tishtrya` | New projects, one folder each |
@@ -433,12 +442,12 @@ the design never waits for the drawing.
 | File in `app/` | Language | What it does |
 | --- | --- | --- |
 | `src/window.zig` | Zig | The frame around the pages: menus, title, row of pages, status line, trouble, and the keyboard. One table names every menu item with its key |
-| `src/start.zig` | Zig | Without an open project: three doors and the last projects |
+| `src/start.zig` | Zig | Without an open project: three doors, of which the one under the mouse or the keyboard grows, and the last projects |
 | `src/parts.zig` | Zig | The page of the board: screen, digits, lights, switches, buttons, and what the chosen one is connected to |
 | `src/dock.zig` | Zig | Below the board: waves, advice, terminal |
-| `src/dialogs.zig` | Zig | New project, list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
+| `src/dialogs.zig` | Zig | New project, which entity of a folder is the design, list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
 | `src/look.zig` | Zig | Colours of both themes, fonts, line drawings. Gold is what is chosen, turquoise is a live signal |
-| `src/files.zig` | Zig | File window, dropped files, clipboard, the editor of the user, pictures of the window |
+| `src/files.zig` | Zig | File window, dropped files, clipboard, the editor of the user, pictures of the window, the entry with the icon on Linux |
 | `src/check.zig` | Zig | Sends real SDL clicks and keys to that window without showing it, and saves pictures of it. Can also run the command line beside it, and check the longest gap between two pictures and how constant the speed is |
 | `tests/run.sh` | Bash | Runs all tests below, each with its own folders and socket |
 | `build.zig`, `build.zig.zon` | Zig | Build instructions, and the exact versions of the packages |
@@ -448,6 +457,7 @@ the design never waits for the drawing.
 | `play.txt` | Plays `vga` and gives the recording to `serve`: same picture? With and without a GPU |
 | `projects.txt` | New project, a mistake in the VHDL and its repair; the command line changes what the window shows |
 | `boards.txt` | Boards from pin files and from scratch, older VHDL, digits that share their wires |
+| `folders.txt` | A folder with parts in other folders: choosing the entity, one file alone, and the message about changed files. Its VHDL is in `tests/folder/` |
 | `tools.txt` | Menus, waves, advice, terminal and themes, in a large and in a small window |
 | in `run.sh` | The real speed on a slower board, no board, and a broken file |
 

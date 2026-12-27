@@ -1,0 +1,7 @@
+NET "clk" LOC = "P1" | TNM_NET = clk;
+TIMESPEC TS_clk = PERIOD clk 50 MHz;
+NET "btn" LOC = "P2";
+NET "led<0>" LOC = "P3";
+NET "led<1>" LOC = "P4";
+NET "led<2>" LOC = "P5";
+NET "led<3>" LOC = "P6";

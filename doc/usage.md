@@ -58,8 +58,13 @@ tishtrya-window my-game/ board.qsf   # a folder, with a pin file
 | On the start page | What happens |
 | --- | --- |
 | New project | A folder in `~/Tishtrya` with a small design that already works on your board. Change it as you like |
-| Open VHDL files | Choose files or a folder, or drop them on the window. Tishtrya finds the entity on top, the files it needs, and a pin file next to them |
-| Connect a board | Add a board from the pin file of any project, or from scratch |
+| Open a folder | Choose the folder of your project, or drop it on the window. Then say which entity is the whole design: the likely one is already chosen. Pin files in the folder are offered too |
+| Choose a pin file | Makes a board from the pin file of any project |
+| Your projects | Opens one again with its board and its settings, and tells which files changed since last time |
+
+The mouse, `Tab` or `←` and `→` choose a door, `Enter` opens it. Single VHDL files can be
+opened in the menu File: what they need is found in the folders around them. Every file
+window begins in the folder of your project. **File > Change the top entity** asks again.
 
 Your VHDL stays where it is, and nothing is written next to it. The first time, Tishtrya
 builds machine code for your design, which takes about 5 seconds for a game.
@@ -73,12 +78,15 @@ builds machine code for your design, which takes about 5 seconds for a game.
 | Go on by one picture | `N` |
 | Remember this moment, and go back to it | `F5`, `F9` |
 | Press the reset button | `R` |
-| Open the VHDL in your editor, build again | `Ctrl+E`, `Ctrl+B` |
+| Open the VHDL in your editor, reload it | `Ctrl+E`, `Ctrl+R` |
 | Waves, advice, terminal | `Ctrl+2`, `Ctrl+3`, `Ctrl+4` |
 | All shortcuts | `F1` |
 
-- **After a change of the VHDL**, press `Ctrl+B`. If there is a mistake, you see its file
-  and line, and the design from before goes on running.
+- **After a change of the VHDL**, a message lists the changed files, those of the design
+  and others. Press **Reload** or `Ctrl+R`. If there is a mistake, you see its file and
+  line, and the design from before goes on running.
+- **An icon in the dock of Linux**: Settings > Add Tishtrya with its icon. This makes an
+  entry for you alone, in `~/.local/share/applications`.
 - **Waves** of any signal inside the design: type a part of its name in the field. Pause,
   then drag the line, or step with `←` and `→`.
 - **Advice** shows waste, slow logic and probable mistakes in your design.
@@ -104,7 +112,7 @@ tishtrya read left
 
 | Command | What it does |
 | --- | --- |
-| `open`, `new`, `build`, `close`, `projects` | Projects |
+| `open`, `entities`, `new`, `build`, `close`, `projects` | Projects. `entities FOLDER` lists what could be the `--top` of `open` |
 | `boards`, `board add`, `board new`, `board use`, `board remove` | [Boards](#4-boards) |
 | `state` | What the board shows, has and does |
 | `go`, `pause`, `next`, `reset` | Real speed, stand still, one picture, reset button |

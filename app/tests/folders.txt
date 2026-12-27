@@ -1,0 +1,84 @@
+# A folder with its parts in other folders: the person chooses which entity is the design.
+expect empty
+shot start.png
+over door Open a folder
+shot over.png
+key right
+drop folder
+expect widget entity Lamp
+expect widget entity counter
+wait 300
+shot entities.png
+key enter
+expect project Lamp
+expect board lamp
+expect gone dialog
+# Another entity of the same folder, without a board
+click File
+click Change the top entity
+expect widget entity counter
+click entity counter
+wait 200
+shot other.png
+click open entity
+expect project counter
+cli close
+expect empty
+# One file is enough.  The rest is found below its folder, and the pin file beside it.
+drop folder/rtl/lamp.vhd
+expect project Lamp
+expect board lamp
+cli close
+expect empty
+cli entities folder
+cli open folder --top counter --board ""
+expect gone changes
+expect project counter
+# A folder without VHDL says so
+cli close
+expect empty
+drop nothing
+expect widget trouble
+expect says there are no VHDL files
+# The project from before, with other code: the message says which files changed.
+copy folder/pins/lamp.ucf folder/note.txt
+cli open folder --top Lamp
+expect project Lamp
+cli close
+expect empty
+copy lamp2.vhd folder/rtl/lamp.vhd
+copy lamp_types.vhd folder/unused.vhd
+wait 300
+shot recent.png
+click project Lamp
+expect project Lamp
+expect widget changes
+wait 300
+shot changes.png
+click changes close
+expect gone changes
+# Nothing changed now
+key Ctrl+R
+wait 2000
+expect project Lamp
+expect says The code is the same
+# While it runs
+copy lamp.vhd folder/rtl/lamp.vhd
+expect widget changes reload
+shot changed.png
+copy lamp2.vhd folder/rtl/lamp.vhd
+expect gone changes
+copy lamp.vhd folder/rtl/lamp.vhd
+click changes reload
+wait 2000
+expect project Lamp
+expect gone changes
+key Ctrl+W
+expect empty
+shot projects.png
+# A change beside the design is told as such
+copy lamp.vhd folder/unused.vhd
+click project Lamp
+expect widget changes
+wait 300
+shot beside.png

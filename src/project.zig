@@ -44,6 +44,8 @@ pub const File = struct {
     /// The entity that is the whole design.
     top: []const u8 = "",
     files: []const []const u8 = &.{},
+    /// The folder that the person opened.  Without it, the one that has all files.
+    folder: ?[]const u8 = null,
     board: ?[]const u8 = null,
     /// Only if the names of the board and the design differ.
     pins: ?[]const u8 = null,
@@ -60,7 +62,7 @@ pub const Request = struct {
     paths: []const []const u8 = &.{},
     name: ?[]const u8 = null,
     top: ?[]const u8 = null,
-    /// The name of a board, a board file, or a pin file.
+    /// The name of a board, a board file, or a pin file.  Empty for none.
     board: ?[]const u8 = null,
     pins: ?[]const u8 = null,
     clock: ?[]const u8 = null,
@@ -68,7 +70,42 @@ pub const Request = struct {
     mode: ?Mode = null,
 };
 
-pub const Recent = struct { dir: []const u8, name: []const u8, board: []const u8 = "", hz: u64 = 0, speed: f64 = 0 };
+pub const Recent = struct { dir: []const u8, name: []const u8, board: []const u8 = "", hz: u64 = 0, speed: f64 = 0, folder: []const u8 = "" };
+
+/// What is in a folder, for a person who has to say which entity is the whole design.
+pub const Survey = struct {
+    folder: []const u8,
+    /// Already a project of its own.
+    project: bool = false,
+    /// The likely one first, then others that nobody uses, then parts.
+    entities: []const Entity,
+    /// Pin files that can be read.
+    pins: []const []const u8,
+
+    pub const Entity = struct {
+        name: []const u8,
+        file: []const u8,
+        /// So many files belong to it.
+        files: usize,
+        /// Another entity uses it.
+        part: bool,
+        /// The pin file that would be taken.
+        pins: ?[]const u8 = null,
+        /// The board from last time.
+        board: ?[]const u8 = null,
+    };
+};
+
+/// A VHDL file that is not like it was when the project was built last.
+pub const Change = struct { file: []const u8, what: enum { changed, new, gone }, design: bool };
+/// What stood in the files then.
+const Seen = struct {
+    /// The folder that was looked through, or nothing for the surroundings of one file.
+    folder: []const u8 = "",
+    files: []const One = &.{},
+    const One = struct { file: []const u8, hash: u64, design: bool };
+};
+
 pub const Settings = struct { light: bool = false, agent_may_press: bool = true, editor: []const u8 = "", mode: ?Mode = null, gpu: []const u8 = "", sizes: f32 = 1 };
 
 pub const BoardInfo = struct {
@@ -246,9 +283,19 @@ pub const Place = struct {
 
         const first = paths[0];
         const in_folder = try std.fs.path.join(arena, &.{ first, file_name });
-        var project: Project = if (std.mem.eql(u8, std.fs.path.basename(first), file_name) or exists(p.io, in_folder))
-            try p.load(arena, first, problem)
-        else if (std.mem.endsWith(u8, first, ".json"))
+        var project: Project = if (std.mem.eql(u8, std.fs.path.basename(first), file_name) or exists(p.io, in_folder)) own: {
+            var x = try p.load(arena, first, problem);
+            if (q.top) |top| if (!std.ascii.eqlIgnoreCase(top, x.file.top)) {
+                // Another entity needs other files.
+                const c = try p.collect(arena, &.{x.dir}, null, problem);
+                const list = try arena.dupe([]const u8, try vhdl.needed(arena, c.files, top, &.{}));
+                for (list) |*l| if (std.mem.startsWith(u8, l.*, x.dir)) {
+                    l.* = std.mem.trimStart(u8, l.*[x.dir.len..], "/");
+                };
+                x.file.files = list;
+            };
+            break :own x;
+        } else if (std.mem.endsWith(u8, first, ".json"))
             .{ .place = p.*, .dir = "", .file = .{ .name = std.fs.path.stem(first) }, .ready = first }
         else
             try p.find(arena, paths, q, problem);
@@ -257,78 +304,166 @@ pub const Place = struct {
         if (q.top) |x| project.file.top = x;
         if (q.mode) |x| project.file.mode = x;
         if (q.clock) |x| project.file.clock = x;
-        if (q.board) |x| try project.setBoard(arena, x, q.mhz, problem);
+        if (q.board) |x| if (x.len != 0) try project.setBoard(arena, x, q.mhz, problem) else {
+            project.file.board = null;
+            project.file.pins = null;
+        };
         if (q.pins) |x| project.file.pins = try absolute(p.io, arena, x);
         try project.save(arena);
         return project;
     }
 
-    /// A project of VHDL files that stay where they are.
-    fn find(p: *const Place, arena: Allocator, paths: []const []const u8, q: *const Request, problem: *nl.Problem) !Project {
+    /// The VHDL and pin files that somebody meant.
+    const Collection = struct { chosen: []const []const u8, files: []const vhdl.File, pins: []const []const u8, given_pins: bool, folder: ?[]const u8 };
+
+    fn collect(p: *const Place, arena: Allocator, paths: []const []const u8, top: ?[]const u8, problem: *nl.Problem) !Collection {
         var chosen: std.ArrayList([]const u8) = .empty;
         var all: std.ArrayList([]const u8) = .empty;
         var pins: std.ArrayList([]const u8) = .empty;
-        var whole = false;
+        var folder: ?[]const u8 = null;
         for (paths) |path| {
             if (vhdl.isVhdl(path)) {
                 try chosen.append(arena, path);
             } else if (pinfile.formatOf(path) != null) {
                 try pins.append(arena, path);
             } else if (isDir(p.io, path)) {
-                whole = true;
+                if (folder == null) folder = path;
                 try p.gather(arena, path, 0, &all, &pins);
             } else return fail(arena, problem, "{s} is not a VHDL file, a pin file, a folder or a project", .{path});
         }
-        const given_pins = pins.items.len != 0 and !whole;
+        const given_pins = pins.items.len != 0 and folder == null;
+        var unused: std.ArrayList([]const u8) = .empty;
+        const pins_too = if (given_pins) &unused else &pins;
         // What the chosen files need is often next to them.
-        if (!whole) for (paths) |path| {
-            const dir = std.fs.path.dirname(path) orelse continue;
-            var unused: std.ArrayList([]const u8) = .empty;
-            try p.gather(arena, dir, max_depth, &all, if (given_pins) &unused else &pins);
+        if (folder == null) for (paths) |path| {
+            try p.gather(arena, std.fs.path.dirname(path) orelse continue, max_depth, &all, pins_too);
         };
         for (chosen.items) |c| if (!has(all.items, c)) try all.append(arena, c);
-        if (all.items.len == 0) return fail(arena, problem, "there are no VHDL files in {s}", .{std.fs.path.dirname(paths[0]) orelse paths[0]});
+        if (all.items.len == 0) return fail(arena, problem, "there are no VHDL files in {s}", .{folder orelse std.fs.path.dirname(paths[0]) orelse paths[0]});
 
-        const files = try arena.alloc(vhdl.File, all.items.len);
-        for (files, all.items) |*to, path| {
+        var files: std.ArrayList(vhdl.File) = .empty;
+        try p.scan(arena, all.items, &files, problem);
+        // Or in the folders below, or beside: rtl/top.vhd with rtl/utils/types.vhd or core/fsm.vhd.
+        if (folder == null) for ([_]bool{ false, true }) |above| {
+            const names = try vhdl.tops(arena, files.items, chosen.items);
+            const now = top orelse if (names.len != 0) names[0] else break;
+            if (try vhdl.complete(arena, files.items, now, chosen.items)) break;
+            for (paths) |path| {
+                const dir = std.fs.path.dirname(path) orelse continue;
+                const from = if (above) std.fs.path.dirname(dir) orelse continue else dir;
+                // Never through everything that the person has.
+                if (p.isAboveHome(from)) continue;
+                try p.gather(arena, from, 0, &all, pins_too);
+            }
+            try p.scan(arena, all.items, &files, problem);
+        };
+        return .{ .chosen = chosen.items, .files = files.items, .pins = pins.items, .given_pins = given_pins, .folder = folder };
+    }
+
+    /// Reads those that are new in the list.
+    fn scan(p: *const Place, arena: Allocator, paths: []const []const u8, files: *std.ArrayList(vhdl.File), problem: *nl.Problem) !void {
+        for (paths[files.items.len..]) |path| {
             const text = Dir.cwd().readFileAlloc(p.io, path, arena, .limited(1 << 26)) catch |e|
                 return fail(arena, problem, "cannot read {s}: {s}", .{ path, @errorName(e) });
-            to.* = try vhdl.scan(arena, path, text);
+            try files.append(arena, try vhdl.scan(arena, path, text));
         }
-        const tops = try vhdl.tops(arena, files, chosen.items);
-        const told = q.top orelse told: {
-            // Quartus writes the name of the design into its pin file.
-            for (pins.items) |path| if (try p.topIn(arena, path)) |t| for (tops) |x| if (std.ascii.eqlIgnoreCase(x, t)) break :told x;
-            break :told null;
-        };
-        const top = told orelse if (tops.len != 0) tops[0] else return fail(arena, problem, "none of these files has an entity with ports that is not part of another one", .{});
-        const needed = try vhdl.needed(arena, files, top, chosen.items);
+    }
 
-        // The same files give the same project again.
-        const home_of = search: for (files) |f| {
+    /// The home folder itself, or one that contains it.
+    fn isAboveHome(p: *const Place, dir: []const u8) bool {
+        const home = p.environ.get("HOME") orelse return dir.len <= 1;
+        return dir.len <= 1 or std.mem.startsWith(u8, home, dir) and (home.len == dir.len or home[dir.len] == '/');
+    }
+
+    /// Quartus writes the name of the design into its pin file.
+    fn likelyTop(p: *const Place, arena: Allocator, c: *const Collection, tops: []const []const u8) !?[]const u8 {
+        for (c.pins) |path| if (try p.topIn(arena, path)) |t| for (tops) |x| if (std.ascii.eqlIgnoreCase(x, t)) return x;
+        return if (tops.len != 0) tops[0] else null;
+    }
+
+    /// The file with this entity.
+    fn homeOf(files: []const vhdl.File, needed: []const []const u8, top: []const u8) []const u8 {
+        for (files) |f| {
             if (!has(needed, f.path)) continue;
-            for (f.units) |u| if (std.ascii.eqlIgnoreCase(u.name, top)) break :search f.path;
-        } else files[0].path;
-        const dir = try std.fmt.allocPrint(arena, "{s}/projects/{s}-{x}", .{ p.home, try slug(arena, top), @as(u32, @truncate(std.hash.Wyhash.hash(0, home_of))) });
+            for (f.units) |u| if (std.ascii.eqlIgnoreCase(u.name, top)) return f.path;
+        }
+        return files[0].path;
+    }
+
+    /// The same files give the same project again.
+    fn dirOf(p: *const Place, arena: Allocator, top: []const u8, home_of: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}/projects/{s}-{x}", .{ p.home, try slug(arena, top), @as(u32, @truncate(std.hash.Wyhash.hash(0, home_of))) });
+    }
+
+    /// Shows what could be opened, without opening it.
+    pub fn survey(p: *const Place, arena: Allocator, given: []const []const u8, problem: *nl.Problem) !Survey {
+        if (given.len == 0) return fail(arena, problem, "which folder?", .{});
+        const paths = try arena.alloc([]const u8, given.len);
+        for (paths, given) |*to, from| {
+            to.* = try absolute(p.io, arena, from);
+            if (!exists(p.io, to.*)) return fail(arena, problem, "there is no {s}", .{from});
+        }
+        const c = try p.collect(arena, paths, null, problem);
+        const pins = try p.usablePins(arena, c.pins);
+        const tops = try vhdl.tops(arena, c.files, c.chosen);
+        var names: std.ArrayList([]const u8) = .empty;
+        if (try p.likelyTop(arena, &c, tops)) |x| try names.append(arena, x);
+        try names.appendSlice(arena, tops);
+        for (c.files) |*f| for (f.units) |u| if (u.entity and u.ports) try names.append(arena, u.shown);
+        var list: std.ArrayList(Survey.Entity) = .empty;
+        next: for (names.items, 0..) |name, i| {
+            for (names.items[0..i]) |x| if (std.ascii.eqlIgnoreCase(x, name)) continue :next;
+            const needed = try vhdl.needed(arena, c.files, name, c.chosen);
+            const file = homeOf(c.files, needed, name);
+            const last = p.load(arena, try p.dirOf(arena, name, file), problem) catch |e| if (e == error.OutOfMemory) return e else null;
+            try list.append(arena, .{
+                .name = name,
+                .file = file,
+                .files = needed.len,
+                .part = !has(tops, name),
+                .pins = if (pins.len == 0) null else pick(pins, &.{ std.fs.path.stem(file), name }),
+                .board = board: {
+                    const x = &(last orelse break :board null);
+                    const zon = Dir.cwd().readFileAlloc(p.io, try x.path(arena, x.file.board orelse break :board null), arena, .limited(1 << 24)) catch break :board null;
+                    break :board (describe(arena, "", zon, false) orelse break :board null).name;
+                },
+            });
+        }
+        if (list.items.len == 0) return fail(arena, problem, "none of the VHDL files in {s} has an entity with ports", .{c.folder orelse paths[0]});
+        return .{
+            .folder = c.folder orelse std.fs.path.dirname(paths[0]) orelse "/",
+            .project = c.folder != null and exists(p.io, try std.fs.path.join(arena, &.{ paths[0], file_name })),
+            .entities = list.items,
+            .pins = pins,
+        };
+    }
+
+    /// A project of VHDL files that stay where they are.
+    fn find(p: *const Place, arena: Allocator, paths: []const []const u8, q: *const Request, problem: *nl.Problem) !Project {
+        const c = try p.collect(arena, paths, q.top, problem);
+        const top = q.top orelse try p.likelyTop(arena, &c, try vhdl.tops(arena, c.files, c.chosen)) orelse
+            return fail(arena, problem, "none of these files has an entity with ports that is not part of another one", .{});
+        const needed = try vhdl.needed(arena, c.files, top, c.chosen);
+        const home_of = homeOf(c.files, needed, top);
+        const dir = try p.dirOf(arena, top, home_of);
         var project: Project = if (exists(p.io, try std.fs.path.join(arena, &.{ dir, file_name })))
             try p.load(arena, dir, problem)
         else
             .{ .place = p.*, .dir = dir, .file = .{ .name = top } };
         project.file.top = top;
         project.file.files = needed;
-        if (q.board == null and pins.items.len != 0 and (given_pins or project.file.board == null)) {
-            if (try p.choosePins(arena, pins.items, &.{ std.fs.path.stem(home_of), top })) |path| {
+        if (c.folder) |x| project.file.folder = x;
+        if (q.board == null and c.pins.len != 0 and (c.given_pins or project.file.board == null)) {
+            if (pick(try p.usablePins(arena, c.pins), &.{ std.fs.path.stem(home_of), top })) |path| {
                 try project.setBoard(arena, path, q.mhz, problem);
-                project.board_found = !given_pins;
-            } else if (given_pins) try project.setBoard(arena, pins.items[0], q.mhz, problem);
-        } else if (given_pins and q.board != null) project.file.pins = pins.items[0];
+                project.board_found = !c.given_pins;
+            } else if (c.given_pins) try project.setBoard(arena, c.pins[0], q.mhz, problem);
+        } else if (c.given_pins and q.board != null) project.file.pins = c.pins[0];
         return project;
     }
 
-    /// Of several pin files the one that is called like the design or its file.  Without
-    /// that, and if more than one could be meant, only the person knows which.  Some tools
-    /// write files of their own that only have the same ending, so each is tried.
-    fn choosePins(p: *const Place, arena: Allocator, paths: []const []const u8, names: []const []const u8) !?[]const u8 {
+    /// Some tools write files of their own that only have the same ending, so each is tried.
+    fn usablePins(p: *const Place, arena: Allocator, paths: []const []const u8) ![]const []const u8 {
         var usable: std.ArrayList([]const u8) = .empty;
         for (paths) |path| {
             var problem: nl.Problem = .{};
@@ -338,8 +473,14 @@ pub const Place = struct {
             };
             try usable.append(arena, path);
         }
-        for (names) |name| for (usable.items) |x| if (std.ascii.eqlIgnoreCase(std.fs.path.stem(x), name)) return x;
-        return if (usable.items.len == 1) usable.items[0] else null;
+        return usable.items;
+    }
+
+    /// Of several pin files the one that is called like the design or its file.  Without
+    /// that, and if more than one could be meant, only the person knows which.
+    fn pick(usable: []const []const u8, names: []const []const u8) ?[]const u8 {
+        for (names) |name| for (usable) |x| if (std.ascii.eqlIgnoreCase(std.fs.path.stem(x), name)) return x;
+        return if (usable.len == 1) usable[0] else null;
     }
 
     const max_depth = 5;
@@ -431,9 +572,86 @@ pub const Project = struct {
     board_found: bool = false,
     /// What the person should know about its new board.
     note: []const u8 = "",
+    /// The files as compare() found them.
+    seen: Seen = .{},
 
     pub fn path(p: *const Project, arena: Allocator, name: []const u8) ![]const u8 {
         return if (std.fs.path.isAbsolute(name) or p.dir.len == 0) name else std.fs.path.join(arena, &.{ p.dir, name });
+    }
+
+    /// Finds the files again, because a design may use others by now, and compares them
+    /// with those of the last build.  Null if there was none.
+    pub fn compare(p: *Project, arena: Allocator) !?[]const Change {
+        if (p.dir.len == 0 or p.ready != null or p.file.files.len == 0) return null;
+        const io = p.place.io;
+        var paths: std.ArrayList([]const u8) = .empty;
+        for (p.file.files) |f| {
+            const full = try p.path(arena, f);
+            if (exists(io, full)) try paths.append(arena, full);
+        }
+        const preferred = paths.items;
+        const own = !std.fs.path.isAbsolute(p.file.files[0]);
+        const whole: ?[]const u8 = if (own) p.dir else if (p.file.folder) |f| (if (isDir(io, f)) f else null) else null;
+        var problem: nl.Problem = .{};
+        const c = p.place.collect(arena, if (whole) |w| &.{w} else preferred, p.file.top, &problem) catch |e| return if (e == error.OutOfMemory) e else null;
+        const needed = try vhdl.needed(arena, c.files, p.file.top, preferred);
+        // Without its top entity, the person has to say what they mean.
+        if (needed.len != 0) {
+            const list = try arena.dupe([]const u8, needed);
+            if (own) for (list) |*l| {
+                l.* = std.mem.trimStart(u8, l.*[p.dir.len..], "/");
+            };
+            p.file.files = list;
+        }
+        const now = try arena.alloc(Seen.One, c.files.len);
+        for (now, c.files) |*to, f| to.* = .{ .file = f.path, .hash = f.hash, .design = has(needed, f.path) };
+        p.seen = .{ .folder = whole orelse "", .files = now };
+
+        const text = Dir.cwd().readFileAlloc(io, try p.path(arena, seen_name), arena, .limited(1 << 24)) catch return null;
+        const seen = std.zon.parse.fromSliceAlloc(Seen, arena, try arena.dupeZ(u8, text), null, .{ .ignore_unknown_fields = true, .free_on_error = false }) catch return null;
+        const old = seen.files;
+        // Files that only were not looked at last time are not new.
+        const same_place = std.mem.eql(u8, seen.folder, p.seen.folder);
+        var changes: std.ArrayList(Change) = .empty;
+        for (now) |n| {
+            const before = for (old) |o| {
+                if (std.mem.eql(u8, o.file, n.file)) break o;
+            } else {
+                if (same_place or n.design) try changes.append(arena, .{ .file = n.file, .what = .new, .design = n.design });
+                continue;
+            };
+            if (before.hash != n.hash) try changes.append(arena, .{ .file = n.file, .what = .changed, .design = n.design });
+        }
+        for (old) |o| for (now) |n| {
+            if (std.mem.eql(u8, o.file, n.file)) break;
+        } else if (same_place or !exists(io, o.file)) try changes.append(arena, .{ .file = o.file, .what = .gone, .design = o.design });
+        std.mem.sort(Change, changes.items, {}, struct {
+            fn first(_: void, a: Change, b: Change) bool {
+                return if (a.design != b.design) a.design else std.mem.lessThan(u8, a.file, b.file);
+            }
+        }.first);
+        return changes.items;
+    }
+
+    const seen_name = ".tishtrya/seen.zon";
+
+    /// From now on these files are the ones to compare with.
+    pub fn remember(p: *const Project, arena: Allocator) !void {
+        if (p.seen.files.len != 0) try write(p.place.io, arena, try p.path(arena, seen_name), p.seen);
+    }
+
+    /// Where the person has it: file windows begin there.
+    pub fn folder(p: *const Project, arena: Allocator) ![]const u8 {
+        if (p.file.folder) |f| if (isDir(p.place.io, f)) return f;
+        var same: ?[]const u8 = null;
+        for (p.file.files) |f| {
+            var dir = std.fs.path.dirname(try p.path(arena, f)) orelse continue;
+            if (same) |x| while (!(std.mem.startsWith(u8, x, dir) and (x.len == dir.len or x[dir.len] == '/'))) {
+                dir = std.fs.path.dirname(dir) orelse break;
+            };
+            same = dir;
+        }
+        return same orelse if (p.ready) |r| std.fs.path.dirname(r) orelse p.dir else p.dir;
     }
 
     pub fn netlist(p: *const Project, arena: Allocator) ![]const u8 {

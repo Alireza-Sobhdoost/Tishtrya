@@ -14,6 +14,7 @@ pub const usage =
     \\  open FILE.vhd... [--board B]   open VHDL files, a folder, a project, or a pin file with
     \\                                 its VHDL.  B is a board, a .zon file or a pin file.
     \\                                 Also --top, --name, --pins, --clock, --mhz, --mode
+    \\  entities FOLDER                which entities could be the --top of open, and pin files
     \\  new NAME [--board B]           a new project with an example that works.  Also
     \\                                 --example lights|screen|empty, --folder DIR
     \\  build                          read the VHDL again after a change
@@ -55,7 +56,7 @@ pub const usage =
     \\
 ;
 
-pub const Verb = enum { open, new, build, close, projects, forget, boards, board, state, go, pause, next, reset, press, release, set, run, until, play, back, remember, @"go-back", look, signals, read, waves, watch, picture, window, recording, advice, log, show, theme, settings, do, quit };
+pub const Verb = enum { open, entities, new, build, close, projects, forget, boards, board, state, go, pause, next, reset, press, release, set, run, until, play, back, remember, @"go-back", look, signals, read, waves, watch, picture, window, recording, advice, log, show, theme, settings, do, quit };
 
 pub const Step = struct { verb: Verb, text: []const u8, json: []const u8 };
 
@@ -221,6 +222,12 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
                 .paused = if (w.flag("paused")) true else null,
             });
         },
+        .entities => entities: {
+            const paths = try arena.alloc([]const u8, @max(1, w.free.len));
+            paths[0] = try w.path(".");
+            for (paths[0..w.free.len], w.free) |*to, from| to.* = try w.path(from);
+            break :entities try w.json(.{ .do = "entities", .paths = paths });
+        },
         .new => try w.json(.{
             .do = "new",
             .name = try w.word(0, "the name"),
@@ -385,6 +392,13 @@ pub fn show(arena: Allocator, w: *std.Io.Writer, verb: Verb, answer: []const u8)
             if (o.get("mode")) |m| try w.print(", running {s}", .{runs(m.string)});
             if (o.get("gpu")) |g| try w.print(" ({s})", .{textOf(g)});
             try w.writeAll("\n");
+            if (verb != .new) if (o.get("changes")) |list| {
+                if (list.array.items.len == 0) try w.writeAll("The code is the same as last time\n") else try w.writeAll("Since last time:\n");
+                for (list.array.items) |x| {
+                    const e = x.object;
+                    try w.print("  {s: <8} {s}{s}\n", .{ textOf(e.get("what")), textOf(e.get("file")), if (e.get("design").?.bool) "" else "  (not part of the design)" });
+                }
+            };
             if (verb == .new) if (o.get("files")) |files| for (files.array.items) |f| try w.print("  {s}\n", .{f.string});
         },
         .board => if (o.get("report")) |r| {
@@ -396,6 +410,20 @@ pub fn show(arena: Allocator, w: *std.Io.Writer, verb: Verb, answer: []const u8)
             const list = o.get("projects").?.array.items;
             if (list.len == 0) try w.writeAll("No projects yet. Make one with: tishtrya new NAME\n");
             for (list) |x| try w.print("{s: <24}{s: <28}{s}\n", .{ textOf(x.object.get("name")), textOf(x.object.get("board")), textOf(x.object.get("dir")) });
+        },
+        .entities => {
+            const folder = textOf(o.get("folder"));
+            const short = struct {
+                fn short(base: []const u8, path: []const u8) []const u8 {
+                    return if (std.mem.startsWith(u8, path, base)) std.mem.trimStart(u8, path[base.len..], "/") else path;
+                }
+            }.short;
+            for (o.get("entities").?.array.items, 0..) |x, i| {
+                const e = x.object;
+                const files: u64 = @intFromFloat(numberOf(e.get("files")));
+                try w.print("{s: <28}{s: <40}{d} file{s}{s}\n", .{ textOf(e.get("name")), short(folder, textOf(e.get("file"))), files, if (files == 1) "" else "s", if (i == 0) ", would be opened" else if (e.get("part").?.bool) ", part of another one" else "" });
+            }
+            for (o.get("pins").?.array.items) |x| try w.print("Pin file: {s}\n", .{short(folder, x.string)});
         },
         .boards => for (o.get("boards").?.array.items) |x| {
             const b = x.object;

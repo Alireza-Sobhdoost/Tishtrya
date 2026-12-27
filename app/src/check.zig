@@ -103,7 +103,7 @@ const Test = struct {
     fn run(t: *Test, arena: std.mem.Allocator, line: []const u8) !void {
         const ui = t.ui;
         var words = std.mem.tokenizeScalar(u8, line, ' ');
-        const Word = enum { wait, click, down, up, drag, key, type, drop, cli, refused, copy, expect, forget, shot };
+        const Word = enum { wait, click, down, up, drag, key, type, drop, cli, refused, copy, over, expect, forget, shot };
         const word = std.meta.stringToEnum(Word, words.next().?).?;
         const rest = std.mem.trim(u8, words.rest(), " ");
         const name = words.peek().?;
@@ -114,6 +114,7 @@ const Test = struct {
             } else try t.wait(try std.fmt.parseInt(u32, name, 10)),
             .down => try t.mouse(rest, true),
             .up => try t.mouse(rest, false),
+            .over => try t.move(try t.place(rest, 0.5)),
             .click => {
                 try t.mouse(rest, true);
                 try t.mouse(rest, false);

@@ -34,7 +34,7 @@ Prefer the MCP tools if you have them: pictures come back directly.
 1. **Start from something that works.** For a new idea use `new_project`. Its VHDL has a port
    for every part of the board, with the right names and levels. For a screen take the example
    `screen`. For existing VHDL use `open` with its files or folder and, if there is one, its
-   pin file.
+   pin file. `entities FOLDER` lists what could be its `top`.
 2. **Change the VHDL** with your own editing tools. `state` shows where the files are. Rules
    that avoid most trouble are in the skill `vhdl-for-boards`.
 3. **`build`.** An error shows file, line and column. The design from before keeps running, so
