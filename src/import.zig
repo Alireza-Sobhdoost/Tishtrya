@@ -19,12 +19,13 @@ pub const usage =
     \\  --mhz N                  speed of the clocks, if the file does not say it
     \\  --low A,B,...            these ports are on when they are 0
     \\  --high A,B,...           these ports are on when they are 1
+    \\  --switches A,B,...       these ports are switches, not buttons
     \\  --first-digit left       if digits share their wires: digit 0 is on the left
     \\
     \\
 ;
 
-const Options = struct { name: ?[]const u8 = null, mhz: ?u64 = null, low: []const u8 = "", high: []const u8 = "", first_digit: Side = .right };
+const Options = struct { name: ?[]const u8 = null, mhz: ?u64 = null, low: []const u8 = "", high: []const u8 = "", switches: []const u8 = "", first_digit: Side = .right };
 const Side = enum { left, right };
 
 const Kind = enum { clock, reset, button, @"switch", led, digit, select, hsync, vsync, red, green, blue, other };
@@ -47,12 +48,13 @@ pub fn run(io: std.Io, arena: Allocator, args: []const [:0]const u8, problem: *n
     var o: Options = .{};
     var i: usize = 2;
     while (i < args.len) : (i += 2) {
-        const Name = enum { @"--name", @"--mhz", @"--low", @"--high", @"--first-digit" };
+        const Name = enum { @"--name", @"--mhz", @"--low", @"--high", @"--switches", @"--first-digit" };
         switch (std.meta.stringToEnum(Name, args[i]) orelse return false) {
             .@"--name" => o.name = args[i + 1],
             .@"--mhz" => o.mhz = std.fmt.parseInt(u64, args[i + 1], 10) catch return false,
             .@"--low" => o.low = args[i + 1],
             .@"--high" => o.high = args[i + 1],
+            .@"--switches" => o.switches = args[i + 1],
             .@"--first-digit" => o.first_digit = std.meta.stringToEnum(Side, args[i + 1]) orelse return false,
         }
     }
@@ -86,14 +88,18 @@ fn fail(arena: Allocator, problem: *nl.Problem, comptime fmt: []const u8, args: 
 fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w: *std.Io.Writer, report: *std.Io.Writer, problem: *nl.Problem) !void {
     if (pins.locations.len == 0) return fail(arena, problem, "the file connects no ports to pins; maybe its lines are still commented out", .{});
     const ports = try collect(arena, pins);
-    for ([_][]const u8{ o.low, o.high }) |list| {
+    for ([_][]const u8{ o.low, o.high, o.switches }) |list| {
         var names = std.mem.tokenizeScalar(u8, list, ',');
         while (names.next()) |name| {
             for (ports) |*p| {
-                if (std.ascii.eqlIgnoreCase(p.name, name)) break;
+                if (std.ascii.eqlIgnoreCase(p.name, name) or contains(p.name, name)) break;
             } else return fail(arena, problem, "the file has no port called {s}", .{name});
         }
     }
+
+    for (ports) |*p| if (contains(o.switches, p.name)) {
+        p.kind = .@"switch";
+    };
 
     try report.print("{d} pins", .{pins.locations.len});
     if (pins.chip) |chip| try report.print(", chip {s}", .{chip});
@@ -171,7 +177,7 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
                 if (active == .low) try w.writeAll(", .active = .low");
                 try w.writeAll(" },\n");
             }
-            try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ @tagName(p.kind), p.name, count, @tagName(active) });
+            try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ @tagName(p.kind), p.name[0 .. std.mem.indexOfScalar(u8, p.name, ',') orelse p.name.len], count, @tagName(active) });
         };
         if (list[0] == .digit) if (segments) |p| {
             const active = levelOf(o, p);
@@ -185,7 +191,7 @@ fn convert(arena: Allocator, pins: *const pinfile.PinFile, o: *const Options, w:
                 });
             }
             any = true;
-            try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ "digit", p.name, turns.len, @tagName(active) });
+            try report.print("  {s:<10}{s:<14}{d}, active {s}\n", .{ "digit", p.bits.items[0].name[0 .. std.mem.indexOfScalar(u8, p.bits.items[0].name, '[') orelse p.bits.items[0].name.len], turns.len, @tagName(active) });
             try report.print("  {s:<10}{s:<14}says whose turn it is, active {s}\n", .{ "", turns[0].port.name, @tagName(select_active) });
         };
         if (any) try w.writeAll("    },\n");
@@ -258,7 +264,67 @@ fn collect(arena: Allocator, pins: *const pinfile.PinFile) ![]Port {
         std.mem.sort(Port.Bit, p.bits.items, {}, Port.earlier);
         p.kind = try kindOf(arena, p);
     }
-    return ports.values();
+    return joinSegments(arena, try colours(arena, ports.values()));
+}
+
+/// Without "vga" in its name, a port called R could be anything.  But next to HS and VS,
+/// R, G and B together are the colours.
+fn colours(arena: Allocator, ports: []Port) ![]Port {
+    var found: [5]?*Port = @splat(null);
+    for (ports) |*p| {
+        const word = try std.ascii.allocLowerString(arena, p.name);
+        const role: usize = switch (p.kind) {
+            .hsync => 0,
+            .vsync => 1,
+            .red, .green, .blue => return ports,
+            .other => if (one(word, &.{ "r", "red" })) 2 else if (one(word, &.{ "g", "green" })) 3 else if (one(word, &.{ "b", "blue" })) 4 else continue,
+            else => continue,
+        };
+        found[role] = p;
+    }
+    for (found) |p| if (p == null) return ports;
+    for (found[2..], [_]Kind{ .red, .green, .blue }) |p, kind| p.?.kind = kind;
+    return ports;
+}
+
+/// seg_a, seg_b, ... seg_g are the segments of one digit.  They become one port, which has
+/// all their names.
+fn joinSegments(arena: Allocator, ports: []Port) ![]Port {
+    var joined: std.ArrayList(Port) = .empty;
+    next: for (ports) |*first| {
+        const name = first.name;
+        if (first.kind == .other and name.len > 1 and first.bits.items.len == 1 and std.ascii.toLower(name[name.len - 1]) == 'a' and
+            isSegments(std.mem.trimEnd(u8, try std.ascii.allocLowerString(arena, name[0 .. name.len - 1]), "_0123456789")))
+        {
+            var digit: Port = .{ .name = name, .kind = .digit };
+            try digit.bits.append(arena, first.bits.items[0]);
+            for ("bcdefg") |letter| {
+                const p = for (ports) |*p| {
+                    if (p.name.len == name.len and p.bits.items.len == 1 and std.ascii.toLower(p.name[name.len - 1]) == letter and
+                        std.ascii.eqlIgnoreCase(p.name[0 .. name.len - 1], name[0 .. name.len - 1])) break p;
+                } else break;
+                try digit.bits.append(arena, p.bits.items[0]);
+                digit.name = try std.mem.concat(arena, u8, &.{ digit.name, ",", p.name });
+            }
+            if (digit.bits.items.len == 7) {
+                try joined.append(arena, digit);
+                continue :next;
+            }
+        }
+        try joined.append(arena, first.*);
+    }
+    // The other six are in it now.
+    var left: std.ArrayList(Port) = .empty;
+    for (joined.items) |p| {
+        for (joined.items) |digit| {
+            if (p.name.len < digit.name.len and contains(digit.name, p.name)) break;
+        } else try left.append(arena, p);
+    }
+    return left.items;
+}
+
+fn isSegments(word: []const u8) bool {
+    return one(word, &.{ "hex", "seg", "segs", "segment", "segments", "sseg", "sevenseg", "seven_seg", "sevensegment", "seven_segment", "sevensegments", "seven_segments" });
 }
 
 fn kindOf(arena: Allocator, p: *const Port) !Kind {
@@ -276,7 +342,7 @@ fn kindOf(arena: Allocator, p: *const Port) !Kind {
     if (one(word, &.{ "key", "keys", "pb", "push_button" }) or starts(word, &.{ "btn", "button" })) return .button;
     if (one(word, &.{ "sw", "switch", "switches", "dip", "dip_sw", "dipsw" })) return .@"switch";
     if (starts(word, &.{"led"})) return .led;
-    if (one(word, &.{ "hex", "seg", "sseg", "seven_seg" }) and (bits == 7 or bits == 8)) return .digit;
+    if (isSegments(word) and (bits == 7 or bits == 8)) return .digit;
     if (one(word, &.{ "an", "anode", "anodes", "dig", "digit_sel", "seg_sel" })) return .select;
 
     const signal = std.mem.trimStart(u8, if (std.mem.startsWith(u8, lower, "vga")) lower[3..] else lower, "_");
@@ -300,8 +366,12 @@ fn starts(word: []const u8, list: []const []const u8) bool {
 }
 
 fn levelOf(o: *const Options, p: *const Port) Active {
-    if (contains(o.low, p.name)) return .low;
-    if (contains(o.high, p.name)) return .high;
+    // One name is enough for segments that have pins of their own.
+    var names = std.mem.tokenizeScalar(u8, p.name, ',');
+    while (names.next()) |name| {
+        if (contains(o.low, name)) return .low;
+        if (contains(o.high, name)) return .high;
+    }
     if (std.ascii.endsWithIgnoreCase(p.name, "_n")) return .low;
     return switch (p.kind) {
         .reset => if (std.ascii.endsWithIgnoreCase(p.name, "n") or std.ascii.startsWithIgnoreCase(p.name, "n")) .low else .high,
@@ -414,4 +484,27 @@ test "digits that share their wires" {
         try std.testing.expectEqual(Active.low, f.digits[1].select_active);
         try std.testing.expectEqual(10, f.locations.len);
     }
+}
+
+test "segments with pins of their own, colours without vga, and switches" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.Io.Writer.Allocating = .init(a);
+    for ("gfedcba") |c| try text.writer.print("NET seg_{c} LOC = S{c};\n", .{ c, c });
+    for ([_][]const u8{ "clk", "an<0>", "an<1>", "HS", "VS", "R<0>", "R<1>", "G", "B", "key<0>" }, 0..) |name, i|
+        try text.writer.print("NET \"{s}\" LOC = P{d};\n", .{ name, i });
+    const pins = try pinfile.parse(a, .ucf, text.written());
+    var problem: nl.Problem = .{};
+    var written: std.Io.Writer.Allocating = .init(a);
+    var report: std.Io.Writer.Allocating = .init(a);
+    try convert(a, &pins, &.{ .name = "x", .mhz = 24, .high = "seg_a", .switches = "key" }, &written.writer, &report.writer, &problem);
+    const f = try board.parseFile(a, written.written(), &problem);
+    try std.testing.expectEqual(2, f.digits.len);
+    try std.testing.expectEqualStrings("seg_a,seg_b,seg_c,seg_d,seg_e,seg_f,seg_g", f.digits[0].pin);
+    try std.testing.expectEqual(Active.high, f.digits[0].active);
+    try std.testing.expectEqualStrings("R", f.screen.?.red);
+    try std.testing.expectEqualStrings("key0", f.switches[0].name);
+    try std.testing.expectEqual(0, f.buttons.len);
+    try std.testing.expectEqual(17, f.locations.len);
 }

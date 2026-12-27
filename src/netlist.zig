@@ -196,17 +196,20 @@ pub fn load(arena: Allocator, text: []const u8, problem: *Problem) !Netlist {
         return problem.set(arena, "expected one flat module, found {d}", .{file.modules.map.count()});
     const module = &file.modules.map.values()[0];
 
-    const ports = try arena.alloc(Port, module.ports.map.count());
-    for (ports, module.ports.map.keys(), module.ports.map.values()) |*p, name, f| {
-        const input = std.mem.eql(u8, f.direction, "input");
-        if (!input and !std.mem.eql(u8, f.direction, "output"))
-            return problem.set(arena, "port {s}: direction {s} is not supported", .{ name, f.direction });
-        p.* = .{ .name = name, .input = input, .bits = f.bits };
-    }
-
     const cells = try arena.alloc(Cell, module.cells.map.count());
     for (cells, module.cells.map.keys(), module.cells.map.values()) |*c, name, *f|
         c.* = try loadCell(arena, name, f, problem);
+
+    const ports = try arena.alloc(Port, module.ports.map.count());
+    for (ports, module.ports.map.keys(), module.ports.map.values()) |*p, name, f| {
+        const input = if (std.mem.eql(u8, f.direction, "inout"))
+            onlyRead(cells, f.bits)
+        else
+            std.mem.eql(u8, f.direction, "input");
+        if (!input and !std.mem.eql(u8, f.direction, "output") and !std.mem.eql(u8, f.direction, "inout"))
+            return problem.set(arena, "port {s}: direction {s} is not supported", .{ name, f.direction });
+        p.* = .{ .name = name, .input = input, .bits = f.bits };
+    }
 
     const names = try nameNets(arena, module, ports, cells);
     var netlist: Netlist = .{
@@ -283,6 +286,18 @@ fn checkWidths(arena: Allocator, c: *const Cell, problem: *Problem) !void {
         try expect(arena, c, "B", c.param("B_WIDTH"), problem);
         try expect(arena, c, "Y", c.param("Y_WIDTH"), problem);
     }
+}
+
+/// A two-way port that the design never drives is an input.  One it does not use
+/// at all has constant bits and is an output.
+fn onlyRead(cells: []const Cell, bits: []const Bit) bool {
+    for (bits) |b| {
+        if (b.isConst()) return false;
+        for (cells) |c| for (c.pins) |p| {
+            if (p.output and std.mem.indexOfScalar(Bit, p.bits, b) != null) return false;
+        };
+    }
+    return true;
 }
 
 /// Every net in use must be driven by exactly one input port or cell.

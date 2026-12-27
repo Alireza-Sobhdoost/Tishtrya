@@ -43,14 +43,25 @@ That gives `app/zig-out/bin/tishtrya-window`.
 scripts/netlist.sh TOP OUT.json FILE.vhd...
 ```
 
-`TOP` is your top-level entity. The files can be in any order. For
-Butterfly-Escape, which needs two extra GHDL options:
+`TOP` is your top-level entity. The files can be in any order. For Butterfly-Escape:
 
 ```sh
 git clone https://github.com/Ohtears/Butterfly-Escape-VHDL.git
-env GHDL_FLAGS="-fsynopsys -fexplicit" scripts/netlist.sh butterfly_escape \
+scripts/netlist.sh butterfly_escape \
     game.json $(find Butterfly-Escape-VHDL/rtl -name '*.vhd')
 ```
+
+You do not have to say which VHDL it is:
+
+| Your code | What happens |
+| --- | --- |
+| VHDL-2008 or VHDL-93 | The first is tried, then the second. To choose: `GHDL_FLAGS=--std=93c` |
+| Old packages such as `std_logic_unsigned` | Accepted |
+| A signal that keeps its value without a clock (a latch) | A warning, because it is usually a mistake |
+| `inout` ports that nothing uses | Accepted |
+| Logic that feeds itself without a clock | Refused, with the lines. It never settles |
+
+`x**2` with a signal `x` needs our build of GHDL.
 
 ## 3. Connect it to a board
 
@@ -258,6 +269,7 @@ them. If something is wrong, delete the file and run it again with:
 | --- | --- |
 | `--low KEY,LEDR` | These are pressed or lit when they are 0 |
 | `--high KEY` | These when they are 1 |
+| `--switches KEY` | These are switches that stay on, not buttons |
 | `--first-digit left` | Digits that share their wires: digit 0 is on the left |
 | `--mhz 25` | Speed of the clocks, if the file does not say it |
 
@@ -288,6 +300,9 @@ You can also change the board file by hand:
 `tishtrya import` writes this if it finds one port for the segments and one called `an` or
 similar. It takes bit 0 as the digit on the right. If it is on the left of your board, add
 `--first-digit left`. The first digit in the file is shown on the right.
+
+If every segment has a pin of its own, `pin` names them all, from segment a on:
+`"seg_a,seg_b,seg_c,seg_d,seg_e,seg_f,seg_g"`.
 
 Only `name` and `clocks` are required. `active = .low` means that 0 is pressed
 or lit; without it, 1 is.

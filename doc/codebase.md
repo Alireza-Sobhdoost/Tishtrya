@@ -65,6 +65,8 @@ Tishtrya/
 │   ├── formulas.vhd      a design with a register for every kind of formula
 │   ├── chaos.vhd         a design with a register that has no formula
 │   ├── digits.vhd, .ucf  four digits that share their wires, and their pin file
+│   ├── older.vhd, .ucf   older VHDL that FPGA tools accept, and its pin file
+│   ├── loop.vhd          logic that never settles, which must be refused
 │   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
 │   └── expected/         the report expected for each design
 ├── doc/
@@ -117,7 +119,7 @@ Tishtrya/
 
 | File | Language | What it does |
 | --- | --- | --- |
-| `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Keeps every DSP multiply and memory as one cell |
+| `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches and loops. Keeps every DSP multiply and memory as one cell |
 | `src/netlist.zig` | Zig | Loads the netlist, with the names of all signals. Refuses unknown cells, wrong widths, and nets with no driver or two |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |
@@ -590,6 +592,8 @@ For every design in `bench/designs`:
  formulas.vhd ──► one formula of every kind found? every prediction right?
  chaos.vhd ─────► no formula: still equal? few wrong predictions?
  digits.vhd ────► digits.ucf to a board file: right digits in every mode?
+ older.vhd ─────► accepted, with a warning? right digits?
+ loop.vhd ──────► refused, with the right line?
                      (`vga` once more on the DE0-CV,
                       with a picture of its screen)
 

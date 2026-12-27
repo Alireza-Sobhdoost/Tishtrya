@@ -19,6 +19,14 @@ const Allocator = std.mem.Allocator;
 
 /// The segments that are on at this moment.  Bit 0 is segment a, bit 7 the point.
 pub fn segments(r: *const Run, p: *const board.Part) u8 {
+    if (p.separate.len != 0) {
+        var lit: u8 = 0;
+        for (p.separate, 0..) |pin, i| {
+            const on = (r.engine.get(pin.port) & pin.mask() != 0) == (p.active == .high);
+            lit |= @as(u8, @intFromBool(on)) << @intCast(i);
+        }
+        return lit;
+    }
     const all = p.pin.mask() >> p.pin.shift;
     const levels = r.engine.get(p.pin.port) >> p.pin.shift & all;
     return @intCast(if (p.active == .high) levels else levels ^ all);
@@ -52,6 +60,7 @@ pub const Looker = struct {
         var ports: std.ArrayList(u32) = .empty;
         for (b.digits) |*p| {
             try add(arena, &ports, p.pin.port);
+            for (p.separate) |pin| try add(arena, &ports, pin.port);
             if (p.select) |x| try add(arena, &ports, x.pin.port);
         }
         return .{

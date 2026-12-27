@@ -41,6 +41,7 @@ pub const File = struct {
     pub const Reset = struct { pin: []const u8, active: Active = .high, clocks: u64 = 4 };
     pub const Named = struct { name: []const u8, pin: []const u8, active: Active = .high };
     /// Digits that share their wires have the same `pin`, and `select` says whose turn it is.
+    /// If every segment has a pin of its own, `pin` names them all: "seg_a,seg_b,...".
     pub const Digit = struct { name: []const u8, pin: []const u8, active: Active = .high, select: ?[]const u8 = null, select_active: Active = .high };
     pub const Monitor = struct { hsync: []const u8, vsync: []const u8, red: []const u8, green: []const u8, blue: []const u8 };
 };
@@ -64,6 +65,8 @@ pub const Part = struct {
     name: []const u8,
     pin: Pin,
     active: Active,
+    /// Only for digits whose segments are not one port: the pins from segment a on.
+    separate: []const Pin = &.{},
     /// Only for digits that share their wires: on while it is this one's turn.
     select: ?Select = null,
 
@@ -149,9 +152,12 @@ fn locate(arena: Allocator, f: *const File, p: *const pinfile.PinFile, e: *const
     for ([_][]const File.Named{ f.buttons, f.switches, f.leds }) |list| for (list) |x| try pins.append(arena, x.pin);
     for (f.digits) |x| {
         // Digits that share their wires name them all again.
-        for (pins.items) |pin| {
-            if (same(pin, x.pin)) break;
-        } else try pins.append(arena, x.pin);
+        var names = std.mem.tokenizeAny(u8, x.pin, ", ");
+        while (names.next()) |name| {
+            for (pins.items) |pin| {
+                if (same(pin, name)) break;
+            } else try pins.append(arena, name);
+        }
         if (x.select) |pin| try pins.append(arena, pin);
     }
     if (f.screen) |s| try pins.appendSlice(arena, &.{ s.hsync, s.vsync, s.red, s.green, s.blue });
@@ -319,7 +325,11 @@ const Reader = struct {
         var to: std.ArrayList(Part) = .empty;
         for (from) |x| {
             if ((try r.names.getOrPut(r.arena, x.name)).found_existing) return r.fail("two parts are called {s}", .{x.name});
-            const pin = try r.find(x.pin, false, 7, 8);
+            const separate = try r.segments(x.pin);
+            const pin = if (separate.len != 0) separate[0] else if (std.mem.indexOfScalar(u8, x.pin, ',') != null)
+                null
+            else
+                try r.find(x.pin, false, 7, 8);
             const select = if (x.select) |text| try r.find(text, false, 1, 1) else null;
             // Without its select pin, nobody can say what it shows.
             if (pin == null or (x.select != null and select == null)) {
@@ -330,10 +340,21 @@ const Reader = struct {
                 .name = x.name,
                 .pin = pin.?,
                 .active = x.active,
+                .separate = separate,
                 .select = if (select) |p| .{ .pin = p, .active = x.select_active } else null,
             });
         }
         return to.items;
+    }
+
+    /// The pins of segments that are not one port; none if they are, or if one is missing.
+    fn segments(r: *Reader, text: []const u8) ![]const Pin {
+        if (std.mem.indexOfScalar(u8, text, ',') == null) return &.{};
+        var pins: std.ArrayList(Pin) = .empty;
+        var names = std.mem.tokenizeAny(u8, text, ", ");
+        while (names.next()) |name| try pins.append(r.arena, try r.find(name, false, 1, 1) orelse return &.{});
+        if (pins.items.len < 7 or pins.items.len > 8) return r.fail("{s}: a digit has 7 or 8 segments, not {d}", .{ text, pins.items.len });
+        return pins.items;
     }
 
     fn monitor(r: *Reader, s: *const File.Monitor) !?Screen {

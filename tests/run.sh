@@ -189,6 +189,20 @@ check_digits() {
     done
 }
 
+# Older VHDL, and logic that can never settle.
+check_older() {
+    mkdir "$work/older" && cd "$work/older"
+    "$root/scripts/netlist.sh" dut dut.json "$root/tests/older.vhd" 2> warning.txt
+    grep 'older.vhd:.*flag' warning.txt
+    "$root/zig-out/bin/tishtrya" import "$root/tests/older.ucf" board.zon --mhz 24
+    printf '%s\n' '{"do":"run","clocks":100}' '{"do":"look"}' |
+        "$root/zig-out/bin/tishtrya" serve dut.json --board board.zon > look.txt
+    grep '"digit0":"7","digit1":"3"' look.txt
+    if "$root/scripts/netlist.sh" dut loop.json "$root/tests/loop.vhd" 2> loop.txt; then return 1; fi
+    grep 'never settles' loop.txt
+    grep '^  loop.vhd:13$' loop.txt
+}
+
 # A register without a formula: nothing may go wrong, and predicting must stop to jump.
 # What was learned must be used by the second run.
 check_chaos() {
@@ -251,6 +265,8 @@ formulas=$!
 chaos=$!
 ( set -e; check_digits ) > "$work/digits.log" 2>&1 &
 digits=$!
+( set -e; check_older ) > "$work/older.log" 2>&1 &
+older=$!
 cell_pids=()
 for seed in 1 2 3; do
     ( set -e; check_cells $seed ) > "$work/cells$seed.log" 2>&1 &
@@ -287,6 +303,14 @@ if wait $digits; then
 else
     echo "digits: FAILED"
     sed 's/^/    /' "$work/digits.log" | tail -20
+    failed=1
+fi
+
+if wait $older; then
+    echo "older VHDL: accepted, and a loop is explained"
+else
+    echo "older VHDL: FAILED"
+    sed 's/^/    /' "$work/older.log" "$work"/older/*.txt | tail -20
     failed=1
 fi
 

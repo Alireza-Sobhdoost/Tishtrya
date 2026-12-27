@@ -447,5 +447,7 @@ imported and its digits, which share their wires, can be read since then. Still 
 | Missing | Details |
 | --- | --- |
 | **A `rising_edge` inside another one** | GHDL makes it a constant 0 without a word, and in simulation it never happens either. We could warn |
+| **Registers that nobody reads** | VHDL variables such as `dx` in a drawing loop. A real FPGA has no register for them, but we predict them. In one game this is wrong in every line of the picture, so the window runs at 4 M clocks/s although the GPU can do 70 M |
+| **Loads without a clock** | `if start = '0' then r <= f(r)`: Quartus accepts it, and the board then starts with a random number. We refuse it. A maze game needs this |
 | **Digits of large designs** | With digits that share their wires, `look` runs up to 1/50 second of the board ahead. That can take a while for a large design, and the window then shows them later |
 | **Play a recording in the window** | Today only `serve` can play it, and shows nothing |

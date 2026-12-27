@@ -1,0 +1,11 @@
+NET "clk" LOC = P1 | IOSTANDARD = LVCMOS33;
+NET "rst_n" LOC = P2;
+NET "an(0)" LOC = P3;
+NET "an(1)" LOC = P4;
+NET "seg_a" LOC = P5;
+NET "seg_b" LOC = P6;
+NET "seg_c" LOC = P7;
+NET "seg_d" LOC = P8;
+NET "seg_e" LOC = P9;
+NET "seg_f" LOC = P10;
+NET "seg_g" LOC = P11;
