@@ -59,6 +59,7 @@ You do not have to say which VHDL it is:
 | Old packages such as `std_logic_unsigned` | Accepted |
 | A signal that keeps its value without a clock (a latch) | A warning, because it is usually a mistake |
 | `inout` ports that nothing uses | Accepted |
+| A signal or variable that gets a value but is never read | A warning, with the lines. It costs work and is often a mistake |
 | A register that loads without a clock (`if start = '0' then r <= other`) | Accepted |
 | The same, but it loads a value made from itself (`r <= next(r)`) | A warning, with the lines. On a real board this gives a random number. Here it makes one step per clock of the board, so every run gives the same numbers |
 | Other logic that feeds itself without a clock | Refused, with the lines. It never settles |

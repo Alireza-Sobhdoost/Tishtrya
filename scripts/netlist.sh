@@ -9,6 +9,7 @@
 set -euo pipefail
 
 [ $# -ge 3 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 top=$1 out=$(realpath -m "$2")
 shift 2
 files=()
@@ -106,6 +107,11 @@ if grep -q 'found logic loop' yosys.log; then
     echo "Warning: a register feeds itself without waiting for a clock. On a real board it runs" >&2
     echo "freely, like a random number. Here it makes one step per clock of the board:" >&2
     loop_lines
+fi
+# GHDL does not tell this.  Without the program, only this warning is missing.
+if [ -x "$root/zig-out/bin/tishtrya" ]; then
+    unread=$("$root/zig-out/bin/tishtrya" unread "${files[@]}" | sed 's/^/  /')
+    [ -z "$unread" ] || printf 'Warning: these get a value, but nothing reads them:\n%s\n' "$unread" >&2
 fi
 mkdir -p "$(dirname "$out")"
 mv out.json "$out"

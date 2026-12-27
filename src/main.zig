@@ -4,6 +4,7 @@
 //!   tishtrya board NETLIST.json BOARD.zon [PINS]
 //!   tishtrya run NETLIST.json CLOCKS [options]
 //!   tishtrya serve NETLIST.json [options]
+//!   tishtrya unread FILE.vhd...
 const std = @import("std");
 const netlist = @import("netlist.zig");
 const analysis = @import("analysis.zig");
@@ -11,6 +12,7 @@ const run = @import("run.zig");
 const serve = @import("serve.zig");
 const board = @import("board.zig");
 const import = @import("import.zig");
+const unread = @import("unread.zig");
 const Engine = @import("engine.zig").Engine;
 
 const usage =
@@ -28,15 +30,21 @@ const usage =
     \\
 ++ run.usage ++
     \\
-++ serve.usage;
+++ serve.usage ++
+    \\
+++ unread.usage;
 
-const Command = enum { report, board, run, serve, import };
+const Command = enum { report, board, run, serve, import, unread };
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     const command = if (args.len < 3) null else std.meta.stringToEnum(Command, args[1]);
     var problem: netlist.Problem = .{};
+    if (command == .unread) {
+        try unread.run(init.io, arena, args[2..]);
+        return 0;
+    }
     if (command == .import) {
         const understood = import.run(init.io, arena, args[2..], &problem) catch |e| {
             if (e != error.BadNetlist) return e;
@@ -133,6 +141,7 @@ test {
     _ = serve;
     _ = board;
     _ = import;
+    _ = unread;
     _ = @import("player.zig");
     _ = @import("predict.zig");
     _ = @import("pieces.zig");

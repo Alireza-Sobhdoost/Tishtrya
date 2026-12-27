@@ -21,6 +21,7 @@ architecture rtl of dut is
     constant row : rows := ("0000" & "0111", "0100" & "1111"); -- 7 and 3
     signal count : std_logic_vector(3 downto 0) := "0000";
     signal x : integer range 0 to 15 := 0;
+    signal forgotten : std_logic; -- nothing reads it
     signal lit : std_logic_vector(0 to 7);
 begin
     process (clk, rst_n)
@@ -36,6 +37,7 @@ begin
         end if;
     end process;
     x <= to_integer(unsigned(count));
+    forgotten <= count(0);
     an <= "10" when count(3) = '0' else "01";
     -- Always true: (x - 7)**2 is at most 64.
     lit <= row(to_integer(unsigned(count(3 downto 3)))) when (x - 7) ** 2 <= 64 else x"00";

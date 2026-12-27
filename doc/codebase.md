@@ -19,6 +19,7 @@ Tishtrya/
 │   ├── main.zig          command line and report
 │   ├── netlist.zig       loads and checks a netlist
 │   ├── loads.zig         registers that feed themselves without a clock
+│   ├── unread.zig        finds signals that are assigned but never read
 │   ├── analysis.zig      splits a design for CPU and GPU
 │   ├── engine.zig        runs a design on the CPU
 │   ├── compile.zig       turns a design into machine code
@@ -123,6 +124,7 @@ Tishtrya/
 | --- | --- | --- |
 | `scripts/netlist.sh` | Bash | Runs GHDL and Yosys. Tries VHDL-2008, then VHDL-93, and explains latches, loops and registers that feed themselves. Keeps every DSP multiply and memory as one cell |
 | `src/netlist.zig` | Zig | Loads the netlist, with the names of all signals. Refuses unknown cells, wrong widths, and nets with no driver or two |
+| `src/unread.zig` | Zig | `tishtrya unread`, called by `netlist.sh`: finds signals that are assigned but never read. Reads the VHDL text, because GHDL drops them without a word |
 | `src/loads.zig` | Zig | Called by `netlist.zig`. A register that feeds itself without a clock becomes two ordinary ones, which make one step per clock of the board. A latch becomes a register whose clock never moves. Registers that load anything else stay: the engine, `compile.zig` and `cuda.zig` treat the load as a reset with a changing value |
 | `src/analysis.zig` | Zig | Puts the steps in order, divides them in two parts and measures each part |
 | `src/engine.zig` | Zig | Runs the design clock edge by clock edge; saves and restores its state |

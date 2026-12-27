@@ -203,6 +203,7 @@ check_older() {
     mkdir "$work/older" && cd "$work/older"
     "$root/scripts/netlist.sh" dut dut.json "$root/tests/older.vhd" 2> warning.txt
     grep 'older.vhd:.*flag' warning.txt
+    grep -A 1 'nothing reads them' warning.txt | grep '^  older.vhd:24: "forgotten"$'
     "$root/zig-out/bin/tishtrya" import "$root/tests/older.ucf" board.zon --mhz 24
     printf '%s\n' '{"do":"run","clocks":100}' '{"do":"look"}' |
         "$root/zig-out/bin/tishtrya" serve dut.json --board board.zon > look.txt
