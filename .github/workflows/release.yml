@@ -52,6 +52,8 @@ jobs:
           mkdir made
           if gh release download "$GITHUB_REF_NAME" --dir made && [ "$(cat made/made-from.txt)" = "$GITHUB_SHA" ]; then
               mv made files
+              # Downloaded files are not programs yet.
+              chmod +x files/*.AppImage
               ls -l files
               echo ready=yes >> "$GITHUB_OUTPUT"
           fi
