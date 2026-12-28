@@ -7,6 +7,7 @@
 //!   click NAME                 a short click on the widget with that tag
 //!   down NAME | up NAME        hold and release
 //!   drag NAME FROM TO          with the mouse, from one part of its width to another
+//!   wheel NAME AT CLICKS       turns the wheel of the mouse there, away from the person
 //!   key KEY                    a key, held for a moment: n, space, F5, Ctrl+Shift+O
 //!   type TEXT                  into the text field that has the keyboard
 //!   drop FILE...               files, as from a file manager
@@ -18,6 +19,8 @@
 //!   expect widget NAME         it is there | expect gone NAME
 //!   expect page NAME | expect chosen NAME | expect project NAME | expect board NAME
 //!   expect theme light|dark | expect clock N | expect watched NAME | expect says TEXT
+//!   expect waves N             N clocks are on the window, and all their values are known
+//!                              to it.  Says how long that took.
 //!   expect speed N             million clocks per second, 3% more or less
 //!   expect gap MS              no picture came later than this after the one before,
 //!                              since the last `expect gap` or `forget gap`
@@ -129,7 +132,7 @@ const Test = struct {
     fn run(t: *Test, arena: std.mem.Allocator, line: []const u8) !void {
         const ui = t.ui;
         var words = std.mem.tokenizeScalar(u8, line, ' ');
-        const Word = enum { wait, click, down, up, drag, key, type, drop, cli, refused, copy, over, expect, forget, shot };
+        const Word = enum { wait, click, down, up, drag, wheel, key, type, drop, cli, refused, copy, over, expect, forget, shot };
         const word = std.meta.stringToEnum(Word, words.next().?).?;
         const rest = std.mem.trim(u8, words.rest(), " ");
         const name = words.peek().?;
@@ -153,6 +156,16 @@ const Test = struct {
                 try t.mouseAt(tag, from, true);
                 for (0..10) |i| try t.move(try t.place(tag, from + (to - from) * @as(f32, @floatFromInt(i + 1)) / 10));
                 try t.mouseAt(tag, to, false);
+            },
+            .wheel => {
+                const at = try std.fmt.parseFloat(f32, words.rest()[name.len + 1 ..][0..std.mem.indexOfScalar(u8, words.rest()[name.len + 1 ..], ' ').?]);
+                const p = try t.place(name, at);
+                try t.move(p);
+                var event = std.mem.zeroes(c.SDL_Event);
+                event.wheel = .{ .type = c.SDL_EVENT_MOUSE_WHEEL, .windowID = t.id(), .y = try std.fmt.parseFloat(f32, line[std.mem.lastIndexOfScalar(u8, line, ' ').? + 1 ..]), .mouse_x = p.x, .mouse_y = p.y };
+                _ = c.SDL_PushEvent(&event);
+                try t.frame();
+                try t.frame();
             },
             .key => {
                 t.key(rest, true);
@@ -208,6 +221,7 @@ const Test = struct {
                     if (t.now() - from > 60_000_000_000) return error.NotAsExpected;
                     try t.frame();
                 }
+                if (std.mem.eql(u8, name, "waves")) std.debug.print("waves of {s} clocks: {d:.0} ms\n", .{ rest["waves ".len..], @as(f64, @floatFromInt(t.now() - from)) / 1e6 });
             },
             .shot => {
                 try t.wait(300);
@@ -219,7 +233,7 @@ const Test = struct {
     fn holds(t: *Test, name: []const u8, value: []const u8) !bool {
         const ui = t.ui;
         const eql = std.mem.eql;
-        const What = enum { paused, running, failed, empty, open, widget, gone, page, chosen, project, board, theme, clock, watched, says, speed };
+        const What = enum { paused, running, failed, empty, open, widget, gone, page, chosen, project, board, theme, clock, waves, watched, says, speed };
         const what = std.meta.stringToEnum(What, name) orelse {
             const on = eql(u8, value, "on");
             const p = ui.player orelse return false;
@@ -241,6 +255,7 @@ const Test = struct {
             .board => ui.now.phase == .open and ui.player != null and ui.ready and ui.player.?.board != null and eql(u8, ui.player.?.board.?.name, value),
             .theme => ui.now.settings.light == eql(u8, value, "light"),
             .clock => ui.view.clock == try std.fmt.parseInt(u64, value, 10),
+            .waves => if (ui.trace) |*x| ui.waves.covered(x) and @round(ui.waves.clocks) == try std.fmt.parseFloat(f64, value) else false,
             .watched => for (if (ui.trace) |*x| x.names else &.{}) |x| {
                 if (eql(u8, x, value)) break true;
             } else false,

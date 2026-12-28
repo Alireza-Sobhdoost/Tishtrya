@@ -75,7 +75,7 @@ pub const Trace = struct {
     signals: []const history.Signal = &.{},
 
     pub fn clocks(t: *const Trace) usize {
-        return if (t.signals.len == 0) 0 else t.signals[0].known.len;
+        return if (t.signals.len == 0) 0 else t.signals[0].length;
     }
 };
 
@@ -83,6 +83,10 @@ pub const Trace = struct {
 const delay = 100_000_000;
 /// The design cannot stop at every clock, so it only comes this close: 2 milliseconds.
 const close = 500;
+/// Clocks of a trace, if the window does not want more.
+pub const usual_span = 20_000;
+/// The most that the window can ask for.
+pub const most_span = 1 << 18;
 /// Moments that can wait to be shown.
 const moments = 32;
 /// A design without a screen is shown this often, in nanoseconds.
@@ -321,10 +325,13 @@ pub const Player = struct {
     pace: Pace = undefined,
     paused: bool = false,
     watched: std.ArrayList([]const u8) = .empty,
-    /// Clocks in the trace.
-    span: u32 = 100,
+    /// Clocks in the trace.  More than the window shows, so that it can go closer, wider and
+    /// to the side at once, without asking.
+    span: u32 = usual_span,
     traces: u64 = 0,
     last_from: u64 = 0,
+    /// Where the design stood when the trace was made.
+    last_clock: u64 = 0,
     /// Something changed what comes after now.
     stale: bool = true,
     refreshed: i96 = 0,
@@ -644,14 +651,17 @@ pub const Player = struct {
         const s = &p.session;
         const current = p.view.trace;
         const inside = if (current) |t| s.clock >= t.from and s.clock < t.from + t.clocks() else false;
-        if (inside and !p.stale) return;
+        // The window may also look far away from the clock where the design stands.
+        const chosen = current != null and s.clock == p.last_clock;
+        if ((inside or chosen) and !p.stale) return;
         p.stale = false;
         const t = try p.gpa.create(Trace);
         t.* = .{ .arena = .init(p.gpa) };
         const arena = t.arena.allocator();
         // Much of the past, and a little of what comes if nobody touches anything.
-        t.from = if (inside) p.last_from else s.clock -| p.span * 6 / 10;
+        t.from = if (inside or chosen) p.last_from else s.clock -| p.span / 10 * 6;
         p.last_from = t.from;
+        p.last_clock = s.clock;
         const names = try arena.alloc([]const u8, p.watched.items.len);
         for (names, p.watched.items) |*to, x| to.* = try arena.dupe(u8, x);
         t.names = names;
@@ -798,7 +808,7 @@ pub const Player = struct {
         // Before finish(), because then it may be gone.
         defer q.finish(p.io);
         const out = &q.answer.writer;
-        const Any = struct { do: []const u8 = "", id: ?std.json.Value = null, name: ?[]const u8 = null, signals: ?[]const []const u8 = null, add: bool = false, remove: bool = false, clocks: ?u32 = null, file: ?[]const u8 = null };
+        const Any = struct { do: []const u8 = "", id: ?std.json.Value = null, name: ?[]const u8 = null, signals: ?[]const []const u8 = null, add: bool = false, remove: bool = false, clocks: ?u32 = null, from: ?u64 = null, file: ?[]const u8 = null };
         const c = std.json.parseFromSliceLeaky(Any, arena, q.text, .{ .ignore_unknown_fields = true }) catch Any{};
         return p.carryOut(arena, q.text, c, out) catch |e| {
             // Half an answer may be there already.
@@ -913,9 +923,10 @@ pub const Player = struct {
                 p.stale = true;
             },
             .span => {
-                p.span = std.math.clamp(c.clocks orelse 100, 10, 20_000);
+                p.span = std.math.clamp(c.clocks orelse usual_span, 10, most_span);
                 p.stale = true;
-                p.last_from = s.clock -| p.span * 6 / 10;
+                p.last_from = c.from orelse s.clock -| p.span / 10 * 6;
+                p.last_clock = s.clock;
             },
             .state, .recording, .advice => {},
         }

@@ -346,9 +346,9 @@ pub const Session = struct {
             const words: u32 = @intCast(x.value.len);
             // The place of `x` can move when others are added.
             probe.* = x.probe;
-            to.* = .{ .width = x.probe.value.width, .words = words, .values = try arena.alloc(u64, words * clocks), .known = try arena.alloc(bool, clocks) };
+            to.* = .{ .width = x.probe.value.width, .words = words };
         }
-        try s.past.waves(&s.r, &s.doubt, from, signals, probes);
+        try s.past.waves(arena, &s.r, &s.doubt, from, @intCast(clocks), signals, probes);
         return signals;
     }
 
@@ -364,16 +364,10 @@ pub const Session = struct {
         for (c.signals, signals) |name, *x| {
             try out.objectField(name);
             try out.beginArray();
-            for (0..clocks) |i| {
-                const value = x.at(i);
-                if (i != 0) {
-                    const last = x.at(i - 1);
-                    if (value == null and last == null) continue;
-                    if (value != null and last != null and std.mem.eql(u64, value.?, last.?)) continue;
-                }
+            for (x.starts, 0..) |start, k| {
                 try out.beginArray();
-                try out.write(from + i);
-                if (value) |v| try writeNumber(out, v, x.width) else try out.write(null);
+                try out.write(from + start);
+                if (x.value(k)) |v| try writeNumber(out, v, x.width) else try out.write(null);
                 try out.endArray();
             }
             try out.endArray();

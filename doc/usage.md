@@ -107,6 +107,8 @@ builds machine code for your design, which takes about 5 seconds for a game.
   entry for you alone, in `~/.local/share/applications`.
 - **Waves** of any signal inside the design: type a part of its name in the field. Pause,
   then drag the line, or step with `←` and `→`.
+  Turn the wheel of the mouse over the waves, or click Closer and Wider, to see from 10 to
+  250,000 clocks. To go to the side, turn a wheel that goes sideways, or two fingers.
 - **Advice** shows waste, slow logic and probable mistakes in your design.
 - **"A part of this design never runs"** stands above the board if the code waits for the
   edge of one signal inside the edge of another, as `rising_edge(tick)` inside

@@ -337,7 +337,12 @@ pub const Mesh = struct {
     pub fn quad(m: *Mesh, points: [4]Point, color: Color) void {
         const a = dvui.currentWindow().arena();
         const n = m.vertexes.items.len;
-        if (n + 4 > std.math.maxInt(dvui.Vertex.Index)) return;
+        if (n + 4 > std.math.maxInt(dvui.Vertex.Index)) {
+            // Full.  Draw it and begin a new one.
+            m.draw();
+            m.* = .{};
+            return m.quad(points, color);
+        }
         const pma: Color.PMA = .fromColor(color);
         m.vertexes.ensureUnusedCapacity(a, 4) catch return;
         m.indices.ensureUnusedCapacity(a, 6) catch return;

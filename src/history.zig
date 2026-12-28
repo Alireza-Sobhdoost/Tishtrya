@@ -10,7 +10,8 @@
 //! Recording every signal in every clock would be far too slow.  So only the complete
 //! state is kept now and then, and every change of an input.  Whoever wants to see
 //! waves gets them by running that part again in a copy.  The design itself never
-//! notices.  The copy may also run on, beyond now.
+//! notices.  The copy may also run on, beyond now.  The state where the last waves began
+//! is kept too, so that the next ones near them are quick.
 //!
 //! Some registers may have a wrong value in such a moment (see doubt.zig).  Then two
 //! copies run, with all their bits 0 and with all bits 1.  Where these differ, the
@@ -42,18 +43,59 @@ const Moment = struct {
 
 const Change = struct { clock: u64, levels: []u64 };
 
-/// What a signal was, clock by clock.  Without a pointer into the engine, because the
-/// window draws it while the engine goes on, or is gone.
+/// What a signal was, as a list of its changes, so that also a million clocks are small and
+/// quick to draw.  Without a pointer into the engine, because the window draws it while the
+/// engine goes on, or is gone.
 pub const Signal = struct {
     /// Bits of one value, and words.
     width: u32,
     words: u32,
-    /// `words` for every clock.
-    values: []u64,
-    known: []bool,
+    /// Clocks.
+    length: u32 = 0,
+    /// The clock where each value begins, counted from the first one.  That is always 0.
+    starts: []const u32 = &.{},
+    /// `words` for every start.
+    values: []const u64 = &.{},
+    known: []const bool = &.{},
+
+    /// The number of the value that clock `i` has.
+    pub fn run(s: *const Signal, i: usize) usize {
+        var low: usize = 0;
+        var high = s.starts.len;
+        while (high - low > 1) {
+            const mid = (low + high) / 2;
+            if (s.starts[mid] <= i) low = mid else high = mid;
+        }
+        return low;
+    }
+
+    pub fn value(s: *const Signal, k: usize) ?[]const u64 {
+        return if (s.known[k]) s.values[k * s.words ..][0..s.words] else null;
+    }
 
     pub fn at(s: *const Signal, i: usize) ?[]const u64 {
-        return if (s.known[i]) s.values[i * s.words ..][0..s.words] else null;
+        return s.value(s.run(i));
+    }
+};
+
+/// Collects the changes.
+const Writer = struct {
+    starts: std.ArrayList(u32) = .empty,
+    values: std.ArrayList(u64) = .empty,
+    known: std.ArrayList(bool) = .empty,
+
+    fn deinit(w: *Writer, gpa: Allocator) void {
+        w.starts.deinit(gpa);
+        w.values.deinit(gpa);
+        w.known.deinit(gpa);
+    }
+
+    fn add(w: *Writer, gpa: Allocator, clock: u32, value: []const u64, known: bool) !void {
+        if (w.known.items.len != 0 and w.known.items[w.known.items.len - 1] == known)
+            if (!known or std.mem.eql(u64, w.values.items[w.values.items.len - value.len ..], value)) return;
+        try w.starts.append(gpa, clock);
+        try w.values.appendSlice(gpa, value);
+        try w.known.append(gpa, known);
     }
 };
 
@@ -65,6 +107,11 @@ pub const History = struct {
     count: usize = 0,
     changes: std.ArrayList(Change) = .empty,
     copy: ?Run = null,
+    /// With the other value of all doubtful bits.
+    second: ?Run = null,
+    /// One more moment, just before the waves that were shown last.  So the next look, or a
+    /// clock back, does not have to run up to `span` clocks again.
+    close: ?Moment = null,
     /// What the copy draws on when it goes back.
     paper: ?screen.Monitor = null,
     /// For the copies.
@@ -85,6 +132,7 @@ pub const History = struct {
     pub fn forget(h: *History) void {
         for (0..h.count) |i| h.free(h.at(i));
         h.count = 0;
+        h.leave();
         for (h.changes.items) |c| h.gpa.free(c.levels);
         h.changes.clearRetainingCapacity();
     }
@@ -93,6 +141,11 @@ pub const History = struct {
         h.gpa.free(m.values);
         h.gpa.free(m.levels);
         h.gpa.free(m.wrong);
+    }
+
+    fn leave(h: *History) void {
+        if (h.close) |*m| h.free(m);
+        h.close = null;
     }
 
     fn at(h: *const History, i: usize) *Moment {
@@ -127,6 +180,7 @@ pub const History = struct {
         m.monitor = if (monitor) |x| x.* else null;
         // Changes before the first moment are of no use any more.
         const start = h.at(0).clock;
+        if (h.close) |x| if (x.clock < start) h.leave();
         var old: usize = 0;
         while (old < h.changes.items.len and h.changes.items[old].clock < start) : (old += 1) h.gpa.free(h.changes.items[old].levels);
         if (old != 0) h.changes.replaceRangeAssumeCapacity(0, old, &.{});
@@ -134,6 +188,8 @@ pub const History = struct {
 
     /// Call it after an input changed, before the design runs on.
     pub fn changed(h: *History, r: *const Run, clock: u64) !void {
+        // It was calculated without this change.
+        if (h.close) |x| if (x.clock > clock) h.leave();
         const list = h.changes.items;
         if (list.len != 0 and list[list.len - 1].clock == clock) return @memcpy(list[list.len - 1].levels, r.levels);
         const levels = try h.gpa.dupe(u64, r.levels);
@@ -155,10 +211,21 @@ pub const History = struct {
         return null;
     }
 
+    /// The same, or the one before the last waves.
+    fn nearest(h: *const History, clock: u64) ?*const Moment {
+        const m = h.momentBefore(clock);
+        if (h.close) |*x| if (x.clock <= clock and (m == null or m.?.clock < x.clock)) return x;
+        return m;
+    }
+
     /// Puts the copy at this moment.  Registers with a wrong value get `fill`.
     fn begin(h: *History, r: *const Run, doubt: *const Doubt, m: *const Moment, fill: u64) !*Run {
-        if (h.copy == null) h.copy = try r.clone(h.arena.allocator());
-        const copy = &h.copy.?;
+        return h.beginWith(&h.copy, r, doubt, m, fill);
+    }
+
+    fn beginWith(h: *History, which: *?Run, r: *const Run, doubt: *const Doubt, m: *const Moment, fill: u64) !*Run {
+        if (which.* == null) which.* = try r.clone(h.arena.allocator());
+        const copy = &which.*.?;
         copy.engine.restore(m.values);
         for (doubt.registers, m.wrong) |*x, wrong| if (wrong) {
             for (copy.engine.values[x.q..][0..engine.wordsFor(x.d.width)], 0..) |*v, i|
@@ -183,58 +250,122 @@ pub const History = struct {
         }
     }
 
+    /// Clocks that are looked at before their changes are taken.
+    const part = 1024;
+
+    /// The values of some signals in one part.
     const Look = struct {
-        signals: []Signal,
+        signals: []const Signal,
         probes: []const engine.Engine.Probe,
-        from: u64,
-        clock: u64,
-        /// The second copy compares instead.
-        compare: bool,
-        other: []u64,
+        /// For each signal, `words` for every clock.
+        values: []const []u64,
+        clock: usize = 0,
 
         pub fn look(l: *Look, e: *engine.Engine) bool {
-            const clock = l.clock;
+            for (l.signals, l.probes, l.values) |*s, *probe, to| e.readProbe(probe, to[l.clock * s.words ..][0..s.words]);
             l.clock += 1;
-            if (clock < l.from) return false;
-            const i = clock - l.from;
-            for (l.signals, l.probes) |*s, *probe| {
-                const place = s.values[i * s.words ..][0..s.words];
-                if (!l.compare) {
-                    e.readProbe(probe, place);
-                    s.known[i] = true;
-                } else {
-                    e.readProbe(probe, l.other[0..s.words]);
-                    if (!std.mem.eql(u64, place, l.other[0..s.words])) s.known[i] = false;
-                }
-            }
             return false;
         }
     };
 
-    /// Fills the signals with their values from clock `from` on.  What cannot be seen any
-    /// more stays unknown.
-    pub fn waves(h: *History, r: *const Run, doubt: *const Doubt, from: u64, signals: []Signal, probes: []const engine.Engine.Probe) !void {
-        for (signals) |*s| @memset(s.known, false);
-        if (signals.len == 0 or h.count == 0) return;
-        const start = h.momentBefore(from) orelse h.at(0);
-        const length = signals[0].known.len;
-        if (start.clock >= from + length) return;
+    /// Fills the signals with their values in the `length` clocks from `from` on.  They live in
+    /// `arena`.  What cannot be seen any more is unknown.
+    pub fn waves(h: *History, arena: Allocator, r: *const Run, doubt: *const Doubt, from: u64, length: u32, signals: []Signal, probes: []const engine.Engine.Probe) !void {
+        if (signals.len == 0 or length == 0) return;
+        const gpa = h.gpa;
+        const lists = try gpa.alloc(Writer, signals.len);
+        @memset(lists, .{});
+        defer {
+            for (lists) |*l| l.deinit(gpa);
+            gpa.free(lists);
+        }
+        h.collect(r, doubt, from, length, signals, probes, lists) catch |e| if (e != error.Unstable) return e;
+        for (signals, lists) |*s, *l| {
+            s.length = length;
+            s.starts = try arena.dupe(u32, l.starts.items);
+            s.values = try arena.dupe(u64, l.values.items);
+            s.known = try arena.dupe(bool, l.known.items);
+        }
+    }
+
+    fn collect(h: *History, r: *const Run, doubt: *const Doubt, from: u64, length: u32, signals: []const Signal, probes: []const engine.Engine.Probe, lists: []Writer) !void {
+        const gpa = h.gpa;
         var most: u32 = 1;
         for (signals) |s| most = @max(most, s.words);
-        const other = try h.gpa.alloc(u64, most);
-        defer h.gpa.free(other);
-        const twice = std.mem.indexOfScalar(bool, start.wrong, true) != null;
-        for ([_]u64{ 0, std.math.maxInt(u64) }) |fill| {
-            var l: Look = .{ .signals = signals, .probes = probes, .from = from, .clock = start.clock, .compare = fill != 0, .other = other };
-            const copy = try h.begin(r, doubt, start, fill);
-            h.replay(copy, start.clock, from + length, Look, &l) catch |e| if (e != error.Unstable) return e;
-            if (!twice) break;
+        const nothing = try gpa.alloc(u64, most);
+        defer gpa.free(nothing);
+        @memset(nothing, 0);
+        const end = from + length;
+        const start = h.nearest(from) orelse if (h.count != 0) h.at(0) else null;
+        if (start == null or start.?.clock > from) for (signals, lists) |s, *l| try l.add(gpa, 0, nothing[0..s.words], false);
+        const m = start orelse return;
+        if (m.clock >= end) return;
+        // Whatever goes wrong, what comes after the last value is unknown.
+        var done: u64 = @max(from, m.clock);
+        errdefer for (signals, lists) |s, *l| l.add(gpa, @intCast(done - from), nothing[0..s.words], false) catch {};
+
+        const twice = std.mem.indexOfScalar(bool, m.wrong, true) != null;
+        const one = try h.begin(r, doubt, m, 0);
+        const two = if (twice) try h.beginWith(&h.second, r, doubt, m, std.math.maxInt(u64)) else null;
+        if (m.clock < done) {
+            const paper = if (m.monitor) |*x| paper: {
+                if (h.paper == null) h.paper = try .init(h.arena.allocator());
+                h.paper.?.place(x);
+                break :paper &h.paper.?;
+            } else null;
+            // `m` can be the close one, which keep() replaces.
+            const begun = m.clock;
+            try h.replay(one, begun, done, screen.Monitor, paper);
+            if (two) |x| try h.replay(x, begun, done, screen.Monitor, null);
+            try h.keep(doubt, one, two, done, paper);
         }
+
+        const values = try gpa.alloc([]u64, signals.len * 2);
+        defer gpa.free(values);
+        @memset(values, &.{});
+        defer for (values) |x| gpa.free(x);
+        for (values, 0..) |*x, i| if (i < signals.len or twice) {
+            x.* = try gpa.alloc(u64, signals[i % signals.len].words * part);
+        };
+        while (done < end) {
+            const to = @min(end, done + part);
+            var l: Look = .{ .signals = signals, .probes = probes, .values = values[0..signals.len] };
+            var other: Look = .{ .signals = signals, .probes = probes, .values = values[signals.len..] };
+            // If it stops in the middle, the clocks until there are right.
+            const first: anyerror!void = h.replay(one, done, to, Look, &l);
+            const second: anyerror!void = if (two) |x| h.replay(x, done, to, Look, &other) else {};
+            const n = if (twice) @min(l.clock, other.clock) else l.clock;
+            for (signals, lists, 0..) |s, *list, k| for (0..n) |i| {
+                const value = values[k][i * s.words ..][0..s.words];
+                const known = !twice or std.mem.eql(u64, value, values[signals.len + k][i * s.words ..][0..s.words]);
+                try list.add(gpa, @intCast(done - from + i), value, known);
+            };
+            done += n;
+            try first;
+            try second;
+        }
+    }
+
+    /// Makes the state of the copies the moment that is close.
+    fn keep(h: *History, doubt: *const Doubt, one: *const Run, two: ?*const Run, clock: u64, paper: ?*const screen.Monitor) !void {
+        const gpa = h.gpa;
+        h.leave();
+        const values = try gpa.alloc(u64, one.engine.values.len);
+        errdefer gpa.free(values);
+        const levels = try gpa.dupe(u64, one.levels);
+        errdefer gpa.free(levels);
+        const wrong = try gpa.alloc(bool, doubt.registers.len);
+        one.engine.save(values);
+        for (doubt.registers, wrong) |*x, *w| {
+            const words = engine.wordsFor(x.d.width);
+            w.* = if (two) |t| !std.mem.eql(u64, one.engine.values[x.q..][0..words], t.engine.values[x.q..][0..words]) else false;
+        }
+        h.close = .{ .clock = clock, .values = values, .levels = levels, .wrong = wrong, .random_value = one.random_value, .monitor = if (paper) |x| x.* else null };
     }
 
     /// Puts the design back to an earlier clock.  Returns false if that is too long ago.
     pub fn back(h: *History, r: *Run, doubt: *Doubt, clock: u64, monitor: ?*screen.Monitor) !bool {
-        const near = h.momentBefore(clock) orelse return false;
+        const near = h.nearest(clock) orelse return false;
         if (clock - near.clock > longest) return false;
         const twice = std.mem.indexOfScalar(bool, near.wrong, true) != null;
         const ends = try h.gpa.alloc(u64, r.engine.values.len);
@@ -283,6 +414,7 @@ pub const History = struct {
         r.random_value = copy.random_value;
         doubt.forget();
         // What came later did not happen.
+        if (h.close) |x| if (x.clock > clock) h.leave();
         while (h.count != 0 and h.at(h.count - 1).clock > clock) {
             h.count -= 1;
             h.free(h.at(h.count));

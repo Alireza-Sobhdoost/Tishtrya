@@ -213,6 +213,8 @@ pub const Ui = struct {
     ready: bool = false,
     trace: ?tishtrya.player.Trace = null,
     trace_version: u64 = 0,
+    /// The clocks of the trace that are on the window.
+    waves: @import("dock.zig").Place = .{},
     /// Which controls the mouse or the keyboard holds now.
     held: []bool = &.{},
     keys: []bool = &.{},
@@ -320,6 +322,7 @@ pub const Ui = struct {
         ui.message_number = 0;
         ui.texture_version = 0;
         ui.dragged = null;
+        ui.waves = .{};
     }
 
     /// Copies what the host and the player have now.
@@ -422,6 +425,7 @@ pub const Ui = struct {
                 for (names, from.names) |*x, y| x.* = try a.dupe(u8, y);
                 const signals = try a.dupe(tishtrya.history.Signal, from.signals);
                 for (signals) |*s| {
+                    s.starts = try a.dupe(u32, s.starts);
                     s.values = try a.dupe(u64, s.values);
                     s.known = try a.dupe(bool, s.known);
                 }

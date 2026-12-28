@@ -25,12 +25,66 @@ pub fn show(ui: *Ui, room: f32) !void {
 
 // Waves
 
+/// The part of the waves that is on the window.  Only the window knows it: the player gives
+/// a much longer trace, so another place only has to be drawn.
+pub const Place = struct {
+    from: f64 = 0,
+    clocks: f64 = 100,
+    /// Where the design stood in the last frame.
+    clock: ?u64 = null,
+    /// What the player was asked for last.
+    asked_from: u64 = 0,
+    asked: u32 = 0,
+
+    const fewest = 10;
+    /// 10 milliseconds of a 25 MHz board.  A trace can be a little longer, because it begins at
+    /// a whole clock.
+    const most = 250_000;
+
+    /// Shows `factor` times as many clocks.  What is at `at` stays where it is.
+    fn zoom(p: *Place, factor: f64, at: f64) void {
+        const clocks = std.math.clamp(p.clocks * factor, fewest, most);
+        p.from = @max(0, at - (at - p.from) * clocks / p.clocks);
+        p.clocks = clocks;
+    }
+
+    fn follow(p: *Place, clock: u64) void {
+        if (p.clock == clock) return;
+        p.clock = clock;
+        const now: f64 = @floatFromInt(clock);
+        // Much of the past, and a little of what comes if nobody touches anything.
+        if (now < p.from or now + 1 > p.from + p.clocks) p.from = @max(0, now - @floor(p.clocks * 0.6));
+    }
+
+    pub fn covered(p: *const Place, t: *const tishtrya.player.Trace) bool {
+        const first: f64 = @floatFromInt(t.from);
+        return p.from >= first and p.from + p.clocks <= first + @as(f64, @floatFromInt(t.clocks()));
+    }
+
+    /// Asks for a longer trace, or one at another place, if this one does not reach.
+    fn ask(p: *Place, h: *tishtrya.host.Host, t: *const tishtrya.player.Trace) void {
+        if (p.covered(t)) {
+            p.asked = 0;
+            return;
+        }
+        const begun: f64 = @floatFromInt(p.asked_from);
+        if (p.asked != 0 and p.from >= begun and p.from + p.clocks <= begun + @as(f64, @floatFromInt(p.asked))) return;
+        // Some more on both sides, for the next steps.
+        const clocks = std.math.clamp(p.clocks * 4, tishtrya.player.usual_span, tishtrya.player.most_span);
+        p.asked = @intFromFloat(clocks);
+        p.asked_from = @intFromFloat(@max(0, @floor(p.from - (clocks - p.clocks) / 2)));
+        h.later(.{ .do = "span", .clocks = p.asked, .from = p.asked_from });
+    }
+};
+
 fn waves(ui: *Ui) void {
     const c = look.c;
     const v = &ui.view;
     const h = ui.host;
     const t: ?*const tishtrya.player.Trace = if (ui.trace) |*x| (if (v.paused and x.clocks() != 0) x else null) else null;
-    const cursor: usize = if (t) |x| @intCast(std.math.clamp((ui.dragged orelse v.clock) -| x.from, 0, x.clocks() - 1)) else 0;
+    const cursor = ui.dragged orelse v.clock;
+    const place = &ui.waves;
+    if (t != null) place.follow(v.clock);
     {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer row.deinit();
@@ -51,12 +105,14 @@ fn waves(ui: *Ui) void {
         _ = dvui.spacer(@src(), gap);
         if (look.button(@src(), "Next clock", .{ .small = true })) ui.act(.after);
         _ = dvui.spacer(@src(), gap);
-        if (look.button(@src(), "Next change", .{ .small = true, .off = t == null })) nextChange(ui, t.?, cursor);
+        if (look.button(@src(), "Next change", .{ .small = true, .off = t == null })) nextChange(ui, t.?, cursor -| t.?.from);
         _ = dvui.spacer(@src(), gap);
-        const span = if (t) |x| x.clocks() else 100;
-        if (look.button(@src(), "Closer", .{ .small = true })) h.later(.{ .do = "span", .clocks = @max(10, span / 2) });
+        // Around the cursor, or the middle if it is somewhere else.
+        const now = @as(f64, @floatFromInt(cursor)) + 0.5;
+        const at = if (now >= place.from and now <= place.from + place.clocks) now else place.from + place.clocks / 2;
+        if (look.button(@src(), "Closer", .{ .small = true })) place.zoom(0.5, at);
         _ = dvui.spacer(@src(), gap);
-        if (look.button(@src(), "Wider", .{ .small = true })) h.later(.{ .do = "span", .clocks = @min(20_000, span * 2) });
+        if (look.button(@src(), "Wider", .{ .small = true })) place.zoom(2, at);
         const where = if (!v.paused) "Pause to see where these clocks are" else if (v.position) |p|
             (if (p[0] < 640 and p[1] < 480) std.fmt.allocPrint(ui.arena, "Pixel {d}, line {d}: the gold cross in the picture", .{ p[0], p[1] }) catch "" else "Between two lines or two pictures")
         else
@@ -74,17 +130,21 @@ fn waves(ui: *Ui) void {
         return;
     };
     drawWaves(ui, x, cursor);
+    place.ask(h, x);
 }
 
 /// To the next clock where one of the shown signals is different.
 fn nextChange(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
-    var i = cursor + 1;
-    while (i < t.clocks()) : (i += 1) for (t.signals) |*s| {
+    var next: ?usize = null;
+    for (t.signals) |*s| {
         if (isClock(ui, s)) continue;
-        const a = s.at(i - 1) orelse continue;
-        const b = s.at(i) orelse continue;
-        if (!std.mem.eql(u64, a, b)) return ui.move(t.from + i);
-    };
+        for (s.run(cursor) + 1..s.starts.len) |k| {
+            if (next != null and s.starts[k] >= next.?) break;
+            // To or from an unknown value is no change.
+            if (s.known[k - 1] and s.known[k]) next = s.starts[k];
+        }
+    }
+    if (next) |i| return ui.move(t.from + i);
     ui.say("Nothing changes in the clocks shown here. Wider shows more of them");
 }
 
@@ -96,7 +156,7 @@ fn isClock(ui: *Ui, s: *const Signal) bool {
     return false;
 }
 
-fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
+fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: u64) void {
     const c = look.c;
     const f = look.mono();
     // Whole pixels, so that all lines look the same.
@@ -104,7 +164,6 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
     const row_h = @round((f.lineHeight() + 7) * scale) / scale;
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
     defer scroll.deinit();
-    const n = t.clocks();
     const total: f32 = @as(f32, @floatFromInt(t.names.len + 1)) * row_h;
     var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .height(total), .tag = "waves" });
     defer box.deinit();
@@ -115,7 +174,7 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
     const value_w = std.math.clamp(w * 0.08, 70, 130);
     const x0 = name_w + value_w + 12;
     const wave_w = w - x0 - 2;
-    const step = wave_w / @as(f32, @floatFromInt(n));
+    const place = &ui.waves;
 
     // The whole field of waves is one handle for the clock.
     const field = rs.rectToPhysical(.{ .x = x0, .w = wave_w, .h = total });
@@ -123,14 +182,31 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
         if (!dvui.eventMatch(e, .{ .id = box.data().id, .r = field })) continue;
         if (e.evt != .mouse) continue;
         const m = e.evt.mouse;
-        const i: usize = @intFromFloat(std.math.clamp((m.p.x - field.x) / rs.s / step, 0, @as(f32, @floatFromInt(n - 1))));
+        // The clock under the mouse
+        const at = place.from + place.clocks * std.math.clamp((m.p.x - field.x) / field.w, 0, 1);
+        const last = t.from + t.clocks() - 1;
+        const clock = std.math.clamp(@as(u64, @intFromFloat(at)), t.from, last);
+        switch (m.action) {
+            // One click of the wheel is a quarter more or less.
+            .wheel_y => |y| {
+                e.handle(@src(), box.data());
+                place.zoom(std.math.pow(f64, 0.8, y / dvui.scroll_speed), at);
+                dvui.refresh(null, @src(), null);
+            },
+            .wheel_x => |x| {
+                e.handle(@src(), box.data());
+                place.from = @max(0, place.from + x / field.w * rs.s * place.clocks);
+                dvui.refresh(null, @src(), null);
+            },
+            else => {},
+        }
         if (m.action == .press and m.button.pointer()) {
             e.handle(@src(), box.data());
             dvui.captureMouse(box.data(), e.num);
-            ui.dragged = t.from + i;
+            ui.dragged = clock;
         } else if (m.action == .motion and dvui.captured(box.data().id)) {
             e.handle(@src(), box.data());
-            ui.dragged = t.from + i;
+            ui.dragged = clock;
         } else if (m.action == .release and dvui.captured(box.data().id)) {
             e.handle(@src(), box.data());
             dvui.captureMouse(null, e.num);
@@ -145,17 +221,20 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
 
     var mesh: look.Mesh = .{};
     // The first line: where the cursor is
-    const now: f32 = @as(f32, @floatFromInt(cursor)) * step + step / 2;
+    const step: f32 = @floatCast(wave_w / place.clocks);
+    const now: f32 = @floatCast((@as(f64, @floatFromInt(cursor)) + 0.5 - place.from) / place.clocks * wave_w);
+    const here = now >= 0 and now <= wave_w;
+    const index: usize = @intCast(std.math.clamp(cursor, t.from, t.from + t.clocks() - 1) - t.from);
     parts.cell(rs, 0, name_w, row_h, "Clock", c.dim);
-    const clock_text = std.fmt.allocPrint(ui.arena, "{d}", .{t.from + cursor}) catch "";
+    const clock_text = std.fmt.allocPrint(ui.arena, "{d}", .{cursor}) catch "";
     parts.cell(rs, name_w + value_w - f.textSize(clock_text).w, value_w, row_h, clock_text, c.ink);
     const bar = rs.rectToPhysical(.{ .x = x0, .y = row_h / 2 - 3, .w = wave_w, .h = 6 });
     bar.fill(look.round(3 * rs.s), .{ .color = look.plain(c.button) });
     var done = bar;
-    done.w = now * rs.s;
+    done.w = std.math.clamp(now, 0, wave_w) * rs.s;
     done.fill(look.round(3 * rs.s), .{ .color = look.plain(c.chosen) });
     const knob = 6.5 * rs.s;
-    (dvui.Rect.Physical{ .x = bar.x + done.w - knob, .y = bar.y + bar.h / 2 - knob, .w = 2 * knob, .h = 2 * knob }).fill(look.round(knob), .{ .color = look.plain(c.chosen), .fade = 1 });
+    if (here) (dvui.Rect.Physical{ .x = bar.x + done.w - knob, .y = bar.y + bar.h / 2 - knob, .w = 2 * knob, .h = 2 * knob }).fill(look.round(knob), .{ .color = look.plain(c.chosen), .fade = 1 });
 
     for (t.names, t.signals, 0..) |name, *s, k| {
         const y = @as(f32, @floatFromInt(k + 1)) * row_h;
@@ -180,7 +259,7 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
                 look.stroke(cross, &.{ .{ 10, 0 }, .{ 0, 10 } }, 1.5, c.dim);
             }
             parts.cell(top, 0, room, row_h, name, if (chosen) c.chosen else c.ink);
-            const value = valueText(ui.arena, s, cursor);
+            const value = valueText(ui.arena, s, index);
             const vw = f.textSize(value).w;
             parts.cell(top, name_w + @max(0, value_w - vw), value_w, row_h, value, c.signal);
             if (b.clicked()) {
@@ -189,27 +268,42 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: usize) void {
             }
         }
         const lane = rs.rectToPhysical(.{ .x = x0, .y = y + 4, .w = wave_w, .h = row_h - 7 });
-        wave(ui, &mesh, lane, rs.s, s, n);
+        wave(ui, &mesh, lane, rs.s, s, t.from, step * rs.s);
     }
-    mesh.draw();
+    {
+        const all = dvui.clip(field);
+        defer dvui.clipSet(all);
+        mesh.draw();
+    }
+    if (!here) return;
     var line = rs.rectToPhysical(.{ .x = x0 + now, .y = row_h - 4, .w = 0, .h = total - row_h + 4 });
     line.w = @max(1, @round(1.5 * rs.s));
     line.x = @round(line.x - line.w / 2);
     line.fill(.{}, .{ .color = look.plain(c.chosen) });
 }
 
-fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const Signal, n: usize) void {
+/// Draws what is on the window, `step` pixels for a clock.  It goes from change to change, and
+/// where there are many in one pixel, from pixel to pixel.  So a wide view costs no more.
+fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const Signal, first: u64, step: f32) void {
     const c = look.c;
-    const step = r.w / @as(f32, @floatFromInt(n));
     const thick = @max(1, @round(1.4 * scale));
     const bit = s.width == 1;
     const bottom = r.y + r.h;
+    // The left side, counted from the first clock of the trace.
+    const from = ui.waves.from - @as(f64, @floatFromInt(first));
+    const length: f64 = @floatFromInt(s.length);
+    const last = @min(from + ui.waves.clocks, length);
+    if (last <= 0 or from >= length) return;
+    const old_clip = dvui.clip(r);
+    defer dvui.clipSet(old_clip);
     if (bit and isClock(ui, s)) {
+        const x0: f32 = r.x + @as(f32, @floatCast(@max(0, -from) * step));
         // Its level is always the same when the design is looked at, but a person knows
         // a clock by its edges.
-        if (step < 4 * scale) return mesh.rect(r.x, r.y, r.w, r.h, c.signal.opacity(0.35));
-        for (0..n) |i| {
-            const x = r.x + @as(f32, @floatFromInt(i)) * step;
+        if (step < 4 * scale) return mesh.rect(x0, r.y, r.x + @as(f32, @floatCast((last - from) * step)) - x0, r.h, c.signal.opacity(0.35));
+        var i = @floor(@max(0, from));
+        while (i < last) : (i += 1) {
+            const x = r.x + @as(f32, @floatCast((i - from) * step));
             mesh.rect(x, r.y, step / 2, thick, c.signal);
             mesh.rect(x + step / 2, bottom - thick, step / 2, thick, c.signal);
             mesh.rect(x, r.y, thick, r.h, c.signal);
@@ -217,35 +311,38 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
         }
         return;
     }
-    var i: usize = 0;
-    var last_edge: f32 = -10;
-    while (i < n) {
-        const value = s.at(i);
-        var end = i + 1;
-        while (end < n) : (end += 1) {
-            const next = s.at(end);
-            if (value == null and next == null) continue;
-            if (value == null or next == null or !std.mem.eql(u64, value.?, next.?)) break;
+    const f = look.smallMono();
+    const digit = f.textSize("0").w * scale;
+    var k = s.run(@intFromFloat(@max(0, from)));
+    while (k < s.starts.len) {
+        const start: f64 = @floatFromInt(s.starts[k]);
+        if (start >= last) break;
+        const end: f64 = if (k + 1 < s.starts.len) @floatFromInt(s.starts[k + 1]) else length;
+        // Far outside, a number for the graphics card would be too large.
+        const x = r.x + @as(f32, @floatCast(@max(-50, (start - from) * step)));
+        const right = r.x + @as(f32, @floatCast(@min(r.w + 50, (end - from) * step)));
+        const w = right - x;
+        if (w < 1) {
+            // At least one pixel, and then what comes after it.
+            const next = s.run(@intFromFloat(@min(length - 1, start + 1 / step)));
+            mesh.rect(x, r.y, 1, r.h, if (bit) c.signal else if (s.known[k]) c.bus.opacity(0.4) else c.edge.opacity(0.35));
+            k = @max(k + 1, next);
+            continue;
         }
-        const x = r.x + @as(f32, @floatFromInt(i)) * step;
-        const w = @as(f32, @floatFromInt(end - i)) * step;
-        defer i = end;
-        const v = value orelse {
+        defer k += 1;
+        const v = s.value(k) orelse {
             mesh.rect(x, r.y, w, r.h, c.edge.opacity(0.35));
             continue;
         };
         if (bit) {
             const high = v[0] & 1 != 0;
             mesh.rect(x, if (high) r.y else bottom - thick, w, thick, c.signal);
-            if (i != 0 and x - last_edge >= 0.7) {
-                mesh.rect(x, r.y, thick, r.h, c.signal);
-                last_edge = x;
-            }
+            if (k != 0) mesh.rect(x, r.y, thick, r.h, c.signal);
             continue;
         }
         // Too narrow to see each value
         if (w < 3 * scale) {
-            mesh.rect(x, r.y, @max(w, 0.5), r.h, c.bus.opacity(0.4));
+            mesh.rect(x, r.y, w, r.h, c.bus.opacity(0.4));
             continue;
         }
         const slope = @min(w / 2 - 0.5, 3.5 * scale);
@@ -256,13 +353,15 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
         mesh.slant(x, mid, x + slope, bottom, thick, c.bus);
         mesh.slant(x + w - slope, r.y, x + w, mid, thick, c.bus);
         mesh.slant(x + w - slope, bottom, x + w, mid, thick, c.bus);
-        const f = look.smallMono();
-        const text = valueText(ui.arena, s, i);
+        if (w - 2 * slope < digit + 4 * scale) continue;
+        // Its beginning may be left of what is shown.
+        const seen = @max(x + slope, r.x);
+        const text = valueOf(ui.arena, s, k);
         const need = f.textSize(text);
-        if (need.w * scale < w - 2 * slope - 4 * scale) dvui.renderText(.{
+        if (need.w * scale < right - slope - seen - 4 * scale) dvui.renderText(.{
             .font = f,
             .text = text,
-            .rs = .{ .r = .{ .x = x + slope + 3 * scale, .y = mid - need.h * scale / 2, .w = w, .h = need.h * scale }, .s = scale },
+            .rs = .{ .r = .{ .x = seen + 3 * scale, .y = mid - need.h * scale / 2, .w = w, .h = need.h * scale }, .s = scale },
             .color = c.bus,
         }) catch {};
     }
@@ -270,8 +369,11 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
 
 /// Decimal, or hexadecimal if it is longer than 64 bits.
 pub fn valueText(a: std.mem.Allocator, s: *const Signal, i: usize) []const u8 {
-    if (i >= s.known.len) return "";
-    const v = s.at(i) orelse return "?";
+    return if (i >= s.length) "" else valueOf(a, s, s.run(i));
+}
+
+fn valueOf(a: std.mem.Allocator, s: *const Signal, number: usize) []const u8 {
+    const v = s.value(number) orelse return "?";
     if (v.len == 1) return std.fmt.allocPrint(a, "{d}", .{v[0]}) catch "";
     var out: std.ArrayList(u8) = .empty;
     var k = v.len;

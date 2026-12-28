@@ -435,6 +435,14 @@ Recording every signal in every clock would be far too slow. So only the complet
 kept now and then, and every change of an input. Waves, and going one clock back, come from
 running that part again in a copy. The design itself never notices.
 
+One look can run a million clocks again, so nobody should have to wait for it twice:
+
+- The state where the last waves began is kept too. The next look near them starts there.
+- A signal is kept as a list of its changes. That is small, also for 250,000 clocks.
+- The window gets 20,000 clocks, much more than it shows. Closer, Wider and the wheel of the
+  mouse (`Place` in `app/src/dock.zig`) then only draw another part of them, and go from pixel
+  to pixel where many changes are in one. Only outside of these clocks the window asks for more.
+
 ### How the window works
 
 `app/` is a package of its own, so that the `tishtrya` program can be built without
@@ -479,7 +487,7 @@ the design never waits for the drawing.
 | `projects.txt` | New project, a mistake in the VHDL and its repair; the command line changes what the window shows |
 | `boards.txt` | Boards from pin files and from scratch, older VHDL, digits that share their wires |
 | `folders.txt` | A folder with parts in other folders: choosing the entity, one file alone, and the message about changed files. Its VHDL is in `tests/folder/` |
-| `tools.txt` | Menus, waves, advice, terminal and themes, in a large and in a small window |
+| `tools.txt` | Menus, waves from close to wide, advice, terminal and themes, in a large and in a small window |
 | in `run.sh` | The real speed on a slower board, no board, and a broken file |
 | `waves.txt` | Walks through the waves while the engine makes new ones |
 | `quit.txt` | `tishtrya quit` ends the window |
