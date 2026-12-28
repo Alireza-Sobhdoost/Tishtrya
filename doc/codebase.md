@@ -524,7 +524,8 @@ them only if `made-from.txt` has the commit of the tag, and tries them as if the
 The version is in `build.zig.zon` and `.claude-plugin/plugin.json`; the tag must agree with
 both. The files are built with
 `ReleaseSafe`, so that a mistake ends with a message. `.github/actions/tools/` installs Zig,
-GHDL and Yosys there, always the same versions.
+GHDL and Yosys there, always the same versions. `.github/actions/packages/` gets
+libdecor, a part of SDL, because its server packs it in a way that Zig cannot read.
 
 | Variable for `app/tests/run.sh` | Meaning |
 | --- | --- |

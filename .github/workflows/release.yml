@@ -120,7 +120,14 @@ jobs:
         with:
           name: files
           path: files
-      - run: zig run release/package.zig -- mac window ${{ matrix.arch }}-macos
+      - uses: ./.github/actions/packages
+      - name: Make the window, again if a download breaks off
+        run: |
+          for try in 1 2 3; do
+              zig run release/package.zig -- mac window ${{ matrix.arch }}-macos && exit
+              sleep 20
+          done
+          exit 1
       - name: Try them
         run: |
           tar xzf files/tishtrya-*-macos-${{ matrix.arch }}.tar.gz
@@ -157,7 +164,8 @@ jobs:
           path: files
       - if: runner.os == 'Windows'
         run: |
-          for f in files/*-${{ matrix.end }}; do unzip -q "$f"; done
+          # The tar of Windows reads .zip; the shell of Git has no unzip here.
+          for f in files/*-${{ matrix.end }}; do /c/Windows/System32/tar.exe -xf "$f"; done
           tests/download.sh tishtrya-[0-9]*/tishtrya.exe files/vga.json tishtrya-window-*/tishtrya-window.exe
       - name: The installer, with nothing but what it brings
         if: runner.os == 'Windows'
