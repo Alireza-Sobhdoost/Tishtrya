@@ -55,6 +55,21 @@ pub fn main(init: std.process.Init) !u8 {
     return 0;
 }
 
+/// Takes the folder where it was built out of the texts in a program.  It may contain the
+/// name of a person.  The texts get shorter, and end with more zeros.
+pub fn hide(io: Io, arena: std.mem.Allocator, file: []const u8, folder: []const u8) !void {
+    const data = try Dir.cwd().readFileAlloc(io, file, arena, .limited(1 << 30));
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, data, at, folder)) |i| : (at = i) {
+        const end = std.mem.indexOfScalarPos(u8, data, i, 0) orelse data.len;
+        const rest = data[i + folder.len .. end];
+        @memmove(data[i..][0..rest.len], rest);
+        @memset(data[i + rest.len .. end], 0);
+    }
+    // Over the old bytes, so it can still be started.
+    try Dir.cwd().writeFile(io, .{ .sub_path = file, .data = data, .flags = .{ .truncate = false } });
+}
+
 const Fetcher = struct {
     io: Io,
     arena: std.mem.Allocator,
@@ -90,6 +105,7 @@ const Fetcher = struct {
         try Dir.cwd().createDirPath(f.io, try f.path("tools/ghdl/bin"));
         try Dir.cwd().createDirPath(f.io, try f.path("tools/ghdl/lib"));
         try f.run(&.{ for_windows ++ "strip", "-o", try f.path("tools/ghdl/bin/ghdl.exe"), try f.path("open/ghdl-windows/ghdl_mcode.exe") });
+        try hide(f.io, f.arena, try f.path("tools/ghdl/bin/ghdl.exe"), try f.path("open/"));
         try f.move("open/installed/usr/lib/ghdl", "tools/ghdl/lib/ghdl");
         try f.run(&.{ "cp", try f.path("open/ghdl/COPYING.md"), try f.path("tools/ghdl/COPYING.md") });
     }

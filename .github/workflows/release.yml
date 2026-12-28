@@ -4,6 +4,16 @@
 #   2. git tag v0.1.0 && git push origin v0.1.0
 #   3. A draft of the release appears on GitHub, with all files.  Read it, then publish it.
 #
+# Much quicker, because GitHub needs more than an hour for the tools in the installer for
+# Windows: make all files for Linux and Windows here, and give them to GitHub before step 2.
+#
+#      zig run release/tools.zig -- setup          only once, see there what it needs
+#      RUNTIMES=... TOOLS=setup/tools zig run release/package.zig -- files
+#      gh release create v0.1.0 --draft --title "Tishtrya 0.1.0" files/*
+#
+# Then GitHub takes them, if they are from the same commit, tries them on every system, and
+# adds the files for Macs, which need a Mac.
+#
 # "Run workflow" on GitHub does the same without a draft: the files are at the bottom of
 # the page of that run.
 name: Release
@@ -21,7 +31,10 @@ jobs:
   files:
     name: Files for Linux and Windows
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 240
+    permissions:
+      # Only with it a job sees the draft of a release.
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - name: The tag must be the version in build.zig.zon
@@ -30,7 +43,20 @@ jobs:
           grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
           grep -qF "\"version\": \"${GITHUB_REF_NAME#v}\"" .claude-plugin/plugin.json
       - uses: ./.github/actions/tools
+      - name: Look for files that somebody made before
+        id: made
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir made
+          if gh release download "$GITHUB_REF_NAME" --dir made && [ "$(cat made/made-from.txt)" = "$GITHUB_SHA" ]; then
+              mv made files
+              ls -l files
+              echo ready=yes >> "$GITHUB_OUTPUT"
+          fi
       - name: The beginning of an AppImage
+        if: steps.made.outputs.ready != 'yes'
         run: |
           mkdir runtimes && cd runtimes
           for a in x86_64 aarch64; do
@@ -40,9 +66,11 @@ jobs:
           2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
           00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444  runtime-aarch64
           SUMS
-      - run: sudo apt-get install -qy --no-install-recommends squashfs-tools zip dpkg-dev nsis
+      - if: steps.made.outputs.ready != 'yes'
+        run: sudo apt-get install -qy --no-install-recommends squashfs-tools zip dpkg-dev nsis
       - name: Look for them from an earlier run
         id: setup
+        if: steps.made.outputs.ready != 'yes'
         uses: actions/cache@v6
         with:
           path: |
@@ -50,14 +78,13 @@ jobs:
             setup/ghdl-source-*.tar.gz
           key: setup-${{ hashFiles('release/tools.zig', 'release/windows.cmake') }}
       - name: GHDL, Yosys and Zig for the installer for Windows
-        if: steps.setup.outputs.cache-hit != 'true'
+        if: steps.made.outputs.ready != 'yes' && steps.setup.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -qy --no-install-recommends cmake ninja-build bison flex gawk python3 pkg-config \
               gnat gnat-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
           zig run release/tools.zig -- setup
-      - run: |
-          mkdir files && cp setup/ghdl-source-*.tar.gz files/
       - name: Make all files
+        if: steps.made.outputs.ready != 'yes'
         run: RUNTIMES=$PWD/runtimes TOOLS=$PWD/setup/tools zig run release/package.zig -- files
       - name: Try the packages for this system
         run: |
@@ -169,6 +196,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd files
-          rm vga.json
+          rm -f vga.json made-from.txt SHA256SUMS
           sha256sum -- * > SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft | grep -qx true; then
+              gh release upload "$GITHUB_REF_NAME" --clobber -- *
+              gh release delete-asset "$GITHUB_REF_NAME" made-from.txt --yes || true
+              exit
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Tishtrya ${GITHUB_REF_NAME#v}" -- *

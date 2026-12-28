@@ -508,6 +508,10 @@ CHECK_FLAGS="-Doptimize=ReleaseSafe -Dcheck-threads" app/tests/run.sh    # finds
                      └─ a draft of the release, which a person reads and publishes
 ```
 
+The files for Linux and Windows can also be made on the own computer, with the same two
+programs, and wait in a draft of the release. That saves GitHub more than an hour. It takes
+them only if `made-from.txt` has the commit of the tag, and tries them as if they were its own.
+
 The version is in `build.zig.zon` and `.claude-plugin/plugin.json`; the tag must agree with
 both. The files are built with
 `ReleaseSafe`, so that a mistake ends with a message. `.github/actions/tools/` installs Zig,
