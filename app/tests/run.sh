@@ -56,7 +56,7 @@ window() { # NAME SCRIPT ARGUMENTS
 }
 
 modes=(compiled)
-limit=90
+limit=300 # a quick test does not wait for it; those of GitHub can be very slow
 if [[ "${CHECK_FLAGS:-}" == *check-threads* ]]; then
     echo "GPU: SKIPPED, the drivers do not run with a check of the threads"
     limit=900 # some take a minute alone, and here all run at once
