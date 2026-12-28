@@ -182,7 +182,9 @@ jobs:
           if ($LASTEXITCODE) { throw 'the installed programs do not work' }
           Start-Process -Wait "$folder\uninstall.exe" '/S', "_?=$folder"
           if (Test-Path "$folder\tools") { throw 'files are left' }
-          if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $before) { throw 'PATH is not as before' }
+          # A ; at the end means nothing, and does not come back.
+          $after = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ("$after".TrimEnd(';') -ne "$before".TrimEnd(';')) { throw "PATH was '$before' and is '$after'" }
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
