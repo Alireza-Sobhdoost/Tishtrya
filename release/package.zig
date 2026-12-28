@@ -21,6 +21,8 @@
 //! from https://github.com/AppImage/type2-runtime/releases.  Without it there are none.
 //! The installer for Windows needs makensis (NSIS), and TOOLS, the folder tools/ that
 //! release/tools.zig makes.  Without it there is none.
+//!
+//! made-from.txt has the commit, for .github/workflows/release.yml.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -108,6 +110,8 @@ pub fn main(init: std.process.Init) !u8 {
         }
         try p.package(kind, t);
     };
+    // For a release: the workflow takes these files only if they are from the same commit.
+    if (!chosen and kinds.count() == 2) try p.sayFrom();
     if (kinds.count() == 2) for (wanted.items) |t| if (t.os == .windows and std.mem.eql(u8, t.arch, "x86_64")) try p.setup(t);
     return 0;
 }
@@ -253,6 +257,17 @@ const Packer = struct {
         if (Io.File.Permissions.has_executable_bit) try cwd.setFilePermissions(p.io, to, .fromMode(0o755), .{});
     }
 
+    /// Writes made-from.txt, unless something here is not committed.
+    fn sayFrom(p: *Packer) !void {
+        const file = try p.print("{s}/made-from.txt", .{p.out});
+        Dir.cwd().deleteFile(p.io, file) catch {};
+        const changes = try std.process.run(p.arena, p.io, .{ .argv = &.{ "git", "status", "--porcelain", "--untracked-files=no" } });
+        const commit = try std.process.run(p.arena, p.io, .{ .argv = &.{ "git", "rev-parse", "HEAD" } });
+        if (changes.term != .exited or changes.term.exited != 0 or commit.term != .exited or commit.term.exited != 0 or changes.stdout.len != 0)
+            return std.debug.print("no made-from.txt: there are changes without a commit\n", .{});
+        try Dir.cwd().writeFile(p.io, .{ .sub_path = file, .data = commit.stdout });
+    }
+
     /// Both programs in one installer, with all they need and without.  After package() made them.
     fn setup(p: *Packer, t: Target) !void {
         const tools = p.tools orelse return std.debug.print("no installer for Windows: TOOLS is not set\n", .{});
@@ -260,6 +275,17 @@ const Packer = struct {
         for ([_][]const u8{ "tishtrya", "tishtrya-window" }) |x|
             try p.put(try p.print("{s}/work/{s}-{s}-windows/built/bin/{s}.exe", .{ p.out, x, t.arch, x }), try p.print("{s}/{s}.exe", .{ built, x }), 0o755);
         try p.start(".", &.{ p.zig, "build-exe", "release/path.zig", "-OReleaseSmall", "-fstrip", "-target", try t.triple(p), try p.print("-femit-bin={s}/path.exe", .{built}) });
+        // Next to the installer, as the GPL of GHDL asks.
+        const beside = std.fs.path.dirname(tools) orelse ".";
+        var folder = try Dir.cwd().openDir(p.io, beside, .{ .iterate = true });
+        defer folder.close(p.io);
+        var each = folder.iterate();
+        var found = false;
+        while (try each.next(p.io)) |x| if (std.mem.startsWith(u8, x.name, "ghdl-source-")) {
+            found = true;
+            try p.put(try p.print("{s}/{s}", .{ beside, x.name }), try p.print("{s}/{s}", .{ p.out, x.name }), 0o644);
+        };
+        if (!found) return error.NoSourceOfGhdl;
         const packed_tools = try std.fs.path.resolve(p.arena, &.{ try std.process.currentPathAlloc(p.io, p.arena), tools });
         for ([_][]const u8{ "setup", "setup-light" }, 0..) |name, light| {
             var argv: std.ArrayList([]const u8) = .empty;
