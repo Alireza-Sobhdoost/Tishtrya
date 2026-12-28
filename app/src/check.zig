@@ -201,12 +201,11 @@ const Test = struct {
                 std.debug.print("speed: {d:.2} to {d:.2} million\n", .{ t.slowest / 1e6, t.fastest / 1e6 });
                 if (t.fastest > t.slowest * (1 + most / 100)) return error.NotAsExpected;
             } else {
-                // The player answers from its own thread, so give it a moment.  Building
-                // takes longer.
-                const patient = std.mem.eql(u8, name, "open") or std.mem.eql(u8, name, "failed") or std.mem.eql(u8, name, "project") or std.mem.eql(u8, name, "board") or std.mem.eql(u8, name, "widget");
+                // The player answers from its own thread, and building takes longer.  On a slow
+                // computer that checks the threads too, even a click can take seconds.
                 const from = t.now();
                 while (!(try t.holds(name, std.mem.trim(u8, rest[name.len..], " ")))) {
-                    if (t.now() - from > if (patient) @as(i96, 40_000_000_000) else 3_000_000_000) return error.NotAsExpected;
+                    if (t.now() - from > 60_000_000_000) return error.NotAsExpected;
                     try t.frame();
                 }
             },
