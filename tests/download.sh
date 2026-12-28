@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests a finished command line program, on the system it is made for: it says the right
 # version, calculates the right picture, and keeps a board that other commands can use.
-# With WINDOW, that program shows a board too, without a real screen, and closes when asked.
+# With WINDOW, that program shows a board too, and closes when asked.  Only on a Mac does it
+# need a real screen.
 #
 #   tests/download.sh PROGRAM NETLIST [WINDOW]
 #                                         NETLIST: of bench/designs/vga.vhd, made with
@@ -37,7 +38,9 @@ done
 "$program" quit
 
 if [ -n "$window" ]; then
-    export TISHTRYA_SOCKET=socket2 SDL_VIDEODRIVER=offscreen
+    export TISHTRYA_SOCKET=socket2
+    # SDL draws without a screen through EGL, which macOS does not have: a real window there.
+    [ "$(uname)" = Darwin ] || export SDL_VIDEODRIVER=offscreen
     "$window" vga.json --board board.zon --pins pins.zon --mode compiled > window.txt 2>&1 &
     shown=$!
     for _ in $(seq 60); do "$program" state > /dev/null 2>&1 && break; sleep 1; done
