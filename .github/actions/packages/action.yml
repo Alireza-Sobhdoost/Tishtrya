@@ -1,0 +1,15 @@
+name: Packages
+description: Gets the one package of the window that Zig cannot download by itself
+runs:
+  using: composite
+  steps:
+    # Since December 2026 the server of libdecor packs its .tar.gz with bzip2, which Zig
+    # cannot read.  Zig still checks what is in it, and does not download it again.
+    - shell: bash
+      run: |
+        d=$(mktemp -d)
+        cd "$d"
+        curl -fsSL --retry 5 -o packed https://gitlab.freedesktop.org/libdecor/libdecor/-/archive/0.2.5/libdecor-0.2.5.tar.gz
+        (bzip2 -dc packed 2> /dev/null || gzip -dc packed) | gzip > libdecor.tar.gz
+        got=$(cd "$GITHUB_WORKSPACE/app" && zig fetch "$d/libdecor.tar.gz")
+        [ "$got" = N-V-__8AADG6BADZ6vLbOD3OrWhDYa5jrubmgY-ljspuv-4R ]
