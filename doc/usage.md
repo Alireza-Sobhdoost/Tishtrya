@@ -41,6 +41,15 @@ cd app
 zig build -Doptimize=ReleaseFast
 ```
 
+If it stops at `libdecor` with `ReadFailed`: since December 2026 its server packs that file
+with bzip2, which Zig cannot read. Pack it again, still in `app`, and build once more:
+
+```sh
+curl -L https://gitlab.freedesktop.org/libdecor/libdecor/-/archive/0.2.5/libdecor-0.2.5.tar.gz |
+    bzip2 -dc | gzip > libdecor.tar.gz
+zig fetch libdecor.tar.gz && rm libdecor.tar.gz
+```
+
 That gives `app/zig-out/bin/tishtrya-window`. To type only `tishtrya` and
 `tishtrya-window`, as this guide does, put both folders on your `PATH`:
 
