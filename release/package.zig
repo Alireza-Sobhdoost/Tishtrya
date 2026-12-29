@@ -22,6 +22,8 @@
 //! The installer for Windows needs makensis (NSIS), and TOOLS, the folder tools/ that
 //! release/tools.zig makes.  Without it there is none.
 //!
+//! It compiles up to five programs at the same time, and then packs them one by one.
+//!
 //! made-from.txt has the commit, for .github/workflows/release.yml.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -59,6 +61,22 @@ const all = [_]Target{
     .{ .os = .macos, .arch = "x86_64" },   .{ .os = .macos, .arch = "aarch64" },
 };
 const Kind = enum { cli, window };
+const Job = struct {
+    kind: Kind,
+    target: Target,
+
+    fn program(j: Job) []const u8 {
+        return switch (j.kind) {
+            .cli => "tishtrya",
+            .window => "tishtrya-window",
+        };
+    }
+    fn work(j: Job, p: *Packer) ![]const u8 {
+        return p.print("{s}/work/{s}-{s}-{s}", .{ p.out, j.program(), j.target.arch, @tagName(j.target.os) });
+    }
+};
+/// The compiler uses mostly one processor and up to 2 GB for each program.
+const most_at_once = 5;
 
 const summary = "Virtual FPGA board: write VHDL and see it run";
 const page = "https://github.com/Alireza-Sobhdoost/Tishtrya";
@@ -102,14 +120,18 @@ pub fn main(init: std.process.Init) !u8 {
 
     try Dir.cwd().createDirPath(p.io, p.out);
     defer Dir.cwd().deleteTree(p.io, p.print("{s}/work", .{p.out}) catch unreachable) catch {};
-    for ([_]Kind{ .cli, .window }) |kind| if (kinds.contains(kind)) for (wanted.items) |t| {
+    // The window first: it takes the longest.
+    var jobs: std.ArrayList(Job) = .empty;
+    for ([_]Kind{ .window, .cli }) |kind| if (kinds.contains(kind)) for (wanted.items) |t| {
         // SDL needs files of Apple that only a Mac may have.
         if (kind == .window and t.os == .macos and !t.isHere()) {
             if (chosen) return error.NeedsSuchAMac;
             continue;
         }
-        try p.package(kind, t);
+        try jobs.append(arena, .{ .kind = kind, .target = t });
     };
+    try p.build(jobs.items);
+    for (jobs.items) |job| try p.package(job);
     // For a release: the workflow takes these files only if they are from the same commit.
     if (!chosen and kinds.count() == 2) try p.sayFrom();
     if (kinds.count() == 2) for (wanted.items) |t| if (t.os == .windows and std.mem.eql(u8, t.arch, "x86_64")) try p.setup(t);
@@ -152,25 +174,51 @@ const Packer = struct {
         if (Io.File.Permissions.has_executable_bit) try cwd.setFilePermissions(p.io, to, .fromMode(0o644), .{});
     }
 
-    fn package(p: *Packer, kind: Kind, t: Target) !void {
-        const program = switch (kind) {
-            .cli => "tishtrya",
-            .window => "tishtrya-window",
-        };
-        const work = try p.print("{s}/work/{s}-{s}-{s}", .{ p.out, program, t.arch, @tagName(t.os) });
+    /// Compiles all programs, some at the same time.
+    fn build(p: *Packer, jobs: []const Job) !void {
+        const at_once = @min(most_at_once, std.Thread.getCpuCount() catch 1);
+        const children = try p.arena.alloc(std.process.Child, jobs.len);
+        var started: usize = 0;
+        var ended: usize = 0;
+        // After a mistake the others need not go on.
+        errdefer for (children[ended..started]) |*child| child.kill(p.io);
+        while (ended < jobs.len) {
+            while (started < jobs.len and started - ended < at_once) : (started += 1)
+                children[started] = try p.compile(jobs[started]);
+            const term = try children[ended].wait(p.io);
+            const job = jobs[ended];
+            ended += 1;
+            if (term != .exited or term.exited != 0) {
+                std.debug.print("failed: {s}, {s}-{s}\n", .{ job.program(), job.target.arch, @tagName(job.target.os) });
+                return error.ProgramFailed;
+            }
+        }
+    }
+
+    fn compile(p: *Packer, job: Job) !std.process.Child {
+        const t = job.target;
+        const work = try job.work(p);
         try Dir.cwd().deleteTree(p.io, work);
-        const folder = switch (kind) {
+        const folder = switch (job.kind) {
             .cli => ".",
             .window => "app",
         };
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(p.arena, &.{ p.zig, "build", "-Doptimize=ReleaseSafe", "--prefix", try p.print("{s}/built", .{work}) });
         // With a target Zig does not look for the files of Apple.
-        if (!(kind == .window and t.os == .macos)) try argv.append(p.arena, try p.print("-Dtarget={s}", .{try t.triple(p)}))
+        if (!(job.kind == .window and t.os == .macos)) try argv.append(p.arena, try p.print("-Dtarget={s}", .{try t.triple(p)}))
         // The computer that builds may have a newer processor than the ones that run it.
         else try argv.append(p.arena, "-Dcpu=baseline");
-        std.debug.print("{s} {s}, {s}-{s}\n", .{ program, p.version, t.arch, @tagName(t.os) });
-        try p.start(folder, argv.items);
+        std.debug.print("{s} {s}, {s}-{s}\n", .{ job.program(), p.version, t.arch, @tagName(t.os) });
+        return std.process.spawn(p.io, .{ .argv = argv.items, .cwd = .{ .path = folder }, .stdin = .ignore });
+    }
+
+    /// Packs what build() compiled.
+    fn package(p: *Packer, job: Job) !void {
+        const kind = job.kind;
+        const t = job.target;
+        const program = job.program();
+        const work = try job.work(p);
         const exe = try p.print("{s}/built/bin/{s}{s}", .{ work, program, if (t.os == .windows) ".exe" else "" });
         const name = try p.print("{s}-{s}-{s}-{s}", .{ program, p.version, @tagName(t.os), t.arch });
         if (kind == .window and t.os == .macos) return p.macApp(work, exe, name);
