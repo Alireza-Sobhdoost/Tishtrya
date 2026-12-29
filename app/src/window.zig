@@ -61,6 +61,11 @@ pub fn main(init: std.process.Init) u8 {
 fn show(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--version")) {
+        try std.Io.File.stdout().writeStreamingAll(init.io, "Tishtrya " ++ tishtrya.system.version ++ "\n");
+        return 0;
+    }
+    tishtrya.update.tidy(init.io, arena);
     const opening = parse(init.io, arena, args[1..]) catch {
         std.debug.print("{s}", .{usage});
         return 2;
@@ -105,6 +110,10 @@ fn show(init: std.process.Init) !u8 {
         interrupted = try backend.waitEventTimeout(win.waitTime(end));
     }
     host.leaveWindow();
+    if (ui.again) again: {
+        const argv = [_][]const u8{ ui.newer.program, ui.now.dir };
+        _ = std.process.spawn(init.io, .{ .argv = argv[0..if (ui.now.dir.len != 0) 2 else 1], .stdin = .ignore, .pgid = tishtrya.system.own_group }) catch break :again;
+    }
     // Other threads still wait for commands, or build machine code.  An unfinished build
     // leaves nothing in the cache.
     std.process.exit(0);
@@ -144,7 +153,7 @@ pub fn parse(io: std.Io, arena: std.mem.Allocator, args: []const [:0]const u8) !
 }
 
 /// Everything a menu or a shortcut can do.
-pub const Do = enum { new, open, open_files, top, pins, boards, save_picture, save_recording, close, quit, editor, build, copy_picture, find, settings, pause, next, before, after, remember, back, reset, board, waves, advice, terminal, theme, larger, smaller, agent, connect, keys, about };
+pub const Do = enum { new, open, open_files, top, pins, boards, save_picture, save_recording, close, quit, editor, build, copy_picture, find, settings, pause, next, before, after, remember, back, reset, board, waves, advice, terminal, theme, larger, smaller, agent, connect, keys, update, about };
 
 pub const Item = struct {
     menu: enum { File, Edit, Run, View, Agent, Help },
@@ -156,41 +165,44 @@ pub const Item = struct {
     shift: bool = false,
     /// Only while a project is open.
     open: bool = true,
+    /// A line above it: something else begins here.
+    begins: bool = false,
 };
 pub const items = [_]Item{
     .{ .menu = .File, .name = "New project", .do = .new, .keys = "Ctrl+N", .key = .n, .ctrl = true, .open = false },
     .{ .menu = .File, .name = "Open a folder", .do = .open, .keys = "Ctrl+O", .key = .o, .ctrl = true, .open = false },
     .{ .menu = .File, .name = "Open VHDL files", .do = .open_files, .open = false },
-    .{ .menu = .File, .name = "Top entity and board", .do = .top },
+    .{ .menu = .File, .name = "Top entity and board", .do = .top, .begins = true },
     .{ .menu = .File, .name = "Choose a pin file", .do = .pins, .keys = "Ctrl+Shift+O", .key = .o, .ctrl = true, .shift = true, .open = false },
     .{ .menu = .File, .name = "Boards", .do = .boards, .open = false },
-    .{ .menu = .File, .name = "Save picture", .do = .save_picture, .keys = "Ctrl+S", .key = .s, .ctrl = true },
+    .{ .menu = .File, .name = "Save picture", .do = .save_picture, .keys = "Ctrl+S", .key = .s, .ctrl = true, .begins = true },
     .{ .menu = .File, .name = "Save recording", .do = .save_recording, .keys = "Ctrl+Shift+S", .key = .s, .ctrl = true, .shift = true },
-    .{ .menu = .File, .name = "Close project", .do = .close, .keys = "Ctrl+W", .key = .w, .ctrl = true },
+    .{ .menu = .File, .name = "Close project", .do = .close, .keys = "Ctrl+W", .key = .w, .ctrl = true, .begins = true },
     .{ .menu = .File, .name = "Quit", .do = .quit, .keys = "Ctrl+Q", .key = .q, .ctrl = true, .open = false },
     .{ .menu = .Edit, .name = "Open code in my editor", .do = .editor, .keys = "Ctrl+E", .key = .e, .ctrl = true },
     .{ .menu = .Edit, .name = "Reload the code", .do = .build, .keys = "Ctrl+R", .key = .r, .ctrl = true },
-    .{ .menu = .Edit, .name = "Find a signal", .do = .find, .keys = "Ctrl+F", .key = .f, .ctrl = true },
+    .{ .menu = .Edit, .name = "Find a signal", .do = .find, .keys = "Ctrl+F", .key = .f, .ctrl = true, .begins = true },
     .{ .menu = .Edit, .name = "Copy picture", .do = .copy_picture, .keys = "Ctrl+Shift+C", .key = .c, .ctrl = true, .shift = true },
-    .{ .menu = .Edit, .name = "Settings", .do = .settings, .keys = "Ctrl+,", .key = .comma, .ctrl = true, .open = false },
+    .{ .menu = .Edit, .name = "Settings", .do = .settings, .keys = "Ctrl+,", .key = .comma, .ctrl = true, .open = false, .begins = true },
     .{ .menu = .Run, .name = "Pause", .do = .pause, .keys = "Space", .key = .space },
     .{ .menu = .Run, .name = "Next picture", .do = .next, .keys = "N", .key = .n },
     .{ .menu = .Run, .name = "Clock before", .do = .before, .keys = "←", .key = .left },
     .{ .menu = .Run, .name = "Next clock", .do = .after, .keys = "→", .key = .right },
-    .{ .menu = .Run, .name = "Remember this moment", .do = .remember, .keys = "F5", .key = .f5 },
+    .{ .menu = .Run, .name = "Remember this moment", .do = .remember, .keys = "F5", .key = .f5, .begins = true },
     .{ .menu = .Run, .name = "Go back to it", .do = .back, .keys = "F9", .key = .f9 },
-    .{ .menu = .Run, .name = "Reset the board", .do = .reset, .keys = "R", .key = .r },
+    .{ .menu = .Run, .name = "Reset the board", .do = .reset, .keys = "R", .key = .r, .begins = true },
     .{ .menu = .View, .name = "Board", .do = .board, .keys = "Ctrl+1", .key = .one, .ctrl = true },
     .{ .menu = .View, .name = "Waves", .do = .waves, .keys = "Ctrl+2", .key = .two, .ctrl = true },
     .{ .menu = .View, .name = "Advice", .do = .advice, .keys = "Ctrl+3", .key = .three, .ctrl = true },
     .{ .menu = .View, .name = "Terminal", .do = .terminal, .keys = "Ctrl+4", .key = .four, .ctrl = true },
-    .{ .menu = .View, .name = "Light theme", .do = .theme, .keys = "Ctrl+Shift+L", .key = .l, .ctrl = true, .shift = true, .open = false },
-    .{ .menu = .View, .name = "Larger", .do = .larger, .keys = "Ctrl++", .key = .equal, .ctrl = true, .open = false },
+    .{ .menu = .View, .name = "Light theme", .do = .theme, .keys = "Ctrl+Shift+L", .key = .l, .ctrl = true, .shift = true, .open = false, .begins = true },
+    .{ .menu = .View, .name = "Larger", .do = .larger, .keys = "Ctrl++", .key = .equal, .ctrl = true, .open = false, .begins = true },
     .{ .menu = .View, .name = "Smaller", .do = .smaller, .keys = "Ctrl+-", .key = .minus, .ctrl = true, .open = false },
     .{ .menu = .Agent, .name = "Let it press buttons", .do = .agent, .open = false },
     .{ .menu = .Agent, .name = "Copy the command to connect one", .do = .connect, .open = false },
     .{ .menu = .Help, .name = "Keyboard shortcuts", .do = .keys, .keys = "F1", .key = .f1, .open = false },
-    .{ .menu = .Help, .name = "About Tishtrya", .do = .about, .open = false },
+    .{ .menu = .Help, .name = "Look for a newer version", .do = .update, .open = false },
+    .{ .menu = .Help, .name = "About Tishtrya", .do = .about, .open = false, .begins = true },
 };
 
 /// The command that gives an agent this board.
@@ -203,6 +215,10 @@ pub const Ui = struct {
     /// Lives for one frame.
     arena: std.mem.Allocator = undefined,
     leave: bool = false,
+    /// Then the window opens again, for a new version.
+    again: bool = false,
+    newer: @import("newer.zig").Newer = .{},
+    daily: @import("newer.zig").Daily = .{},
 
     // Copied from the player, so that it never waits for drawing.
     player: ?*Player = null,
@@ -500,33 +516,85 @@ pub const Ui = struct {
 
     // The frame
 
+    /// The names stand above the page, the logo above the rail.
     fn menus(ui: *Ui) void {
-        var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(look.c.panel), .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 } });
+        const c = look.c;
+        var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = look.plain(c.panel) });
         defer bar.deinit();
-        var m = dvui.menu(@src(), .horizontal, .{});
+        {
+            var corner = dvui.box(@src(), .{}, .{ .min_size_content = .width(look.em(76)), .gravity_y = 0.5 });
+            defer corner.deinit();
+            look.logo(@src(), look.em(30));
+        }
+        _ = dvui.separator(@src(), .{ .expand = .vertical, .color_fill = look.plain(c.line), .min_size_content = .width(1) });
+        ui.newerNote(bar.data().contentRect().w);
+        var m = dvui.menu(@src(), .horizontal, .{ .gravity_y = 0.5 });
         defer m.deinit();
         const Menu = @FieldType(Item, "menu");
         for (std.enums.values(Menu), 0..) |which, i| {
             if (!ui.working() and which == .Run) continue;
-            const r = dvui.menuItemLabel(@src(), @tagName(which), .{ .submenu = true }, .{ .id_extra = i, .tag = @tagName(which), .font = look.body(), .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 }, .color_fill = look.plain(look.c.panel), .color_fill_hover = look.plain(look.c.button), .color_text_hover = look.plain(look.c.ink) }) orelse continue;
-            var fw = dvui.floatingMenu(@src(), .{ .from = r }, .{ .id_extra = i });
+            var r = menuName(@tagName(which), i) orelse continue;
+            // Below the line of the bar.
+            r.h += 1;
+            var fw = dvui.floatingMenu(@src(), .{ .from = r }, .{ .id_extra = i, .color_fill = look.plain(c.panel), .color_border = look.plain(c.line), .corners = .all(0), .padding = .all(5) });
             defer fw.deinit();
+            var first = true;
             for (&items, 0..) |*x, k| {
                 if (x.menu != which or (x.open and !ui.working())) continue;
-                var mi = dvui.menuItem(@src(), .{}, .{ .id_extra = k, .expand = .horizontal, .tag = x.name, .color_fill = look.plain(look.c.panel), .color_fill_hover = look.plain(look.c.button), .color_text_hover = look.plain(look.c.ink), .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 } });
-                const style = mi.style().strip();
-                const active = mi.activeRect() != null;
-                var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-                dvui.labelNoFmt(@src(), ui.nameOf(x), .{}, style.override(.{ .padding = .{ .w = 36 }, .font = look.body(), .gravity_y = 0.5 }));
-                dvui.labelNoFmt(@src(), x.keys, .{}, style.override(.{ .padding = .{}, .font = look.smallMono(), .gravity_x = 1, .gravity_y = 0.5 }));
-                row.deinit();
-                mi.deinit();
-                if (active) {
+                if (x.begins and !first) _ = dvui.separator(@src(), .{ .id_extra = k, .expand = .horizontal, .color_fill = look.plain(c.line), .min_size_content = .height(1), .margin = .{ .x = 8, .y = 5, .w = 8, .h = 5 } });
+                first = false;
+                if (menuRow(ui.nameOf(x), x, k)) {
                     fw.close();
                     ui.act(x.do);
                 }
             }
         }
+    }
+
+    /// Where its menu begins, if it is open.
+    fn menuName(name: []const u8, id: usize) ?dvui.Rect.Natural {
+        const c = look.c;
+        const flat = look.plain(c.panel);
+        var mi = dvui.menuItem(@src(), .{ .submenu = true }, .{ .id_extra = id, .tag = name, .background = false, .corners = .all(0), .color_fill = flat, .color_fill_hover = flat, .padding = .{ .x = look.em(12), .y = look.em(10), .w = look.em(12), .h = look.em(10) } });
+        defer mi.deinit();
+        const open = mi.activeRect();
+        if (open != null) {
+            // The flutes of the doorway in the rail, as a line.
+            const rs = mi.data().backgroundRectScale();
+            const w = rs.r.w / rs.s;
+            const h = rs.r.h / rs.s;
+            rs.rectToPhysical(.{ .y = h - 6, .w = w, .h = 6 }).fill(.{}, .{ .color = look.plain(c.chosen) });
+            var x: f32 = 4;
+            while (x < w - 2) : (x += 6) look.stroke(rs, &.{ .{ x, h - 4.5 }, .{ x, h - 1.5 } }, 1.2, c.on_chosen.opacity(0.45));
+        }
+        const focused = mi.show_active or mi.highlight;
+        look.text(@src(), name, .{ .font = look.strong(), .color = if (open != null) c.chosen else if (focused) c.ink else c.dim, .y = 0.5 });
+        return open;
+    }
+
+    fn menuRow(name: []const u8, x: *const Item, id: usize) bool {
+        const c = look.c;
+        var mi = dvui.menuItem(@src(), .{}, .{ .id_extra = id, .expand = .horizontal, .tag = x.name, .corners = .all(5), .color_fill = look.plain(c.panel), .color_fill_hover = look.plain(c.chosen), .color_text_hover = look.plain(c.on_chosen), .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 } });
+        defer mi.deinit();
+        // The colour of the row fades, and its words with it.
+        const style = mi.style();
+        const on = mi.show_active or mi.highlight;
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer row.deinit();
+        dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{ .w = 40 }, .font = look.body(), .gravity_y = 0.5, .color_text = style.color_text orelse look.plain(c.ink) });
+        dvui.labelNoFmt(@src(), x.keys, .{}, .{ .padding = .{}, .font = look.smallMono(), .gravity_x = 1, .gravity_y = 0.5, .color_text = look.plain(if (on) c.on_chosen else c.dim) });
+        return mi.activeRect() != null;
+    }
+
+    /// At the right of the bar, if the look of today found something.
+    fn newerNote(ui: *Ui, width: f32) void {
+        if (!ui.now.settings.updates) return;
+        ui.daily.begin(ui.io, ui.host.environ);
+        if (!ui.daily.ready.load(.acquire) or ui.newer.step.load(.acquire) == .installed) return;
+        var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .w = 16 }, .tag = "update note" });
+        defer right.deinit();
+        if (width > look.em(640)) look.text(@src(), std.fmt.allocPrint(ui.arena, "Tishtrya {s} is there", .{ui.daily.version}) catch "", .{ .font = look.small(), .color = look.c.dim, .pad = .{ .w = 10 } });
+        if (look.button(@src(), "Update", .{ .small = true, .tag = "update note open" })) ui.act(.update);
     }
 
     fn nameOf(ui: *const Ui, x: *const Item) []const u8 {
@@ -543,7 +611,6 @@ pub const Ui = struct {
         const w = look.em(76);
         var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .vertical, .background = true, .color_fill = look.plain(c.panel), .min_size_content = .{ .w = w, .h = 0 }, .max_size_content = .width(w), .padding = .{ .y = 10 } });
         defer column.deinit();
-        look.logo(@src(), look.em(46));
         const pages = [_]struct { tishtrya.host.Page, look.Icon, []const u8 }{ .{ .board, .board, "Board" }, .{ .waves, .waves, "Waves" }, .{ .advice, .advice, "Advice" }, .{ .terminal, .terminal, "Terminal" } };
         for (pages, 0..) |x, i| {
             const on = ui.now.page == x[0];
@@ -791,6 +858,10 @@ pub const Ui = struct {
                 ui.say("Copied: " ++ connect_command);
             },
             .keys => ui.dialog.open(ui, .keys),
+            .update => {
+                ui.newer.look(ui.io, h.environ);
+                ui.dialog.open(ui, .update);
+            },
             .about => ui.dialog.open(ui, .about),
         }
     }

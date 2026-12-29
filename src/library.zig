@@ -23,3 +23,4 @@ pub const system = @import("system.zig");
 pub const tools = @import("tools.zig");
 pub const words = @import("words.zig");
 pub const client = @import("client.zig");
+pub const update = @import("update.zig");

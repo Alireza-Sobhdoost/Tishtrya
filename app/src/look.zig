@@ -166,7 +166,7 @@ pub fn text(src: std.builtin.SourceLocation, str: []const u8, o: Text) void {
 
 /// Text of more than one line, as wide as there is room.
 pub fn paragraph(src: std.builtin.SourceLocation, str: []const u8, o: Text) void {
-    var t = dvui.textLayout(src, .{ .break_lines = true }, .{ .id_extra = o.id, .background = false, .padding = o.pad, .margin = .{}, .border = .{}, .expand = .horizontal, .font = o.font orelse body(), .color_text = plain(o.color orelse c.ink) });
+    var t = dvui.textLayout(src, .{ .break_lines = true }, .{ .id_extra = o.id, .background = false, .padding = o.pad, .margin = .{}, .border = .{}, .expand = .horizontal, .font = o.font orelse body(), .color_text = plain(o.color orelse c.ink), .tag = o.tag });
     t.addText(str, .{});
     t.deinit();
 }

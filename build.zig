@@ -29,7 +29,9 @@ pub fn build(b: *std.Build) void {
     });
 
     const facts = b.addOptions();
-    facts.addOption([:0]const u8, "version", version);
+    // tests/update.sh needs an old one.
+    const said = b.option([]const u8, "say-version", "Call itself so, for a test") orelse version;
+    facts.addOption([:0]const u8, "version", b.graph.arena.dupeZ(u8, said) catch @panic("out of memory"));
     for ([_]*std.Build.Module{ root, library }) |m| m.addOptions("facts", facts);
 
     // Files that the program carries inside itself, so that it works from any folder.

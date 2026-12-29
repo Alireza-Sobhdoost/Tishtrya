@@ -12,6 +12,7 @@ const win = struct {
     extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
     extern "kernel32" fn GetProcAddress(library: *anyopaque, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
     extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+    extern "kernel32" fn MoveFileExW(from: [*:0]const u16, to: [*:0]const u16, flags: u32) callconv(.winapi) i32;
 };
 
 /// A library that is loaded while the program runs.  std.DynLib has none for Windows.
@@ -34,6 +35,17 @@ pub const Library = struct {
 
 pub fn processId() u64 {
     return if (windows) win.GetCurrentProcessId() else @intCast(std.c.getpid());
+}
+
+/// Gives a file or folder another name, also a program that runs: std.Io.Dir.rename wants to
+/// write to it, which Windows does not allow then.
+pub fn rename(io: std.Io, arena: std.mem.Allocator, from: []const u8, to: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    if (!windows) return cwd.rename(from, cwd, to, io);
+    const replace_existing = 1;
+    const a = try std.unicode.wtf8ToWtf16LeAllocZ(arena, from);
+    const b = try std.unicode.wtf8ToWtf16LeAllocZ(arena, to);
+    if (win.MoveFileExW(a, b, replace_existing) == 0) return error.CannotMove;
 }
 
 /// The person's own folder.

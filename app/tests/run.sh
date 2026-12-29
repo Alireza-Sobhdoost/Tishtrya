@@ -10,7 +10,8 @@
 #      changes the same board,
 #   6. walks through the waves while the engine makes new ones,
 #   7. chooses signals of the parts of a design, finds them and gives them colours,
-#   8. is ended by the command line.
+#   8. looks for a newer version, which a file has instead of GitHub,
+#   9. is ended by the command line.
 # The first one also on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
 # Everything Tishtrya keeps goes to a temporary folder, not to the person's own.
 #
@@ -29,6 +30,8 @@ pictures=
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export ZIG="${ZIG:-zig}" SDL_VIDEODRIVER=offscreen XDG_CACHE_HOME="$work/cache"
+# The window looks for a newer version once a day.  Here it finds nothing, as without internet.
+export TISHTRYA_UPDATES="file://$work/nothing"
 
 (cd "$root" && "$ZIG" build -Doptimize=ReleaseFast --prefix "$work/root") &
 command_line=$!
@@ -105,6 +108,8 @@ sed 's/time <= time + 1;/time <= time + ;/' boards/good.vhd > boards/broken.vhd
 SIZE="1280 820" window boards "$root/app/tests/boards.txt" & pids+=($!)
 window waves "$root/app/tests/waves.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode compiled & pids+=($!)
 window quit "$root/app/tests/quit.txt" "$work/vga.json" --board "$board" --pins "$pins" & pids+=($!)
+echo '{"tag_name":"v9.9.9","html_url":"https://example.org/new","assets":[]}' > release.json
+TISHTRYA_UPDATES="file://$work/release.json" window update "$root/app/tests/update.txt" & pids+=($!)
 mkdir -p folders/nothing && cp -r "$root/tests/folder" folders
 cp folders/folder/rtl/lamp.vhd folders/folder/rtl/parts/lamp_types.vhd folders
 sed "s/downto count_t'high - 3/downto count_t'high - 3) xor \"1111\"/; s/\"1111\"));/\"1111\");/" folders/lamp.vhd > folders/lamp2.vhd

@@ -58,6 +58,28 @@ export PATH="$PATH:$PWD/../zig-out/bin:$PWD/zig-out/bin"      # bash, zsh, in ap
 set -gx PATH $PATH $PWD/../zig-out/bin $PWD/zig-out/bin       # fish, in app/
 ```
 
+### Get a newer version
+
+| Where | How |
+| --- | --- |
+| Window | **Help**, **Look for a newer version**. It shows what it would replace, and waits for **Update** |
+| Terminal | `tishtrya update`, or `tishtrya update --check` to only look |
+| AI agent | Ask it to look for a newer Tishtrya. It should ask you before it installs one |
+
+Each of them replaces the command line and the window, if they are older. Start the window and
+your agent again afterwards.
+
+- A download must have the SHA-256 that GitHub says, and must start on your computer. Otherwise
+  the old version stays.
+- An AppImage and `Tishtrya.app` are replaced where they are and keep their names. Packages
+  (`.deb`) go through `apt`, which asks for your password.
+- What you built from source stays: use `git pull` and build again.
+- The window looks by itself once a day, in the background, and shows a small note at the top
+  if there is something. Without internet nothing happens until the next day. To switch it off:
+  **Settings**, **New versions**, or `tishtrya settings --updates off`.
+- It uses `curl` if you have it, also through your proxy (`https_proxy`). GitHub sees your
+  address, as with every download, and nothing about you or your designs.
+
 ## 2. The window
 
 ```sh
@@ -266,6 +288,7 @@ window is open, the agent opens one.
 | `signals`, `waves` | Looks inside the design, also at the clocks before |
 | `advice` | Finds waste and probable mistakes |
 | `commands` | Everything else on the [command line](#3-the-command-line) |
+| `update` | Looks for a [newer Tishtrya](#get-a-newer-version), and installs it if you agree |
 
 - Agents without MCP can use the command line. The skills explain both.
 - `tishtrya skills --here` copies the skills only into the project in this folder.
@@ -641,4 +664,5 @@ The run itself gives the same results as always.
 | `the design uses no screen of this board` | Connect the VGA pins, for example with your `.qsf` file |
 | `two parts of the board drive the same input` | One port is connected twice |
 | `no signal called ...` | Synthesis removes signals that nothing uses. Search with `signals` |
+| `cannot reach GitHub` | `tishtrya update` needs the internet. Behind a proxy, set `https_proxy` |
 | `the design never settles` | A register triggers itself through its own clock or reset |

@@ -22,6 +22,7 @@ const nl = @import("netlist.zig");
 const client = @import("client.zig");
 const host = @import("host.zig");
 const words = @import("words.zig");
+const update = @import("update.zig");
 
 const newest = "2026-07-28";
 const older = [_][]const u8{ "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
@@ -54,6 +55,8 @@ const Tool = struct {
     /// The input, as a JSON schema.
     input: []const u8,
     only_looks: bool = false,
+    /// It talks to GitHub.
+    outside: bool = false,
 };
 
 const tools = [_]Tool{
@@ -149,6 +152,15 @@ const tools = [_]Tool{
         .input =
         \\{"type":"object","properties":{"lines":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["lines"],"additionalProperties":false}
         ,
+    },
+    .{
+        .name = "update",
+        .title = "Look for a newer Tishtrya",
+        .text = "Ask GitHub if there is a newer Tishtrya, and say which programs here are older. With install true, download it, check it and replace them: only after the person said yes, because it changes programs on their computer, and may ask for their password. This server and an open window stay the old ones until they are started again.",
+        .input =
+        \\{"type":"object","properties":{"install":{"type":"boolean","description":"true: install it, after the person agreed. Left out: only look"}},"additionalProperties":false}
+        ,
+        .outside = true,
     },
 };
 
@@ -357,7 +369,7 @@ const Server = struct {
                     try j.objectField("inputSchema");
                     try j.write(try std.json.parseFromSliceLeaky(Value, arena, t.input, .{}));
                     try j.objectField("annotations");
-                    try j.write(.{ .readOnlyHint = t.only_looks, .destructiveHint = false, .openWorldHint = false });
+                    try j.write(.{ .readOnlyHint = t.only_looks, .destructiveHint = false, .openWorldHint = t.outside });
                     try j.endObject();
                 }
                 try j.endArray();
@@ -433,7 +445,7 @@ const Server = struct {
                 const text = Json.valueAlloc(state.allocator(), .{
                     .jsonrpc = "2.0",
                     .method = "notifications/progress",
-                    .params = .{ .progressToken = token, .progress = @as(i64, @intCast(@divTrunc(ms, 1000))), .message = if (c.runs) "the design runs" else "building" },
+                    .params = .{ .progressToken = token, .progress = @as(i64, @intCast(@divTrunc(ms, 1000))), .message = if (c.runs) "the design runs" else if (std.mem.eql(u8, c.name, "update")) "downloading" else "building" },
                 }, .{}) catch continue;
                 s.send(text);
                 s.send("\n");
@@ -492,7 +504,7 @@ const Server = struct {
     /// The input of a tool becomes words of the command line.
     fn carryOut(s: *Server, c: *Call, r: *Result, problem: *nl.Problem) !void {
         const arena = r.arena;
-        const Which = enum { open, new_project, build, state, run, press, picture, signals, waves, advice, commands };
+        const Which = enum { open, new_project, build, state, run, press, picture, signals, waves, advice, commands, update };
         var line: Line = .{ .arena = arena, .input = &c.input, .problem = problem };
         switch (std.meta.stringToEnum(Which, c.name).?) {
             .open => {
@@ -559,6 +571,18 @@ const Server = struct {
                 for ([_][]const u8{ "before", "after" }) |k| try line.option(k);
             },
             .advice => try line.add("advice"),
+            .update => {
+                var u: update.Updater = .{ .io = s.io, .arena = arena, .environ = s.environ, .self = .cli, .problem = problem };
+                const found = try u.look();
+                const w = &r.text.writer;
+                try w.writeAll(try update.describe(arena, &found));
+                if (found.old.len == 0) return;
+                const install = line.given("install") orelse Value{ .bool = false };
+                if (install != .bool) return line.wrong("install", "true or false");
+                if (!install.bool) return w.writeAll("Ask the person if you should install it. Then: update with install true\n");
+                try w.writeAll(try u.install(&found));
+                return w.writeAll("Say to the person: start your agent again, and the window if it is open, to use the new version\n");
+            },
             .commands => {
                 const lines = try line.list("lines");
                 for (lines, 0..) |x, i| {
@@ -748,6 +772,7 @@ pub fn run(io: std.Io, gpa: Allocator, environ: *const std.process.Environ.Map, 
     for (args) |a| if (std.mem.eql(u8, a, "--no-window")) {
         s.windowed = false;
     };
+    update.tidy(io, s.connection_arena.allocator());
     (try std.Thread.spawn(.{}, Server.work, .{&s})).detach();
     (try std.Thread.spawn(.{}, Server.watch, .{&s})).detach();
     s.read() catch {};
@@ -760,7 +785,16 @@ pub fn run(io: std.Io, gpa: Allocator, environ: *const std.process.Environ.Map, 
     };
     s.wake.signal(s.io);
     s.lock.unlock(s.io);
-    io.sleep(.fromSeconds(2), .awake) catch {};
+    // work() ends the program after the last call.  A build that hangs does not keep it
+    // alive, but an update is not left half done.
+    while (true) {
+        io.sleep(.fromSeconds(2), .awake) catch {};
+        s.lock.lockUncancelable(s.io);
+        const updates = if (s.current) |c| std.mem.eql(u8, c.name, "update") else false;
+        s.lock.unlock(s.io);
+        // The other threads still use what is here, so this does not return.
+        if (!updates) std.process.exit(0);
+    }
 }
 
 test "the inputs of all tools are JSON schemas" {

@@ -88,6 +88,7 @@ const Fields = struct {
     yosys: ?[]const u8 = null,
     zig: ?[]const u8 = null,
     agent_may_press: ?bool = null,
+    updates: ?bool = null,
     automatic: bool = false,
     /// The design stands still at clock 0 at first.
     paused: bool = false,
@@ -634,6 +635,7 @@ pub const Host = struct {
         if (f.light) |x| h.settings.light = x;
         if (f.sizes) |x| h.settings.sizes = x;
         if (f.agent_may_press) |x| h.settings.agent_may_press = x;
+        if (f.updates) |x| h.settings.updates = x;
         if (f.editor) |x| h.settings.editor = try h.gpa.dupe(u8, x);
         // "auto" is the first one, and a GPU is only named to be used.
         if (f.gpu) |x| h.settings.gpu = if (std.mem.eql(u8, x, "auto")) "" else try h.gpa.dupe(u8, x);

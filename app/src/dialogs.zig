@@ -11,7 +11,7 @@ const window = @import("window.zig");
 const Ui = window.Ui;
 const Example = tishtrya.template.Example;
 
-pub const Kind = enum { none, new, entity, boards, import, new_board, settings, keys, about };
+pub const Kind = enum { none, new, entity, boards, import, new_board, settings, keys, update, about };
 
 pub const State = struct {
     kind: Kind = .none,
@@ -407,6 +407,7 @@ pub fn show(ui: *Ui) void {
         .new_board => "A board without a pin file",
         .settings => "Settings",
         .keys => "Keyboard shortcuts",
+        .update => "A newer version",
         .about => "About Tishtrya",
     };
     const all = dvui.windowRect();
@@ -455,6 +456,7 @@ pub fn show(ui: *Ui) void {
             .new_board => newBoard(ui, s),
             .settings => settings(ui, s),
             .keys => keys(ui),
+            .update => update(ui, s, &open),
             .about => about(),
         }
         if (s.problem.len != 0) look.paragraph(@src(), s.problem, .{ .color = look.c.chosen, .pad = .{ .y = 10 }, .tag = "problem" });
@@ -877,6 +879,11 @@ fn settings(ui: *Ui, s: *State) void {
         }
     }
     {
+        const f = Field.init("New versions", 8);
+        defer f.deinit();
+        if (choice(&.{ "look once a day", "only when I ask" }, if (now.updates) 0 else 1, "updates")) |i| h.later(.{ .do = "settings", .updates = i == 0 });
+    }
+    {
         const f = Field.init("An agent may", 4);
         defer f.deinit();
         if (choice(&.{ "only look", "press and change" }, if (now.agent_may_press) 1 else 0, "agent may")) |i| h.later(.{ .do = "settings", .agent_may_press = i == 1 });
@@ -908,8 +915,59 @@ fn key(name: []const u8, which: []const u8, id: usize) void {
     look.text(@src(), which, .{ .font = look.smallMono(), .color = look.c.dim, .x = 1 });
 }
 
+fn update(ui: *Ui, s: *State, open: *bool) void {
+    const n = &ui.newer;
+    const c = look.c;
+    const step = n.step.load(.acquire);
+    switch (step) {
+        .nothing => return,
+        .looking, .installing => {
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .tag = "update waits" });
+            defer row.deinit();
+            dvui.spinner(@src(), .{ .min_size_content = .all(20), .gravity_y = 0.5, .color_text = look.plain(c.chosen) });
+            look.text(@src(), if (step == .looking) "Asking GitHub for the newest version" else "Downloading and installing. You can go on with your work", .{ .pad = .{ .x = 10 } });
+            return;
+        },
+        .failed => {
+            look.paragraph(@src(), n.problem.text, .{ .color = c.chosen, .tag = "update failed" });
+            var row = end();
+            defer row.deinit();
+            if (look.button(@src(), "Try again", .{ .chosen = true, .tag = "update look" })) n.look(ui.io, ui.host.environ);
+        },
+        .looked => {
+            const f = &n.found;
+            const text = tishtrya.update.describe(ui.arena, f) catch "";
+            if (f.old.len == 0) return look.paragraph(@src(), text, .{ .tag = "update none" });
+            look.text(@src(), std.fmt.allocPrint(ui.arena, "Tishtrya {s} is there. You have {s}.", .{ f.newest, tishtrya.system.version }) catch "", .{ .font = look.strong(), .tag = "update there" });
+            look.text(@src(), "It replaces:", .{ .color = c.dim, .pad = .{ .y = 10, .h = 3 } });
+            for (f.old, 0..) |p, i| look.paragraph(@src(), short(ui, p.path), .{ .id = i, .font = look.smallMono() });
+            var row = end();
+            defer row.deinit();
+            if (f.page.len != 0) {
+                if (look.button(@src(), "What is new", .{ .tag = "update page" })) _ = dvui.openURL(.{ .url = f.page });
+                _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+            }
+            if (look.button(@src(), "Update", .{ .chosen = true, .tag = "update install" })) n.install(ui.io, ui.host.environ);
+        },
+        .installed => {
+            look.paragraph(@src(), n.said, .{ .tag = "update done" });
+            look.paragraph(@src(), "This window is still the old one. Open it again to use the new one.", .{ .color = c.dim, .pad = .{ .y = 8 } });
+            var row = end();
+            defer row.deinit();
+            if (look.button(@src(), "Later", .{ .tag = "update later" })) open.* = false;
+            _ = dvui.spacer(@src(), .{ .min_size_content = .width(8) });
+            if (look.button(@src(), "Open it again", .{ .chosen = true, .tag = "update again" })) {
+                ui.again = true;
+                ui.leave = true;
+            }
+        },
+    }
+    _ = s;
+}
+
 fn about() void {
     look.logo(@src(), look.em(110));
     look.paragraph(@src(), "Tishtrya runs your VHDL on a virtual board, as fast as a real one.\n\nIn old Iran, Tishtrya is the star Sirius, who brings the rain. GHDL and Yosys read the VHDL, and your graphics card or processor does the work.", .{ .pad = .{ .y = 14, .h = 8 } });
+    look.text(@src(), "Version " ++ tishtrya.system.version, .{ .font = look.strong(), .pad = .{ .h = 8 } });
     look.paragraph(@src(), "The letters are Fira Sans and Fira Mono, under the SIL Open Font License.", .{ .color = look.c.dim });
 }

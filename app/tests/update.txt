@@ -1,0 +1,38 @@
+# Looks for a newer version, with a file that says what GitHub would say.  The release in it
+# has no files, so nothing is installed.
+wait 2500
+# It looked by itself.
+expect widget update note
+shot note.png
+click update note open
+wait 1500
+expect widget update there
+shot there.png
+click update install
+wait 1000
+expect widget update failed
+shot failed.png
+click update look
+wait 1500
+expect widget update install
+click dialog close
+expect gone dialog
+key Ctrl+,
+wait 300
+shot settings.png
+click updates only when I ask
+wait 300
+key escape
+expect gone update note
+cli settings --updates on
+wait 300
+expect widget update note
+cli settings --updates off
+wait 300
+expect gone update note
+# Only when asked, that is here.
+click Help
+shot help.png
+click Look for a newer version
+wait 1500
+expect widget update there

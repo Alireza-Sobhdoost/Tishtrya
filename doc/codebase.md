@@ -64,6 +64,7 @@ Tishtrya/
 │   ├── project.zig       projects, added boards, settings
 │   ├── vhdl.zig          which VHDL files and which entity belong together
 │   ├── tools.zig         where GHDL, Yosys and Zig are
+│   ├── update.zig        looks for a newer version and installs it
 │   ├── system.zig        what differs between operating systems
 │   ├── template.zig      the first design of a new project
 │   ├── advice.zig        what could be better in a design
@@ -78,6 +79,7 @@ Tishtrya/
 │   │   ├── dock.zig      waves, advice and terminal
 │   │   ├── signals.zig   the parts and signals beside the waves
 │   │   ├── dialogs.zig   new project, boards, settings, shortcuts
+│   │   ├── newer.zig     looks for a newer version, beside the window
 │   │   ├── look.zig      colours, fonts, shapes
 │   │   ├── files.zig     file window, dropped files, clipboard, editor
 │   │   ├── trouble.zig   the message when the window cannot go on
@@ -90,6 +92,7 @@ Tishtrya/
 ├── tests/
 │   ├── run.sh            all tests
 │   ├── download.sh       tries a finished program, on the system it is made for
+│   ├── update.sh         lets an old program replace itself, with the files of a release
 │   ├── netlist_tb.v      drives a netlist in Icarus Verilog
 │   ├── cells.sh          writes a design with every kind of cell
 │   ├── cells_tb.sh       writes its test bench
@@ -217,7 +220,8 @@ Tishtrya/
 | `src/project.zig` | Zig | Projects, what a folder contains, which files changed since the last build, boards that the user added, settings, and the list of the last projects |
 | `src/vhdl.zig` | Zig | Reads the names in VHDL files: which entity is the whole design, which files it needs, whether it asks for 0 or 1 at a port, the ports of an entity, and edges that never happen |
 | `src/tools.zig` | Zig | Finds GHDL, Yosys and Zig: where the person chose them in the settings, in `tools/` next to the program (our installer), or on `PATH` |
-| `src/system.zig` | Zig | Loading a library, the number of the process and the person's folder, on Linux, macOS and Windows |
+| `src/update.zig` | Zig | `tishtrya update`, for the window and agents too: asks GitHub, checks and tries what it downloads, and replaces what is old. See [below](#how-updatezig-replaces-a-program-that-runs) |
+| `src/system.zig` | Zig | Loading a library, renaming a program that runs, the number of the process and the person's folder, on Linux, macOS and Windows |
 | `src/template.zig` | Zig | Writes the first VHDL of a new project, for any board, and a board without a pin file |
 | `src/advice.zig` | Zig | Turns what GHDL and Yosys said, and the netlist, into advice |
 | `src/library.zig` | Zig | Names the files above that `app/` may use |
@@ -415,7 +419,7 @@ socket. The tests use them.
        ◄── text and pictures ──────────────────┴──────────── answer ◄── Host ◄── JSON ┘
 ```
 
-It has no knowledge of its own: 11 tools, which all become words of the command line. So an
+It has no knowledge of its own: 12 tools. All but `update` become words of the command line. So an
 agent can do what a person can, and the person sees it in the window and in its log.
 
 | Question | Answer |
@@ -425,6 +429,27 @@ agent can do what a person can, and the person sees it in the window and in its 
 | Same steps, same result? | Yes. Designs that an agent opens or builds stand still at clock 0 until it runs them |
 | A run takes very long? | After 25 s a second connection sends `pause`, and the answer says how far it got. The same when the agent takes a call back |
 | May it press buttons? | Yes, until the person clicks "only let it look" in the window |
+
+### How `update.zig` replaces a program that runs
+
+```
+ GitHub ──newest release──► look() ──► what is older here? ──► person says yes ──► install()
+                                                                                      │
+    download ──► right SHA-256? ──► does it start, and is it that version? ──► take the place
+        └───────────────── any mistake: the old one was not touched ──────────────────┘
+```
+
+| It came as | It is replaced by |
+| --- | --- |
+| A file from `.tar.gz` or `.zip`, or an AppImage | The new file, renamed to the old name. Windows does not replace a program that runs, so that one first gets the name `*.old-NUMBER`, and is deleted at the next start |
+| `Tishtrya.app` | The new folder |
+| A Debian package | `apt-get install`, with `sudo` in a terminal and `pkexec` elsewhere |
+| Built from source (it is in `zig-out`) | Nothing |
+
+New files wait in a folder next to the old ones, so that the last step is only a rename.
+`daily()` is the look of the window by itself. `newest.zon` has the time and the answer; the
+time is written before GitHub is asked, so a computer without internet tries once a day too.
+`TISHTRYA_UPDATES` names another place that answers like GitHub, also a file. The tests use it.
 
 ### How `history.zig` looks back
 
@@ -477,7 +502,8 @@ the design never waits for the drawing.
 | `src/parts.zig` | Zig | The page of the board: screen, digits, lights, switches, buttons, and what the chosen one is connected to |
 | `src/dock.zig` | Zig | Below the board: waves with their colours, advice, terminal |
 | `src/signals.zig` | Zig | Beside the waves: makes a tree of parts from the names of the signals (`u_cpu.u_alu.sum`), and searches in it. The chosen signals and their colours are kept by `player.zig`, so that the command line changes the same ones |
-| `src/dialogs.zig` | Zig | New project, the page before a design opens (its top entity, and its board as a table), list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
+| `src/newer.zig` | Zig | Looks for a newer version and installs it in its own thread, with `src/update.zig` of Tishtrya, so that the window goes on. Also the look once a day |
+| `src/dialogs.zig` | Zig | New project, the page before a design opens (its top entity, and its board as a table), list of boards, a board from a pin file or from scratch, settings, shortcuts, a newer version, about |
 | `src/look.zig` | Zig | Colours of both themes, fonts, line drawings. Gold is what is chosen, turquoise is a live signal |
 | `src/trouble.zig` | Zig | Says why the window cannot go on, in a message box, and keeps `window.log` on Windows, where no terminal shows it |
 | `src/files.zig` | Zig | File window, dropped files, clipboard, the editor of the user, pictures of the window, the entry with the icon on Linux |
@@ -495,6 +521,7 @@ the design never waits for the drawing.
 | in `run.sh` | The real speed on a slower board, no board, and a broken file |
 | `waves.txt` | Walks through the waves while the engine makes new ones |
 | `signals.txt` | The parts and their signals, the search, colours, the same from the command line, and that all of it stays after building again. Uses `tests/folder/` |
+| `update.txt` | The note about a newer version, looking for one, an installation that fails, and the setting |
 | `quit.txt` | `tishtrya quit` ends the window |
 
 To look for mistakes with memory, give `app/tests/run.sh` other flags. Do it after a change
@@ -518,7 +545,7 @@ CHECK_FLAGS="-Doptimize=ReleaseSafe -Dcheck-threads" app/tests/run.sh    # finds
                      │  with both programs into the installer for Windows; also a light one
                      ├─ two Macs: Tishtrya.app, because SDL needs files of Apple
                      ├─ tests/download.sh with the finished files on Linux, Linux on ARM,
-                     │  Windows and both Macs
+                     │  Windows and both Macs, and tests/update.sh: an old one replaces itself
                      └─ a draft of the release, which a person reads and publishes
 ```
 

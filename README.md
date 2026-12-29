@@ -84,6 +84,11 @@ needed: no CUDA, no C compiler, no tools of an FPGA maker.
 The programs are not signed by Apple or Microsoft, so Windows and macOS warn at the first
 start. Linux is what we use every day; Windows, macOS and ARM are only tested automatically.
 
+**Updates**: the window looks once a day for a newer version and says so at the top; it installs
+nothing until you click **Update**. In a terminal it is `tishtrya update`. Both replace the
+window and the command line. [More about it](doc/usage.md#get-a-newer-version). Versions before
+0.1.3 cannot do this yet: download the new one once.
+
 ## Quick start
 
 1. Install Tishtrya and, if your download does not bring them, the
@@ -160,6 +165,7 @@ them take it in this form:
 | `signals`, `waves` | Finds and reads signals, also at the clocks before |
 | `advice` | Finds waste and probable mistakes |
 | `commands` | Everything else on the command line |
+| `update` | Looks for a newer Tishtrya, and installs it if you agree |
 
 To let agents only look and not press: `tishtrya settings --agent look`. More is in the
 [guide for agents](doc/usage.md#5-ai-agents).

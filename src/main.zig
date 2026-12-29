@@ -11,6 +11,7 @@
 //!   tishtrya netlist TOP OUT.json FILE.vhd...
 //!   tishtrya gpus
 //!   tishtrya host
+//!   tishtrya update
 //!   tishtrya open|press|run|waves|...    see words.zig
 const std = @import("std");
 const netlist = @import("netlist.zig");
@@ -27,6 +28,7 @@ const host = @import("host.zig");
 const words = @import("words.zig");
 const mcp = @import("mcp.zig");
 const skills = @import("skills.zig");
+const update = @import("update.zig");
 const vulkan = @import("vulkan.zig");
 const Engine = @import("engine.zig").Engine;
 
@@ -34,6 +36,7 @@ const Engine = @import("engine.zig").Engine;
 const short = "usage: tishtrya COMMAND ...\n\n" ++ words.usage ++
     \\
     \\For AI agents: tishtrya mcp (the board as an MCP server), tishtrya skills (guides).
+    \\To get the newest version: tishtrya update, or with --check only look for it.
     \\"tishtrya help files" shows the commands that work with files, without an open board.
     \\
 ;
@@ -69,7 +72,9 @@ const usage =
     \\
 ++ mcp.usage ++
     \\
-++ skills.usage;
+++ skills.usage ++
+    \\
+++ update.usage;
 
 const Command = enum { report, board, run, serve, import, unread, prove, netlist };
 
@@ -112,6 +117,11 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (std.mem.eql(u8, args[1], "skills")) return skills.run(init.io, arena, init.environ_map, args[2..]);
+    if (std.mem.eql(u8, args[1], "update")) return update.run(init.io, arena, init.environ_map, args[2..], &problem) catch |e| {
+        if (e != error.BadNetlist) return e;
+        std.debug.print("tishtrya: {s}\n", .{problem.text});
+        return 1;
+    };
     if (isForOpenBoard(args)) return client.run(init.io, arena, init.environ_map, @ptrCast(args[1..]), &problem) catch |e| {
         if (e != error.BadNetlist) return e;
         std.debug.print("tishtrya: {s}\n", .{problem.text});
@@ -262,6 +272,8 @@ test {
     _ = @import("advice.zig");
     _ = @import("template.zig");
     _ = words;
+    std.testing.refAllDecls(update.Updater);
+    _ = update;
     std.testing.refAllDecls(client);
     std.testing.refAllDecls(host.Host);
     _ = @import("project.zig");

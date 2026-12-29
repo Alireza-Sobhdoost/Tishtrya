@@ -20,6 +20,8 @@ cp "$root/bench/designs/vga.pins.zon" "$work/pins.zon"
 cd "$work"
 # Relative paths and names without /, because Windows and its shell write paths differently.
 export TISHTRYA_HOME=home TISHTRYA_PROJECTS=made TISHTRYA_SOCKET=socket
+# The window must not ask GitHub here.
+export TISHTRYA_UPDATES=file:///nothing
 trap '"$program" quit > /dev/null 2>&1 || true; cd /; rm -rf "$work" || true' EXIT
 
 version=$(sed -n 's/^ *\.version = "\(.*\)",/\1/p' "$root/build.zig.zon")

@@ -58,6 +58,7 @@ pub const usage =
     \\  recording FILE.jsonl | advice | log
     \\  show board|waves|advice|terminal [screen|buttons|switches|lights|digits|clock|design]
     \\  theme light|dark | settings [--agent look|press] [--editor E] [--mode M] [--gpu G]
+    \\  settings --updates on|off      if the window looks for a newer version once a day
     \\  settings --ghdl FOLDER         where GHDL is, if not on PATH; also --yosys, --zig.
     \\                                 With auto it is the one on PATH again
     \\  tools                          which GHDL, Yosys and Zig are used
@@ -380,11 +381,14 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
         .settings => settings: {
             const agent = w.option("agent");
             if (agent) |a| if (!std.mem.eql(u8, a, "look") and !std.mem.eql(u8, a, "press")) return w.fail("--agent look or --agent press?", .{});
+            const updates = w.option("updates");
+            if (updates) |x| if (!std.mem.eql(u8, x, "on") and !std.mem.eql(u8, x, "off")) return w.fail("--updates on or --updates off?", .{});
             const mode = w.option("mode");
             const automatic = if (mode) |m| std.mem.eql(u8, m, "auto") else false;
             break :settings try w.json(.{
                 .do = "settings",
                 .agent_may_press = if (agent) |a| std.mem.eql(u8, a, "press") else null,
+                .updates = if (updates) |x| std.mem.eql(u8, x, "on") else null,
                 .editor = w.option("editor"),
                 .gpu = w.option("gpu"),
                 .ghdl = try w.tool("ghdl"),
@@ -743,6 +747,7 @@ test "words become commands" {
         .{ "signals ^u_.*state$ --regex", "{\"do\":\"signals\",\"match\":\"^u_.*state$\",\"regex\":true}" },
         .{ "watch a --add --colour red", "{\"do\":\"watch\",\"signals\":[\"a\"],\"add\":true,\"remove\":false,\"colour\":\"red\"}" },
         .{ "board use de0-cv", "{\"do\":\"use_board\",\"name\":\"de0-cv\"}" },
+        .{ "settings --updates off", "{\"do\":\"settings\",\"updates\":false,\"automatic\":false}" },
         .{ "settings --agent press", "{\"do\":\"settings\",\"agent_may_press\":true,\"automatic\":false}" },
     };
     for (cases) |c| {

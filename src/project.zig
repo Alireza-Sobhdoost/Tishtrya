@@ -143,7 +143,10 @@ const Seen = struct {
     const One = struct { file: []const u8, hash: u64, design: bool };
 };
 
-pub const Settings = struct { light: bool = false, agent_may_press: bool = true, editor: []const u8 = "", mode: ?Mode = null, gpu: []const u8 = "", sizes: f32 = 1, tools: tools.Chosen = .{} };
+pub const Settings = struct { light: bool = false, agent_may_press: bool = true, updates: bool = true, editor: []const u8 = "", mode: ?Mode = null, gpu: []const u8 = "", sizes: f32 = 1, tools: tools.Chosen = .{} };
+
+/// What GitHub said last, for the window, which asks at most once a day.
+pub const Newest = struct { time: i64 = 0, version: []const u8 = "" };
 
 pub const BoardInfo = struct {
     id: []const u8,
@@ -191,6 +194,13 @@ pub const Place = struct {
     }
     pub fn saveSettings(p: *const Place, arena: Allocator, s: Settings) !void {
         try p.writeZon(arena, "settings.zon", s);
+    }
+
+    pub fn newest(p: *const Place, arena: Allocator) Newest {
+        return p.readZon(Newest, arena, "newest.zon", .{});
+    }
+    pub fn saveNewest(p: *const Place, arena: Allocator, n: Newest) !void {
+        try p.writeZon(arena, "newest.zon", n);
     }
 
     /// The last one first.  Projects that are gone are left out.
