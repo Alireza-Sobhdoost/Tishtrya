@@ -1,11 +1,17 @@
-<p align="center"><img src="assets/logo.svg" width="160" alt="Tishtrya logo"></p>
+<p align="center"><img src="assets/logo.svg" width="140" alt="Tishtrya logo"></p>
 
-# Tishtrya
+<h1 align="center">Tishtrya</h1>
 
 <p align="center">
-  <a href="#roadmap"><img src="https://img.shields.io/badge/status-under%20development-FFC24A" alt="Status: under development"></a>
+  <b>A virtual FPGA board.</b> Write VHDL and play with it at once, without hardware.<br>
+  For you in a window, for scripts on the command line, and for AI agents over MCP.
+</p>
+
+<p align="center">
+  <a href="#status"><img src="https://img.shields.io/badge/status-beta-FFC24A" alt="Status: beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-35D6CF" alt="License: Apache 2.0"></a>
-  <a href="#goals"><img src="https://img.shields.io/badge/topic-FPGA%20simulation-1F3BDB" alt="Topic: FPGA simulation"></a>
+  <a href="#download"><img src="https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows%20%7C%20macOS-1F3BDB" alt="Runs on Linux, Windows and macOS"></a>
+  <a href="#ai-agents-mcp"><img src="https://img.shields.io/badge/AI%20agents-MCP-8A63D2" alt="AI agents: MCP"></a>
 </p>
 
 <p align="center">
@@ -13,53 +19,41 @@
   <a href="https://github.com/YosysHQ/yosys"><img src="https://img.shields.io/badge/Yosys-synthesis-3F6FB5?logo=data:image%2Fpng;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAMAAABF0y%2BmAAAAJFBMVEUAAADaMo%2FZM5B5aa5JcLZOfLpsy9aLZ6pblMPPQpdincWXkLt%2B%2B3iLAAAAAXRSTlMAQObYZgAAAI1JREFUKM%2Bl0ksSAyEIBFA%2BiqO5%2F30TxyEKEjfpjYtXTWkJQA%2FCIRQo60m7ctLiJ%2BwwrUjeDKIdqog3jsHMWrRIWURKKSJXmvhYFcWh%2FyKeEBaU1kKkl2jS%2FpRaa%2Fc2XmIvpOXHkrcd8YTHsf2vf%2BMyOMCpEX41RNUFzWJYzH55F%2FS7eJcHZojCfYFm6w3ZTwevTZXdbQAAAABJRU5ErkJggg%3D%3D" alt="Yosys"></a>
   <a href="https://www.vulkan.org"><img src="https://img.shields.io/badge/Vulkan-GPU%20engine-A41E22?logo=vulkan&amp;logoColor=white" alt="Vulkan"></a>
   <a href="https://developer.nvidia.com/cuda-zone"><img src="https://img.shields.io/badge/CUDA-GPU%20engine-76B900?logo=nvidia&amp;logoColor=white" alt="CUDA"></a>
-  <a href="https://isocpp.org"><img src="https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus&amp;logoColor=white" alt="C++"></a>
   <a href="https://ziglang.org"><img src="https://img.shields.io/badge/Zig-F7A41D?logo=zig&amp;logoColor=white" alt="Zig"></a>
 </p>
 
-A GPU-accelerated virtual FPGA board: write VHDL, watch it run on virtual
-hardware (VGA, audio, buttons), then check it against a real board.
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#ai-agents-mcp">AI agents</a> ·
+  <a href="doc/usage.md">User guide</a> ·
+  <a href="#roadmap">Roadmap</a>
+</p>
 
-**Status: under development.** Open your VHDL files and play with them on a virtual
-board, in a window or from the command line, or let an AI agent do it. Every clock is the same as in GHDL. Large
-games run at the speed of the real board on a graphics card. The check against a real board
-is not there yet.
+![Butterfly-Escape, a game in VHDL, in the window of Tishtrya: the screen, digits, lights and buttons of the board, and below them signals from inside the design as coloured waves](assets/window.png)
 
-[**How to use it**](doc/usage.md): make a project, or open your own VHDL.
+## What it does
 
-## Why Tishtrya exists
+- **A whole board on your screen**: VGA picture, buttons, switches, lights and seven-segment
+  digits. It comes with the Terasic DE0-CV, and makes other boards from the pin file of your
+  project (Quartus, Vivado, ISE, Lattice, iCE40).
+- **Exact**: your design runs after real synthesis. The tests compare it with GHDL on every
+  clock.
+- **Fast**: it runs on all processor cores or on a graphics card (NVIDIA, AMD, Intel).
+  Butterfly-Escape, the game in the picture, runs at the 50 MHz of its board on an RTX 4060
+  Laptop. [Not every design does](#limits).
+- **Nothing is hidden**: stop at any clock, go back in time, and see any signal of any entity
+  as a wave. Find signals with regular expressions.
+- **Advice**: latches, logic that feeds itself, signals that nobody reads and parts that
+  never run, with file and line.
+- **One board for everybody**: the window, the command line and an AI agent use the same
+  board at the same time. You see live what the agent does.
 
-**A project without a board.** My friend Ashkan and I were building
-[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL), a game in VHDL. We
-lived in different cities, and I had the only board. Then the internet in Iran was cut off.
-We could not even hold a video call. We sent code and photos of the monitor to each other
-over the messengers and sites that still worked, such as Bale and Quera. Every small change
-meant waiting for a photo. Ashkan tried to write a program that draws the VGA picture of
-the code. It ran into many problems and was too slow to use. That program is where the
-idea of Tishtrya comes from: nobody should need the board, or the internet, to see what
-their hardware does.
+## Status
 
-**A closed world.** FPGA boards are expensive, and most of the tools for them are closed.
-What happens between your code and the chip is hard to see and hard to learn. I believe
-this is one reason why hardware design does not have the open community that software has.
-Open projects such as GHDL and Yosys are changing that, and Tishtrya wants to help.
-
-**Code that is more than "it works on my board".** More and more code is written quickly,
-with AI. It may work on one Spartan or Cyclone and still be messy. Tishtrya runs the design
-after real synthesis and says what is wrong with it: latches, logic that feeds itself,
-signals that nobody reads, parts that never run. A design that is clean here should be
-easier to move to any board. That is the goal; the comparison with real boards is still to
-come.
-
-These are the first versions. There is enough here to use, and much left to do.
-
-*Alireza Sobhdoost*
-
-## Name
-
-Tishtrya (تیشتر) is the yazata of the star Sirius in the Avesta. He loses his
-first battle against the drought demon for lack of worship, then wins once he
-is honoured, and the rains return.
+**Beta.** Everything above works, and is tested automatically on Linux, Windows and macOS.
+Commands and files may still change before version 1.0. Not there yet: sound, and the
+comparison with a real board. AMD graphics cards are supported, but not tested on real ones.
 
 ## Download
 
@@ -90,84 +84,85 @@ needed: no CUDA, no C compiler, no tools of an FPGA maker.
 The programs are not signed by Apple or Microsoft, so Windows and macOS warn at the first
 start. Linux is what we use every day; Windows, macOS and ARM are only tested automatically.
 
-**For AI agents**, after installing it, in Claude Code:
+## Quick start
+
+1. Install Tishtrya and, if your download does not bring them, the
+   [synthesis tools](#installing-the-synthesis-tools).
+2. Start the window, and choose **New project**. It has a small design that already works.
+   Or open the folder with your own VHDL:
+
+   ```sh
+   tishtrya-window my-game/
+   ```
+
+3. Press the buttons with the mouse or the number keys. `Space` stops the board, and
+   `Ctrl+2` shows the waves.
+
+The same board from a terminal:
+
+```sh
+tishtrya press KEY1 --for 200ms          # press a button
+tishtrya until lives=0 --within 5s       # run until something happens
+tishtrya waves lives --before 40         # what happened before that?
+tishtrya picture screen.png              # save the screen
+```
+
+Everything else is in the [user guide](doc/usage.md).
+
+## AI agents (MCP)
+
+With Tishtrya, an AI agent can write VHDL, build it, press the buttons, look at the screen and
+read every signal. So it can test its own hardware instead of guessing.
+
+**1. Install Tishtrya** as [above](#download). The agent starts the command `tishtrya`, so it
+must be on your `PATH`. The `.deb` and the installer for Windows do that. To check it:
+
+```sh
+tishtrya tools
+```
+
+**2. Connect your agent.**
+
+*Claude Code*: type this in it. It brings the MCP server and the skills.
 
 ```
 /plugin install tishtrya --marketplace Alireza-Sobhdoost/Tishtrya
 ```
 
-That brings the MCP server and the skills. [Codex, opencode and others](doc/usage.md#5-ai-agents)
-need one command each.
+*Codex* and *opencode*, in a terminal:
 
-## Goals
+```sh
+codex mcp add tishtrya -- tishtrya mcp
+opencode mcp add tishtrya -- tishtrya mcp
+tishtrya skills                              # teaches agents how to use it, once
+```
 
-- Make writing and debugging VHDL a better experience.
-- Grow an open community in a field dominated by closed tools.
-- Let AI agents observe everything a person can: signals, frames, audio, UI.
+*Any other program with MCP* needs the command `tishtrya` with the argument `mcp`. Many of
+them take it in this form:
 
-## The guinea pig
+```json
+{
+  "mcpServers": {
+    "tishtrya": { "command": "tishtrya", "args": ["mcp"] }
+  }
+}
+```
 
-[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL) is the test
-subject of this project: a complete game in VHDL with a VGA screen, made for the
-Terasic DE0-CV board. New features are tried on it, and most speeds in the docs
-are measured with it. Tishtrya itself is general and contains nothing made only
-for this game.
+**3. Ask for something**, and watch it in the window:
 
-## Planned stack
+> Make a game where I catch falling stars, and test it.
 
-| Part | Technology |
+| Tool | What the agent does with it |
 |---|---|
-| VHDL frontend and CPU reference | GHDL |
-| Synthesis: DSP and block RAM mapping, Verilog later | Yosys |
-| Place and route for the real board | nextpnr, Project Trellis |
-| Core, CLI, CPU engine, peripheral models | Zig |
-| GPU engine | Vulkan with SPIR-V for every GPU; CUDA for NVIDIA |
-| GUI | Zig, with SDL3 and DVUI |
-| Tests | Zig and shell scripts, checked against GHDL and Icarus Verilog |
+| `new_project`, `open`, `build` | Starts, and builds again. Mistakes come with file and line |
+| `run`, `press` | Runs an exact time or until something happens, and uses the buttons |
+| `picture`, `state` | Sees the screen, the window, lights and digits |
+| `signals`, `waves` | Finds and reads signals, also at the clocks before |
+| `advice` | Finds waste and probable mistakes |
+| `commands` | Everything else on the command line |
 
-C++ is used only where another tool forces it.
-
-The GUI and agents use the same commands.
-
-## Roadmap
-
-| Phase | Result | State |
-|---|---|---|
-| 0 | Benchmark: the speeds to beat | done |
-| 1 | Netlist loader and CPU/GPU split report | done |
-| 2 | CPU engine that matches GHDL on every clock | done |
-| 3 | First live view: screen, buttons, interface for agents | done |
-| 4 | GPU engine | nearly done: runs live in the window at the speed of the board |
-| 5 | Comparison with a real FPGA board | waits for a board |
-| 6 | Full app: projects, boards, waveforms, a window and a command line for the same board; MCP and skills for AI agents | done |
-| | Downloads for Linux, Windows and macOS, made and tested automatically | ready for the first release |
-| 7 | AMD and integrated GPUs | done; tested on NVIDIA and Intel, not yet on AMD hardware |
-| 8 | Faster synthesis: all CPU cores first, then the GPU | |
-
-The plan and the reasons behind it are in [doc/roadmap.md](doc/roadmap.md).
-Smaller ideas and open problems are in [TODO.md](TODO.md).
-
-Related papers and their code are listed in
-[doc/previous-work/list.md](doc/previous-work/list.md).
-
-## Target board
-
-The first real board is the
-[iCESugar-Pro](https://github.com/wuxx/icesugar-pro), which open tools fully
-support. It will be used to check the engine against hardware and as the
-benchmark target.
-
-| Resource | iCESugar-Pro, 25F version |
-|---|---|
-| FPGA | Lattice ECP5 LFE5U-25F-6BG256C |
-| LUTs | 24K |
-| 18x18 multipliers (DSP) | 28 |
-| Block RAM | 56 x 18 Kb |
-| SDRAM | 32 MB |
-| Clock | 25 MHz, pin P6 |
-
-The carrier board adds USB and HDMI. Buttons, audio and other modules are wired
-to its pins. There is also a 45F version, with 44K LUTs and 72 multipliers.
+To let agents only look and not press: `tishtrya settings --agent look`. More is in the
+[guide for agents](doc/usage.md#5-ai-agents).
 
 ## Installing the synthesis tools
 
@@ -206,28 +201,73 @@ GHDL before 2026-12-25 stops on `abs()` of a signal
 ([our fix](https://github.com/ghdl/ghdl/pull/3571)), and before 2026-12-27 on `x**2`
 ([our fix](https://github.com/ghdl/ghdl/pull/3594)). Other designs work with older ones.
 
-### From VHDL to the board
-
-`top` is the top-level entity and `board.lpf` holds the pin assignments.
-
-```sh
-ghdl -a --std=08 design.vhd
-ghdl --synth --std=08 --out=verilog top > top.v
-yosys -p "read_verilog top.v; synth_ecp5 -top top -json top.json; stat"
-nextpnr-ecp5 --25k --package CABGA256 --speed 6 \
-    --json top.json --lpf board.lpf --textcfg top.config
-ecppack top.config top.bit
-```
-
-`stat` lists the resources used: `MULT18X18D` cells are DSP multipliers and
-`DP16KD` cells are block RAMs. To program the board, copy `top.bit` to the
-`iCELink` USB drive.
-
 ## Limits
 
-The engine simulates digital behaviour cycle by cycle. It does not model
-metastability, analog effects or timing closure; those need a real board and
-timing tools.
+- The engine simulates digital behaviour clock by clock. It does not model metastability,
+  analog effects or timing closure. Those need a real board and timing tools.
+- A design that calculates something new in every clock, like some processors and Pac-Man,
+  runs slower than its real board. The window then shows slow motion and the real speed; it
+  never leaves out a clock.
+- Only VHDL can be opened today. Verilog is planned.
+
+## Roadmap
+
+| Phase | Result | State |
+|---|---|---|
+| 0–2 | Benchmark, netlist loader, and an engine that matches GHDL on every clock | done |
+| 3 | Live view: screen, buttons, interface for agents | done |
+| 4 | GPU engine | nearly done: runs live at the speed of the board |
+| 5 | Comparison with a real FPGA board | waits for a board |
+| 6 | Full app: projects, boards, waves, command line, MCP, downloads for every system | done |
+| 7 | AMD and integrated GPUs | done; tested on NVIDIA and Intel, not yet on AMD hardware |
+| 8 | Faster synthesis: all processor cores first, then the GPU | planned |
+
+- [Plan, measurements and the first real board](doc/roadmap.md)
+- [How the code works](doc/codebase.md)
+- [Related papers](doc/previous-work/list.md)
+- [Small ideas and open problems](TODO.md)
+
+## Contributing
+
+Mistakes, ideas and questions are welcome as
+[issues](https://github.com/Alireza-Sobhdoost/Tishtrya/issues). A small VHDL file that shows
+the problem helps most. To change the code, begin with [how it works](doc/codebase.md) and
+[how to build it](doc/usage.md#1-get-tishtrya). `tests/run.sh` and `app/tests/run.sh` run all
+tests.
+
+## Why Tishtrya exists
+
+**A project without a board.** My friend Ashkan and I were building
+[Butterfly-Escape](https://github.com/Ohtears/Butterfly-Escape-VHDL), a game in VHDL. We
+lived in different cities, and I had the only board. Then the internet in Iran was cut off.
+We could not even hold a video call. We sent code and photos of the monitor to each other
+over the messengers and sites that still worked, such as Bale and Quera. Every small change
+meant waiting for a photo. Ashkan tried to write a program that draws the VGA picture of
+the code. It ran into many problems and was too slow to use. That program is where the
+idea of Tishtrya comes from: nobody should need the board, or the internet, to see what
+their hardware does.
+
+**A closed world.** FPGA boards are expensive, and most of the tools for them are closed.
+What happens between your code and the chip is hard to see and hard to learn. I believe
+this is one reason why hardware design does not have the open community that software has.
+Open projects such as GHDL and Yosys are changing that, and Tishtrya wants to help.
+
+**Code that is more than "it works on my board".** More and more code is written quickly,
+with AI. It may work on one Spartan or Cyclone and still be messy. Tishtrya runs the design
+after real synthesis and says what is wrong with it: latches, logic that feeds itself,
+signals that nobody reads, parts that never run. A design that is clean here should be
+easier to move to any board. That is the goal; the comparison with real boards is still to
+come.
+
+These are the first versions. There is enough here to use, and much left to do.
+
+*Alireza Sobhdoost*
+
+## The name
+
+Tishtrya (تیشتر) is the yazata of the star Sirius in the Avesta. He loses his
+first battle against the drought demon for lack of worship, then wins once he
+is honoured, and the rains return.
 
 ## Citing
 

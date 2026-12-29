@@ -535,3 +535,39 @@ predicted from the start. The total speed is the same as before.
 | – | Phase 5: comparison with a real board | Waits for hardware |
 
 Smaller ideas and open problems are in [TODO.md](../TODO.md).
+
+## The first real board
+
+The first real board is the
+[iCESugar-Pro](https://github.com/wuxx/icesugar-pro), which open tools fully
+support. It will be used to check the engine against hardware and as the
+benchmark target.
+
+| Resource | iCESugar-Pro, 25F version |
+|---|---|
+| FPGA | Lattice ECP5 LFE5U-25F-6BG256C |
+| LUTs | 24K |
+| 18x18 multipliers (DSP) | 28 |
+| Block RAM | 56 x 18 Kb |
+| SDRAM | 32 MB |
+| Clock | 25 MHz, pin P6 |
+
+The carrier board adds USB and HDMI. Buttons, audio and other modules are wired
+to its pins. There is also a 45F version, with 44K LUTs and 72 multipliers.
+
+### From VHDL to the board
+
+`top` is the top-level entity and `board.lpf` holds the pin assignments.
+
+```sh
+ghdl -a --std=08 design.vhd
+ghdl --synth --std=08 --out=verilog top > top.v
+yosys -p "read_verilog top.v; synth_ecp5 -top top -json top.json; stat"
+nextpnr-ecp5 --25k --package CABGA256 --speed 6 \
+    --json top.json --lpf board.lpf --textcfg top.config
+ecppack top.config top.bit
+```
+
+`stat` lists the resources used: `MULT18X18D` cells are DSP multipliers and
+`DP16KD` cells are block RAMs. To program the board, copy `top.bit` to the
+`iCELink` USB drive.
