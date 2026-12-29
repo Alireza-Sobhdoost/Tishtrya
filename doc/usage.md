@@ -105,10 +105,17 @@ builds machine code for your design, which takes about 5 seconds for a game.
   A new version of it counts as a change too.
 - **An icon in the dock of Linux**: Settings > Add Tishtrya with its icon. This makes an
   entry for you alone, in `~/.local/share/applications`.
-- **Waves** of any signal inside the design: type a part of its name in the field. Pause,
-  then drag the line, or step with `←` and `→`.
-  Turn the wheel of the mouse over the waves, or click Closer and Wider, to see from 10 to
-  250,000 clocks. To go to the side, turn a wheel that goes sideways, or two fingers.
+- **Waves** of any signal inside the design. On the left are all its parts, by the names
+  that they have in the VHDL (`u_ball : entity ...` is `u_ball`). Click a part to open it, and
+  a signal to show it or take it away. **+ all** adds up to 64 signals of a part at once.
+  Pause, then drag the line, or step with `←` and `→`.
+- **Find a signal** with `Ctrl+F`, in all parts. The text can be a
+  [regular expression](#find-signals-with-regular-expressions). `Enter` adds the first one
+  that was found, `Esc` shows all parts again.
+- **Colours**: the signals of each part have their own colour. To choose another one, click the
+  coloured square before the name. Colours and signals stay after a reload, but not after closing.
+- **Closer and wider**: turn the wheel of the mouse over the waves, or click Closer and
+  Wider, to see from 10 to 250,000 clocks. To go to the side, turn a wheel that goes sideways, or two fingers.
 - **Advice** shows waste, slow logic and probable mistakes in your design.
 - **"A part of this design never runs"** stands above the board if the code waits for the
   edge of one signal inside the edge of another, as `rising_edge(tick)` inside
@@ -148,9 +155,28 @@ tishtrya read left
 | `picture`, `window` | The screen of the board, or the whole window, as a PNG |
 | `advice`, `log`, `recording` | What could be better, what was done, and a file of it |
 
+`tishtrya signals '^u_.*state$' --regex` finds signals with a regular expression.
+`tishtrya watch u_ball.state --add --colour red` shows one in the window. The colours are
+turquoise, blue, green, orange, red, pink, purple and grey. Without `--add`, only the signals
+of this command are shown.
+
 `tishtrya help` lists every option. Add `--json` for an answer that a program can read.
 In the window, `Ctrl+4` opens a terminal for the same commands, without the word
 `tishtrya`.
+
+### Find signals with regular expressions
+
+| Write | It finds |
+| --- | --- |
+| `state` | This text anywhere in a name. Large and small letters are the same |
+| `^u_ball` | Names that begin with it |
+| `state$` | Names that end with it |
+| `.` and `.*` | Any character, and any text |
+| `[xy]`, `[0-9]`, `[^a-z]` | One of these characters, or none of them |
+| `(ram\|rom)` | One or the other |
+| `a*`, `a+`, `a?`, `a{2,4}` | Any number of times, at least once, at most once, 2 to 4 times |
+| `\d`, `\w`, `\s`, `\b` | A digit, a letter or digit or `_`, a space, the edge of a word |
+| `\.` | A real point, as between a part and its signal |
 
 ## 4. Boards
 
@@ -410,7 +436,7 @@ This reads commands, one JSON object per line, and answers each with one line:
 | `picture` | `file` | The last complete picture; without `file`, as base64 in `png` |
 | `waves` | `signals`, `before`, `after` | Their values around this clock: a list of `[clock, value]` for every change |
 | `back` | `clocks` | Some clocks back, while the last states are still in memory |
-| `signals` | `match` | Names of signals inside the design that contain this text |
+| `signals` | `match`, `regex` | Names of signals inside the design that contain this text. With `"regex":true` it is a [regular expression](#find-signals-with-regular-expressions) |
 | `read` | `signals` | Their values. `null` if a value is not known, see below |
 | `save`, `load` | `name` | Remembers everything, and goes back to it. Only until `quit` |
 | `quit` | | Ends. The end of the input does the same |

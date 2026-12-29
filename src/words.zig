@@ -49,9 +49,9 @@ pub const usage =
     \\  back [CLOCKS]                  some clocks back
     \\  remember | go-back             keep this moment, and return to it
     \\
-    \\  look | signals [TEXT] | read SIGNAL...
+    \\  look | signals [TEXT] [--regex] | read SIGNAL...
     \\  waves SIGNAL... [--before 50] [--after 50]
-    \\  watch SIGNAL... [--add | --remove]
+    \\  watch SIGNAL... [--add | --remove] [--colour NAME]
     \\                                 which waves the window shows
     \\  picture FILE.png | window FILE.png
     \\                                 the screen of the board, or the whole window
@@ -137,7 +137,7 @@ fn untilOf(text: []const u8) Until {
     return .{ .signal = text[0..equal], .is = text[equal + 1 ..] };
 }
 
-const flags = [_][]const u8{ "replace", "use", "no-screen", "add", "remove", "json", "no-window", "paused" };
+const flags = [_][]const u8{ "regex", "replace", "use", "no-screen", "add", "remove", "json", "no-window", "paused" };
 
 /// The command that somebody probably meant.
 pub fn nearest(word: []const u8) ?[]const u8 {
@@ -360,7 +360,7 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
         .back => try w.json(.{ .do = "back", .clocks = if (w.free.len == 0) 1 else std.fmt.parseInt(u64, w.free[0], 10) catch return w.fail("{s} is no number of clocks", .{w.free[0]}) }),
         .remember => try w.json(.{ .do = "save", .name = "window" }),
         .@"go-back" => try w.json(.{ .do = "load", .name = "window" }),
-        .signals => try w.json(.{ .do = "signals", .match = if (w.free.len == 0) "" else w.free[0] }),
+        .signals => try w.json(.{ .do = "signals", .match = if (w.free.len == 0) "" else w.free[0], .regex = if (w.flag("regex")) true else null }),
         .read => read: {
             _ = try w.word(0, "the signal");
             break :read try w.json(.{ .do = "read", .signals = w.free });
@@ -372,7 +372,7 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
         .watch => watch: {
             const add = w.flag("add");
             const remove = w.flag("remove");
-            break :watch try w.json(.{ .do = "watch", .signals = if (w.free.len == 0) null else w.free, .add = add, .remove = remove });
+            break :watch try w.json(.{ .do = "watch", .signals = if (w.free.len == 0) null else w.free, .add = add, .remove = remove, .colour = w.option("colour") orelse w.option("color") });
         },
         .picture, .window, .recording => try w.json(.{ .do = @tagName(verb), .file = try w.path(try w.word(0, "the file")) }),
         .show => try w.json(.{ .do = "show", .page = try choice(host.Page, &w, try w.word(0, "board, waves, advice or terminal")), .part = if (w.free.len > 1) try choice(host.Chosen, &w, w.free[1]) else null }),
@@ -740,6 +740,8 @@ test "words become commands" {
         .{ "run 3 pictures", "{\"do\":\"run\",\"pictures\":3}" },
         .{ "until \"shot_active\"=1 --within 500", "{\"do\":\"run\",\"clocks\":500,\"until\":{\"signal\":\"shot_active\",\"is\":\"1\"}}" },
         .{ "waves a b --after 9", "{\"do\":\"waves\",\"signals\":[\"a\",\"b\"],\"before\":50,\"after\":9}" },
+        .{ "signals ^u_.*state$ --regex", "{\"do\":\"signals\",\"match\":\"^u_.*state$\",\"regex\":true}" },
+        .{ "watch a --add --colour red", "{\"do\":\"watch\",\"signals\":[\"a\"],\"add\":true,\"remove\":false,\"colour\":\"red\"}" },
         .{ "board use de0-cv", "{\"do\":\"use_board\",\"name\":\"de0-cv\"}" },
         .{ "settings --agent press", "{\"do\":\"settings\",\"agent_may_press\":true,\"automatic\":false}" },
     };

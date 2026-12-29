@@ -21,8 +21,9 @@ const pieces = @import("pieces.zig");
 const Doubt = @import("doubt.zig").Doubt;
 const history = @import("history.zig");
 const Ahead = @import("ahead.zig").Ahead;
+const Regex = @import("regex.zig");
 const Allocator = std.mem.Allocator;
-const Json = std.json.Stringify;
+pub const Json = std.json.Stringify;
 
 pub const usage =
     \\       tishtrya serve NETLIST.json [options]
@@ -44,6 +45,7 @@ pub const usage =
     \\  {"do":"look"}                          lights, digits and pressed buttons
     \\  {"do":"picture","file":"a.png"}        last picture; without "file" as base64
     \\  {"do":"signals","match":"angle"}       names of signals inside the design
+    \\  {"do":"signals","match":"^u_cpu.*state$","regex":true}
     \\  {"do":"read","signals":["a","b"]}      their values
     \\  {"do":"waves","signals":["a","b"],"before":N,"after":N}
     \\                                         their values around this clock: a list of
@@ -76,7 +78,7 @@ const Command = union(enum) {
     set: struct { name: []const u8, value: std.json.Value },
     look: struct {},
     picture: struct { file: ?[]const u8 = null },
-    signals: struct { match: []const u8 = "" },
+    signals: struct { match: []const u8 = "", regex: bool = false },
     read: struct { signals: []const []const u8 },
     waves: struct { signals: []const []const u8, before: u32 = 0, after: u32 = 100 },
     back: struct { clocks: u64 = 1 },
@@ -163,9 +165,11 @@ pub const Session = struct {
                 try field(out, "png", encoder.encode(try scratch.alloc(u8, encoder.calcSize(data.len)), data));
             },
             .signals => |c| {
+                var why: []const u8 = "";
+                var regex: ?Regex = if (c.regex) Regex.init(scratch, c.match, &why) catch |e| return if (e == error.BadRegex) s.fail(scratch, "{s}: {s}", .{ c.match, why }) else e else null;
                 try out.objectField("signals");
                 try out.beginArray();
-                for (s.n.signals) |x| if (std.ascii.indexOfIgnoreCase(x.name, c.match) != null) {
+                for (s.n.signals) |x| if (if (regex) |*r| r.matches(x.name) else std.ascii.indexOfIgnoreCase(x.name, c.match) != null) {
                     try out.beginObject();
                     try field(out, "name", x.name);
                     try field(out, "bits", x.bits.len);
@@ -760,6 +764,8 @@ test "commands" {
     s.doubt = try .init(arena, &s.r);
     const cases = [_][2][]const u8{
         .{ "{\"do\":\"signals\"}", "{\"ok\":true,\"signals\":[{\"name\":\"q\",\"bits\":2},{\"name\":\"next\",\"bits\":2}],\"clock\":0}" },
+        .{ "{\"do\":\"signals\",\"match\":\"^(Q|x)$\",\"regex\":true}", "{\"ok\":true,\"signals\":[{\"name\":\"q\",\"bits\":2}],\"clock\":0}" },
+        .{ "{\"do\":\"signals\",\"match\":\"(q\",\"regex\":true}", "{\"ok\":false,\"error\":\"(q: a ) is missing\"}" },
         .{ "{\"do\":\"set\",\"name\":\"en\",\"value\":1}", "{\"ok\":true,\"clock\":0}" },
         .{ "{\"id\":7,\"do\":\"run\",\"clocks\":2}", "{\"id\":7,\"ok\":true,\"stopped\":\"clocks\",\"clock\":2}" },
         .{ "{\"do\":\"save\",\"name\":\"a\"}", "{\"ok\":true,\"clock\":2}" },

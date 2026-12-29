@@ -9,7 +9,8 @@
 #      waves and advice, in a large and a small window, while the real command line
 #      changes the same board,
 #   6. walks through the waves while the engine makes new ones,
-#   7. is ended by the command line.
+#   7. chooses signals of the parts of a design, finds them and gives them colours,
+#   8. is ended by the command line.
 # The first one also on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
 # Everything Tishtrya keeps goes to a temporary folder, not to the person's own.
 #
@@ -108,6 +109,8 @@ mkdir -p folders/nothing && cp -r "$root/tests/folder" folders
 cp folders/folder/rtl/lamp.vhd folders/folder/rtl/parts/lamp_types.vhd folders
 sed "s/downto count_t'high - 3/downto count_t'high - 3) xor \"1111\"/; s/\"1111\"));/\"1111\");/" folders/lamp.vhd > folders/lamp2.vhd
 SIZE="1280 820" window folders "$root/app/tests/folders.txt" & pids+=($!)
+mkdir signals && cp -r "$root/tests/folder" signals
+SIZE="1280 820" window signals "$root/app/tests/signals.txt" & pids+=($!)
 for size in "1280 820" "800 600"; do
     SIZE=$size window "tools_${size% *}" "$root/app/tests/tools.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode compiled & pids+=($!)
 done

@@ -67,11 +67,41 @@ pub const Request = struct {
     }
 };
 
+/// The colours of waves.  The window decides how each one looks in its two themes.
+pub const Colour = enum { turquoise, blue, green, orange, red, pink, purple, grey };
+
+/// A signal that is shown as waves.
+pub const Watched = struct { name: []const u8, colour: Colour };
+
+/// The part of the design that a signal is in: u_cpu.u_alu for u_cpu.u_alu.sum.
+pub fn partOf(name: []const u8) []const u8 {
+    return name[0 .. std.mem.lastIndexOfScalar(u8, name, '.') orelse 0];
+}
+
+/// Signals of one part look alike, those of different parts do not, as long as there are
+/// colours.  The design itself is always turquoise.
+fn colourFor(watched: []const Watched, name: []const u8) Colour {
+    const part = partOf(name);
+    if (part.len == 0) return .turquoise;
+    var used: std.EnumArray(Colour, u32) = .initFill(0);
+    for (watched) |*x| {
+        const other = partOf(x.name);
+        if (std.ascii.eqlIgnoreCase(other, part)) return x.colour;
+        used.getPtr(x.colour).* += 1;
+    }
+    var best: Colour = .blue;
+    for (std.enums.values(Colour)[1..]) |c| if (used.get(c) < used.get(best)) {
+        best = c;
+    };
+    return best;
+}
+
 /// Signals around the clock where the design stands.
 pub const Trace = struct {
     arena: std.heap.ArenaAllocator,
     from: u64 = 0,
     names: []const []const u8 = &.{},
+    colours: []const Colour = &.{},
     signals: []const history.Signal = &.{},
 
     pub fn clocks(t: *const Trace) usize {
@@ -119,6 +149,8 @@ pub const View = struct {
     /// Changes with every new `trace`, and every new list of names in it.
     trace_version: u64 = 0,
     trace: ?*const Trace = null,
+    /// What the trace shows, also while the design runs and there is none.
+    watched: []const Watched = &.{},
 };
 
 const Sent = struct { action: Action, time: i96, request: ?*Request = null };
@@ -282,6 +314,8 @@ pub const Player = struct {
     log: []const u8 = "",
     /// The signals to show as waves at first.
     first_signals: []const []const u8 = &.{},
+    /// The same, but from the same design before it was built again.
+    before: []const Watched = &.{},
     /// Called from the player's thread when there is something new to see.
     notify: *const fn (*Player) void,
 
@@ -324,7 +358,7 @@ pub const Player = struct {
     waiting: usize = 0,
     pace: Pace = undefined,
     paused: bool = false,
-    watched: std.ArrayList([]const u8) = .empty,
+    watched: std.ArrayList(Watched) = .empty,
     /// Clocks in the trace.  More than the window shows, so that it can go closer, wider and
     /// to the side at once, without asking.
     span: u32 = usual_span,
@@ -361,7 +395,7 @@ pub const Player = struct {
             t.join();
         }
         p.freeTrace();
-        for (p.watched.items) |x| p.gpa.free(x);
+        for (p.watched.items) |x| p.gpa.free(x.name);
         p.watched.deinit(p.gpa);
         p.actions.deinit(p.gpa);
         p.recording.deinit();
@@ -613,7 +647,8 @@ pub const Player = struct {
             if (c.kind.isRegister()) p.registers += c.pin("Q").len;
         }
         p.advice = try advice.make(arena, p.log, n, &a, &p.session.r.engine, p.board);
-        for (p.first_signals) |name| p.watch(name) catch {};
+        for (p.before) |x| p.watch(x.name, x.colour) catch {};
+        if (p.watched.items.len == 0) for (p.first_signals) |name| p.watch(name, null) catch {};
         if (p.watched.items.len == 0) try p.chooseSignals(n);
         if (p.board) |b| if (digits.share(b)) {
             p.eyes = try .create(p.io, arena, &p.session.r);
@@ -633,16 +668,35 @@ pub const Player = struct {
             } else false;
             // First what the design itself keeps, then its ports.
             if (port != inside_only or std.mem.indexOfScalar(u8, x.name, '.') != null or x.bits.len > 64) continue;
-            p.watch(x.name) catch {};
+            p.watch(x.name, null) catch {};
         };
     }
 
-    fn watch(p: *Player, name: []const u8) !void {
-        for (p.watched.items) |x| if (std.ascii.eqlIgnoreCase(x, name)) return;
+    /// Without a colour it keeps the one that it has, or gets that of its part.
+    fn watch(p: *Player, name: []const u8, colour: ?Colour) !void {
+        for (p.watched.items) |*x| if (std.ascii.eqlIgnoreCase(x.name, name)) {
+            p.lock.lockUncancelable(p.io);
+            defer p.lock.unlock(p.io);
+            if (colour) |c| x.colour = c;
+            p.stale = true;
+            return;
+        };
         _ = try p.session.find(p.arena.allocator(), name);
         const copy = try p.gpa.dupe(u8, name);
         errdefer p.gpa.free(copy);
-        try p.watched.append(p.gpa, copy);
+        const c = colour orelse colourFor(p.watched.items, name);
+        p.lock.lockUncancelable(p.io);
+        defer p.lock.unlock(p.io);
+        try p.watched.append(p.gpa, .{ .name = copy, .colour = c });
+        p.view.watched = p.watched.items;
+        p.stale = true;
+    }
+
+    fn unwatch(p: *Player, i: usize) void {
+        p.lock.lockUncancelable(p.io);
+        defer p.lock.unlock(p.io);
+        p.gpa.free(p.watched.orderedRemove(i).name);
+        p.view.watched = p.watched.items;
         p.stale = true;
     }
 
@@ -663,8 +717,13 @@ pub const Player = struct {
         p.last_from = t.from;
         p.last_clock = s.clock;
         const names = try arena.alloc([]const u8, p.watched.items.len);
-        for (names, p.watched.items) |*to, x| to.* = try arena.dupe(u8, x);
+        const colours = try arena.alloc(Colour, names.len);
+        for (names, colours, p.watched.items) |*to, *c, x| {
+            to.* = try arena.dupe(u8, x.name);
+            c.* = x.colour;
+        }
         t.names = names;
+        t.colours = colours;
         t.signals = try s.waves(arena, names, t.from, p.span);
         p.traces += 1;
         p.freeTrace();
@@ -808,7 +867,7 @@ pub const Player = struct {
         // Before finish(), because then it may be gone.
         defer q.finish(p.io);
         const out = &q.answer.writer;
-        const Any = struct { do: []const u8 = "", id: ?std.json.Value = null, name: ?[]const u8 = null, signals: ?[]const []const u8 = null, add: bool = false, remove: bool = false, clocks: ?u32 = null, from: ?u64 = null, file: ?[]const u8 = null };
+        const Any = struct { do: []const u8 = "", id: ?std.json.Value = null, name: ?[]const u8 = null, signals: ?[]const []const u8 = null, add: bool = false, remove: bool = false, colour: ?[]const u8 = null, clocks: ?u32 = null, from: ?u64 = null, file: ?[]const u8 = null };
         const c = std.json.parseFromSliceLeaky(Any, arena, q.text, .{ .ignore_unknown_fields = true }) catch Any{};
         return p.carryOut(arena, q.text, c, out) catch |e| {
             // Half an answer may be there already.
@@ -906,19 +965,22 @@ pub const Player = struct {
             },
             .watch => {
                 const names = c.signals orelse &.{};
+                const colour = if (c.colour) |x| std.meta.stringToEnum(Colour, x) orelse {
+                    s.problem.text = try std.fmt.allocPrint(arena, "{s} is no colour here. There are turquoise, blue, green, orange, red, pink, purple and grey", .{x});
+                    return error.BadNetlist;
+                } else null;
                 // All or nothing
                 for (names) |x| _ = try s.find(arena, x);
                 if (c.remove) {
-                    for (names) |x| for (p.watched.items, 0..) |w, i| if (std.ascii.eqlIgnoreCase(w, x)) {
-                        p.gpa.free(p.watched.orderedRemove(i));
+                    for (names) |x| for (p.watched.items, 0..) |w, i| if (std.ascii.eqlIgnoreCase(w.name, x)) {
+                        p.unwatch(i);
                         break;
                     };
                 } else if (c.signals != null) {
                     if (!c.add) {
-                        for (p.watched.items) |x| p.gpa.free(x);
-                        p.watched.clearRetainingCapacity();
+                        while (p.watched.items.len != 0) p.unwatch(p.watched.items.len - 1);
                     }
-                    for (names) |x| try p.watch(x);
+                    for (names) |x| try p.watch(x, colour);
                 }
                 p.stale = true;
             },
@@ -945,9 +1007,9 @@ pub const Player = struct {
                 try json.beginObject();
                 try s.look(&json);
                 try json.endObject();
-                try serve.field(&json, "watched", p.watched.items);
+                try p.writeWatched(&json);
             },
-            .watch => try serve.field(&json, "watched", p.watched.items),
+            .watch => try p.writeWatched(&json),
             .recording => {
                 try p.record("", .{});
                 if (c.file) |path| {
@@ -978,6 +1040,15 @@ pub const Player = struct {
         try json.endObject();
         try out.writeByte('\n');
         return moved;
+    }
+
+    fn writeWatched(p: *Player, json: *serve.Json) !void {
+        inline for (.{ "watched", "colours" }) |key| {
+            try json.objectField(key);
+            try json.beginArray();
+            for (p.watched.items) |x| try json.write(if (comptime std.mem.eql(u8, key, "watched")) x.name else @tagName(x.colour));
+            try json.endArray();
+        }
     }
 
     fn answerSet(p: *Player, q: *Request, control: usize) !void {
@@ -1215,4 +1286,11 @@ test "a hiccup does not change the speed" {
         pace.step(now, clock, clock - before, @intCast((clock - before) * 12));
         try std.testing.expectEqual(@as(f64, hz), pace.rate);
     }
+}
+
+test "colours of parts" {
+    var list: [12]Watched = undefined;
+    const names = [_][]const u8{ "clk", "u_a.x", "u_a.y", "u_b.x", "U_A.z", "u_a.u_c.x", "state" };
+    for (names, 0..) |name, i| list[i] = .{ .name = name, .colour = colourFor(list[0..i], name) };
+    for ([_]Colour{ .turquoise, .blue, .blue, .green, .blue, .orange, .turquoise }, list[0..names.len]) |want, x| try std.testing.expectEqual(want, x.colour);
 }

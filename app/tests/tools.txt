@@ -54,11 +54,12 @@ drag waves 0.4 0.9
 key left
 key right
 click find
-type hs
+type ^clk$
 wait 200
 shot find.png
-click found hs
-expect watched hs
+expect unwatched clk
+click found clk
+expect watched clk
 key escape
 click page advice
 shot advice.png

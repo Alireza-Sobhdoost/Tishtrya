@@ -407,8 +407,13 @@ fn nameRank(name: []const u8) usize {
     return name.len + @as(usize, if (isGenerated(name)) 1 << 20 else 0);
 }
 
+/// GHDL calls what has no name in the VHDL n123, n123_o or n123_q.
 fn isGenerated(name: []const u8) bool {
-    const last = name[if (std.mem.lastIndexOfScalar(u8, name, '.')) |i| i + 1 else 0..];
+    var last = name[if (std.mem.lastIndexOfScalar(u8, name, '.')) |i| i + 1 else 0..];
+    for ([_][]const u8{ "_o", "_q" }) |end| if (std.mem.endsWith(u8, last, end)) {
+        last = last[0 .. last.len - 2];
+        break;
+    };
     return last.len > 1 and last[0] == 'n' and std.mem.indexOfNone(u8, last[1..], "0123456789") == null;
 }
 
@@ -449,6 +454,10 @@ inline fn testCell(comptime name: []const u8, comptime kind: []const u8, comptim
         "\"connections\": {\"A\": [" ++ a ++ "], \"Y\": [" ++ y ++ "]}}";
 }
 
+test "names that GHDL makes" {
+    for ([_][]const u8{ "n1", "u_a.n12", "n2_o", "c.n15_q" }) |x| try std.testing.expect(isGenerated(x));
+    for ([_][]const u8{ "n", "n_o", "n1_dx", "next", "n1.x", "c_number", "count_q" }) |x| try std.testing.expect(!isGenerated(x));
+}
 test "loads a good netlist" {
     try testLoad(testCell("g", "$reduce_and", "10", "2, 3", "4"), null);
 }

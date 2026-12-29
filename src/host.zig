@@ -835,6 +835,14 @@ pub const Host = struct {
         if (settings.gpu.len != 0) x.options.gpu = try keep.dupe(u8, settings.gpu);
         x.options.zig = h.place.tools.program(h.environ, .zig);
 
+        // Whoever builds the same design again still wants to see the same waves.
+        var before: std.ArrayList(@import("player.zig").Watched) = .empty;
+        if (h.holder) |old| if (h.project) |*q| if (p.dir.len != 0 and std.mem.eql(u8, q.dir, p.dir) and std.ascii.eqlIgnoreCase(q.file.top, p.file.top)) {
+            old.player.lock.lockUncancelable(h.io);
+            defer old.player.lock.unlock(h.io);
+            for (old.player.view.watched) |w| try before.append(keep, .{ .name = try keep.dupe(u8, w.name), .colour = w.colour });
+        };
+
         h.begin("Preparing the design. The first time, a large one takes about half a minute");
         h.rememberSpeed();
         while (true) {
@@ -843,6 +851,7 @@ pub const Host = struct {
             x.player = .init(h.io, h.gpa, h.environ, try p.netlist(keep), &x.options, awake);
             x.player.log = p.log(keep);
             x.player.first_signals = p.file.signals;
+            x.player.before = before.items;
             x.player.paused = h.paused;
             x.player.view.paused = h.paused;
             try x.player.start();

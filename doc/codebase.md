@@ -10,10 +10,10 @@ projects, boards, a window and a command line for the same open board (Phase 6).
 
 ```
 Tishtrya/
-├── README.md             what Tishtrya is, setup, roadmap
+├── README.md             what Tishtrya is, setup, agents, roadmap
 ├── CLAUDE.md             rules for working in this repository
 ├── TODO.md               small ideas and open problems
-├── assets/               logos, the two figures and the fonts of the window
+├── assets/               logos, the picture in the README, the two figures and the fonts of the window
 ├── build.zig             builds and tests src/
 ├── build.zig.zon         the Zig packages we use (none yet) and the Zig version
 ├── src/                  the tishtrya program, and all of the window that is not drawing
@@ -55,6 +55,7 @@ Tishtrya/
 │   ├── doubt.zig         finds the values of those registers when somebody asks
 │   ├── player.zig        runs a design on its own thread, at a steady speed
 │   ├── history.zig       looks back: waves, and one clock back
+│   ├── regex.zig         regular expressions, to find signals
 │   ├── host.zig          the open project, for the window, the command line and agents
 │   ├── client.zig        the command line's connection to it
 │   ├── words.zig         typed commands to JSON, and answers to text
@@ -75,6 +76,7 @@ Tishtrya/
 │   │   ├── start.zig     the page without an open project
 │   │   ├── parts.zig     the page of the board
 │   │   ├── dock.zig      waves, advice and terminal
+│   │   ├── signals.zig   the parts and signals beside the waves
 │   │   ├── dialogs.zig   new project, boards, settings, shortcuts
 │   │   ├── look.zig      colours, fonts, shapes
 │   │   ├── files.zig     file window, dropped files, clipboard, editor
@@ -206,6 +208,7 @@ Tishtrya/
 | `src/doubt.zig` | Zig | Used by `serve.zig`: finds the right value of such a register when somebody reads it, or says that it is not known |
 | `src/player.zig` | Zig | Runs a design for the window and `tishtrya host`: own thread, a queue of pictures, one constant speed, a fixed delay for every press, pause, recording. Uses `serve.zig` |
 | `src/history.zig` | Zig | Keeps some complete states and every change of an input. Shows waves by running that part again in a copy. Used by `serve.zig` and `player.zig` |
+| `src/regex.zig` | Zig | Regular expressions, because Zig has none. Follows all ways to read a name at once, so no expression takes forever. Used by `serve.zig` and the window |
 | `src/host.zig` | Zig | Opens and builds projects, runs the player, and answers commands from the window and from a socket. See [below](#one-board-for-everybody) |
 | `src/client.zig` | Zig | Sends commands to that socket, and runs a host without a window (`tishtrya host`) |
 | `src/words.zig` | Zig | The language of the command line: `press KEY1 --for 200ms` to JSON, and answers to sentences. Also for the terminal in the window |
@@ -472,7 +475,8 @@ the design never waits for the drawing.
 | `src/window.zig` | Zig | The frame around the pages: menus, title, row of pages, status line, trouble, and the keyboard. One table names every menu item with its key |
 | `src/start.zig` | Zig | Without an open project: three doors, of which the one under the mouse or the keyboard grows, and the last projects |
 | `src/parts.zig` | Zig | The page of the board: screen, digits, lights, switches, buttons, and what the chosen one is connected to |
-| `src/dock.zig` | Zig | Below the board: waves, advice, terminal |
+| `src/dock.zig` | Zig | Below the board: waves with their colours, advice, terminal |
+| `src/signals.zig` | Zig | Beside the waves: makes a tree of parts from the names of the signals (`u_cpu.u_alu.sum`), and searches in it. The chosen signals and their colours are kept by `player.zig`, so that the command line changes the same ones |
 | `src/dialogs.zig` | Zig | New project, the page before a design opens (its top entity, and its board as a table), list of boards, a board from a pin file or from scratch, settings, shortcuts, about |
 | `src/look.zig` | Zig | Colours of both themes, fonts, line drawings. Gold is what is chosen, turquoise is a live signal |
 | `src/trouble.zig` | Zig | Says why the window cannot go on, in a message box, and keeps `window.log` on Windows, where no terminal shows it |
@@ -490,6 +494,7 @@ the design never waits for the drawing.
 | `tools.txt` | Menus, waves from close to wide, advice, terminal and themes, in a large and in a small window |
 | in `run.sh` | The real speed on a slower board, no board, and a broken file |
 | `waves.txt` | Walks through the waves while the engine makes new ones |
+| `signals.txt` | The parts and their signals, the search, colours, the same from the command line, and that all of it stays after building again. Uses `tests/folder/` |
 | `quit.txt` | `tishtrya quit` ends the window |
 
 To look for mistakes with memory, give `app/tests/run.sh` other flags. Do it after a change

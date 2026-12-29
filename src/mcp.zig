@@ -120,7 +120,7 @@ const tools = [_]Tool{
         .title = "Find and read signals",
         .text = "Read signals inside the design, or find their names. Signals in a part of the design are called like part.signal.",
         .input =
-        \\{"type":"object","properties":{"read":{"type":"array","items":{"type":"string"},"description":"Names, to get their values now"},"find":{"type":"string","description":"Part of a name; \"\" lists all"}},"additionalProperties":false}
+        \\{"type":"object","properties":{"read":{"type":"array","items":{"type":"string"},"description":"Names, to get their values now"},"find":{"type":"string","description":"Part of a name; \"\" lists all"},"regex":{"type":"boolean","description":"find is a regular expression, like ^u_cpu.*state$"}},"additionalProperties":false}
         ,
         .only_looks = true,
     },
@@ -551,6 +551,7 @@ const Server = struct {
                 }
                 try line.add("signals");
                 if (find != null) try line.add(try line.text("find"));
+                if (line.given("regex")) |x| if (x == .bool and x.bool) try line.add("--regex");
             },
             .waves => {
                 try line.add("waves");

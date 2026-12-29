@@ -6,6 +6,7 @@ const dvui = @import("dvui");
 const tishtrya = @import("tishtrya");
 const look = @import("look.zig");
 const parts = @import("parts.zig");
+const signals = @import("signals.zig");
 const Ui = @import("window.zig").Ui;
 const words = tishtrya.words;
 const Signal = tishtrya.history.Signal;
@@ -24,6 +25,8 @@ pub fn show(ui: *Ui, room: f32) !void {
 }
 
 // Waves
+
+const colours = std.enums.values(tishtrya.player.Colour);
 
 /// The part of the waves that is on the window.  Only the window knows it: the player gives
 /// a much longer trace, so another place only has to be drawn.
@@ -81,7 +84,7 @@ fn waves(ui: *Ui) void {
     const c = look.c;
     const v = &ui.view;
     const h = ui.host;
-    const t: ?*const tishtrya.player.Trace = if (ui.trace) |*x| (if (v.paused and x.clocks() != 0) x else null) else null;
+    const t: ?*const tishtrya.player.Trace = if (ui.trace) |*x| (if (v.paused and (x.clocks() != 0 or x.names.len == 0)) x else null) else null;
     const cursor = ui.dragged orelse v.clock;
     const place = &ui.waves;
     if (t != null) place.follow(v.clock);
@@ -89,17 +92,8 @@ fn waves(ui: *Ui) void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer row.deinit();
         look.text(@src(), "Waves", .{ .font = look.strong(), .pad = .{ .w = 14 } });
-        var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &ui.find }, .placeholder = "find a signal" }, .{ .min_size_content = .{ .w = look.em(150), .h = look.mono().lineHeight() }, .font = look.mono(), .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .gravity_y = 0.5, .tag = "find", .color_fill = look.plain(c.input) });
-        const id = entry.data().id;
-        const enter = entry.enter_pressed;
-        entry.deinit();
-        if (ui.wants_find) dvui.focusWidget(id, null, null);
-        ui.wants_find = false;
-        const focused = dvui.focusedWidgetId();
-        if (focused == id) ui.typing = true;
-        // Enter takes the first one that was found.
-        if (enter) if (found(ui)) |list| if (list.len != 0) watch(ui, list[0].name);
         const gap: dvui.Options = .{ .min_size_content = .width(8) };
+        if (look.button(@src(), "Signals", .{ .small = true, .chosen = !ui.browser.hidden, .tag = "toggle signals" })) ui.browser.hidden = !ui.browser.hidden;
         _ = dvui.spacer(@src(), gap);
         if (look.button(@src(), "Clock before", .{ .small = true })) ui.act(.before);
         _ = dvui.spacer(@src(), gap);
@@ -119,7 +113,14 @@ fn waves(ui: *Ui) void {
             "";
         look.text(@src(), where, .{ .color = c.dim, .pad = .{ .x = 16 }, .tag = "where" });
     }
-    if (ui.find[0] != 0) return results(ui);
+    var both = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    defer both.deinit();
+    if (!ui.browser.hidden) {
+        signals.show(ui, std.math.clamp(both.data().contentRect().w * 0.24, 180, 320));
+        _ = dvui.separator(@src(), .{ .expand = .vertical, .color_fill = look.plain(c.line), .min_size_content = .width(1), .margin = .{ .x = 8, .w = 10 } });
+    }
+    var rest = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
+    defer rest.deinit();
     const x = t orelse {
         look.text(@src(), if (v.paused) "Calculating the waves" else "The board runs. Pause it, then you can walk through every clock.", .{ .color = c.dim, .x = 0.5, .pad = .all(20), .tag = "no waves" });
         if (!v.paused) {
@@ -129,6 +130,10 @@ fn waves(ui: *Ui) void {
         }
         return;
     };
+    if (x.names.len == 0) {
+        look.text(@src(), "Click signals on the left to see their waves.", .{ .color = c.dim, .x = 0.5, .pad = .all(20) });
+        return;
+    }
     drawWaves(ui, x, cursor);
     place.ask(h, x);
 }
@@ -162,15 +167,22 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: u64) void {
     // Whole pixels, so that all lines look the same.
     const scale = dvui.parentGet().screenRectScale(.{}).s;
     const row_h = @round((f.lineHeight() + 7) * scale) / scale;
-    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+    const info: *dvui.ScrollInfo = dvui.dataGetPtrDefault(null, dvui.parentGet().extendId(@src(), 0), "scroll", dvui.ScrollInfo, .{});
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = info }, .{ .expand = .both, .background = false });
     defer scroll.deinit();
+    // A new signal comes at the end, and should be seen.
+    const size = info.virtual_size.h;
+    const old_size = dvui.dataGet(null, scroll.data().id, "size", f32) orelse size;
+    if (size != old_size) dvui.refresh(null, @src(), null);
+    if (old_size != 0 and size > old_size) info.scrollToFraction(.vertical, 1);
+    dvui.dataSet(null, scroll.data().id, "size", size);
     const total: f32 = @as(f32, @floatFromInt(t.names.len + 1)) * row_h;
     var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .height(total), .tag = "waves" });
     defer box.deinit();
     const rs = box.data().contentRectScale();
     const w = box.data().contentRect().w;
     if (w < 200) return;
-    const name_w = std.math.clamp(w * 0.16, 110, 220);
+    const name_w = std.math.clamp(w * 0.25, 120, 280);
     const value_w = std.math.clamp(w * 0.08, 70, 130);
     const x0 = name_w + value_w + 12;
     const wave_w = w - x0 - 2;
@@ -247,28 +259,49 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: u64) void {
             b.init(@src(), .{}, .{ .id_extra = k, .rect = .{ .y = y, .w = name_w + value_w, .h = row_h }, .background = false, .margin = .{}, .padding = .{}, .tag = tag });
             defer b.deinit();
             b.processEvents();
-            const chosen = parts.belongs(ui, name);
-            var room = name_w;
-            if (b.hovered()) {
-                // Under the mouse, a cross takes it away.
-                room -= 18;
-                const m = b.data().contentRectScale();
-                var cross = m;
-                cross.r = m.rectToPhysical(.{ .x = room + 3, .y = row_h / 2 - 5, .w = 10, .h = 10 });
-                look.stroke(cross, &.{ .{ 0, 0 }, .{ 10, 10 } }, 1.5, c.dim);
-                look.stroke(cross, &.{ .{ 10, 0 }, .{ 0, 10 } }, 1.5, c.dim);
-            }
-            parts.cell(top, 0, room, row_h, name, if (chosen) c.chosen else c.ink);
-            const value = valueText(ui.arena, s, index);
-            const vw = f.textSize(value).w;
-            parts.cell(top, name_w + @max(0, value_w - vw), value_w, row_h, value, c.signal);
-            if (b.clicked()) {
-                const mouse = b.data().contentRectScale().pointFromPhysical(dvui.currentWindow().mouse_pt);
-                if (mouse.x > name_w - 18 and mouse.x < name_w + 2) ui.host.later(.{ .do = "watch", .signals = &[_][]const u8{name}, .remove = true }) else parts.chooseSignal(ui, name);
+            const color = look.wave(t.colours[k]);
+            const mouse = b.data().contentRectScale().pointFromPhysical(dvui.currentWindow().mouse_pt);
+            if (ui.colouring == k) {
+                // The colours, instead of the name.  A click beside them changes nothing.
+                const step_w = @min(22, (name_w + value_w) / colours.len);
+                for (colours, 0..) |x, i| signals.mark(top, step_w * @as(f32, @floatFromInt(i)) + 1, row_h, look.wave(x));
+                if (b.clicked()) {
+                    ui.colouring = null;
+                    const i: usize = @intFromFloat(@max(0, mouse.x / step_w));
+                    if (i < colours.len) ui.host.later(.{ .do = "watch", .signals = &[_][]const u8{name}, .add = true, .colour = @tagName(colours[i]) });
+                }
+            } else {
+                signals.mark(top, 1, row_h, color);
+                var room = name_w - 18;
+                if (b.hovered()) {
+                    // Under the mouse, a cross takes it away.
+                    room -= 18;
+                    const m = b.data().contentRectScale();
+                    var cross = m;
+                    cross.r = m.rectToPhysical(.{ .x = name_w - 15, .y = row_h / 2 - 5, .w = 10, .h = 10 });
+                    look.stroke(cross, &.{ .{ 0, 0 }, .{ 10, 10 } }, 1.5, c.dim);
+                    look.stroke(cross, &.{ .{ 10, 0 }, .{ 0, 10 } }, 1.5, c.dim);
+                }
+                // Its own name first: the part before it is the same for many.
+                const part = tishtrya.player.partOf(name);
+                const own = if (part.len == 0) name else name[part.len + 1 ..];
+                parts.cell(top, 18, room, row_h, own, if (parts.belongs(ui, name)) c.chosen else c.ink);
+                const own_w = f.textSize(own).w + 8;
+                const digit = f.textSize("0").w;
+                const letters: usize = @intFromFloat(@max(0, @floor((room - own_w) / digit)));
+                const short = if (part.len <= letters) part else if (letters < 5) "" else std.fmt.allocPrint(ui.arena, "{s}…", .{part[0 .. letters - 1]}) catch "";
+                parts.cell(top, 18 + own_w, room - own_w, row_h, short, c.edge);
+                const value = valueText(ui.arena, s, index);
+                const vw = f.textSize(value).w;
+                parts.cell(top, name_w + @max(0, value_w - vw), value_w, row_h, value, color);
+                if (b.clicked()) {
+                    ui.colouring = null;
+                    if (mouse.x < 16) ui.colouring = k else if (mouse.x > name_w - 18 and mouse.x < name_w + 2) ui.host.later(.{ .do = "watch", .signals = &[_][]const u8{name}, .remove = true }) else parts.chooseSignal(ui, name);
+                }
             }
         }
         const lane = rs.rectToPhysical(.{ .x = x0, .y = y + 4, .w = wave_w, .h = row_h - 7 });
-        wave(ui, &mesh, lane, rs.s, s, t.from, step * rs.s);
+        wave(ui, &mesh, lane, rs.s, s, t.from, step * rs.s, look.wave(t.colours[k]));
     }
     {
         const all = dvui.clip(field);
@@ -284,7 +317,7 @@ fn drawWaves(ui: *Ui, t: *const tishtrya.player.Trace, cursor: u64) void {
 
 /// Draws what is on the window, `step` pixels for a clock.  It goes from change to change, and
 /// where there are many in one pixel, from pixel to pixel.  So a wide view costs no more.
-fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const Signal, first: u64, step: f32) void {
+fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const Signal, first: u64, step: f32, color: dvui.Color) void {
     const c = look.c;
     const thick = @max(1, @round(1.4 * scale));
     const bit = s.width == 1;
@@ -300,14 +333,14 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
         const x0: f32 = r.x + @as(f32, @floatCast(@max(0, -from) * step));
         // Its level is always the same when the design is looked at, but a person knows
         // a clock by its edges.
-        if (step < 4 * scale) return mesh.rect(x0, r.y, r.x + @as(f32, @floatCast((last - from) * step)) - x0, r.h, c.signal.opacity(0.35));
+        if (step < 4 * scale) return mesh.rect(x0, r.y, r.x + @as(f32, @floatCast((last - from) * step)) - x0, r.h, color.opacity(0.35));
         var i = @floor(@max(0, from));
         while (i < last) : (i += 1) {
             const x = r.x + @as(f32, @floatCast((i - from) * step));
-            mesh.rect(x, r.y, step / 2, thick, c.signal);
-            mesh.rect(x + step / 2, bottom - thick, step / 2, thick, c.signal);
-            mesh.rect(x, r.y, thick, r.h, c.signal);
-            mesh.rect(x + step / 2, r.y, thick, r.h, c.signal);
+            mesh.rect(x, r.y, step / 2, thick, color);
+            mesh.rect(x + step / 2, bottom - thick, step / 2, thick, color);
+            mesh.rect(x, r.y, thick, r.h, color);
+            mesh.rect(x + step / 2, r.y, thick, r.h, color);
         }
         return;
     }
@@ -325,7 +358,7 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
         if (w < 1) {
             // At least one pixel, and then what comes after it.
             const next = s.run(@intFromFloat(@min(length - 1, start + 1 / step)));
-            mesh.rect(x, r.y, 1, r.h, if (bit) c.signal else if (s.known[k]) c.bus.opacity(0.4) else c.edge.opacity(0.35));
+            mesh.rect(x, r.y, 1, r.h, if (bit) color else if (s.known[k]) color.opacity(0.4) else c.edge.opacity(0.35));
             k = @max(k + 1, next);
             continue;
         }
@@ -336,23 +369,23 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
         };
         if (bit) {
             const high = v[0] & 1 != 0;
-            mesh.rect(x, if (high) r.y else bottom - thick, w, thick, c.signal);
-            if (k != 0) mesh.rect(x, r.y, thick, r.h, c.signal);
+            mesh.rect(x, if (high) r.y else bottom - thick, w, thick, color);
+            if (k != 0) mesh.rect(x, r.y, thick, r.h, color);
             continue;
         }
         // Too narrow to see each value
         if (w < 3 * scale) {
-            mesh.rect(x, r.y, w, r.h, c.bus.opacity(0.4));
+            mesh.rect(x, r.y, w, r.h, color.opacity(0.4));
             continue;
         }
         const slope = @min(w / 2 - 0.5, 3.5 * scale);
         const mid = r.y + r.h / 2;
-        mesh.rect(x + slope, r.y, w - 2 * slope + thick, thick, c.bus);
-        mesh.rect(x + slope, bottom - thick, w - 2 * slope + thick, thick, c.bus);
-        mesh.slant(x, mid, x + slope, r.y, thick, c.bus);
-        mesh.slant(x, mid, x + slope, bottom, thick, c.bus);
-        mesh.slant(x + w - slope, r.y, x + w, mid, thick, c.bus);
-        mesh.slant(x + w - slope, bottom, x + w, mid, thick, c.bus);
+        mesh.rect(x + slope, r.y, w - 2 * slope + thick, thick, color);
+        mesh.rect(x + slope, bottom - thick, w - 2 * slope + thick, thick, color);
+        mesh.slant(x, mid, x + slope, r.y, thick, color);
+        mesh.slant(x, mid, x + slope, bottom, thick, color);
+        mesh.slant(x + w - slope, r.y, x + w, mid, thick, color);
+        mesh.slant(x + w - slope, bottom, x + w, mid, thick, color);
         if (w - 2 * slope < digit + 4 * scale) continue;
         // Its beginning may be left of what is shown.
         const seen = @max(x + slope, r.x);
@@ -362,7 +395,7 @@ fn wave(ui: *Ui, mesh: *look.Mesh, r: dvui.Rect.Physical, scale: f32, s: *const 
             .font = f,
             .text = text,
             .rs = .{ .r = .{ .x = seen + 3 * scale, .y = mid - need.h * scale / 2, .w = w, .h = need.h * scale }, .s = scale },
-            .color = c.bus,
+            .color = color,
         }) catch {};
     }
 }
@@ -382,47 +415,6 @@ fn valueOf(a: std.mem.Allocator, s: *const Signal, number: usize) []const u8 {
         (if (k == v.len - 1) out.print(a, "x{x}", .{v[k]}) else out.print(a, "{x:0>16}", .{v[k]})) catch {};
     }
     return out.items;
-}
-
-const Found = struct { name: []const u8 = "", bits: u32 = 0 };
-
-/// What fits to the text in the field, if the answer is there.
-fn found(ui: *Ui) ?[]const Found {
-    if (!std.mem.eql(u8, &ui.find, &ui.found_for)) {
-        if (ui.found) |j| {
-            if (!j.done.load(.acquire)) return null;
-            ui.host.finish(j);
-        }
-        ui.found_for = ui.find;
-        ui.found = ui.host.begun(.{ .do = "signals", .match = std.mem.sliceTo(&ui.find, 0) });
-    }
-    const j = ui.found orelse return null;
-    if (!j.done.load(.acquire)) return null;
-    const Answer = struct { signals: []const Found = &.{} };
-    const answer = std.json.parseFromSliceLeaky(Answer, ui.arena, j.answer, .{ .ignore_unknown_fields = true }) catch return &.{};
-    return answer.signals;
-}
-
-fn watch(ui: *Ui, name: []const u8) void {
-    ui.host.later(.{ .do = "watch", .signals = &[_][]const u8{name}, .add = true });
-    ui.find = @splat(0);
-    ui.found_for = @splat(0);
-    ui.say(std.fmt.allocPrint(ui.arena, "{s} is in the waves now", .{name}) catch "");
-}
-
-fn results(ui: *Ui) void {
-    const list = found(ui) orelse return;
-    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
-    defer scroll.deinit();
-    if (list.len == 0) look.text(@src(), "No signal has this in its name.", .{ .color = look.c.dim, .pad = .{ .y = 8 } });
-    for (list, 0..) |x, i| {
-        if (i == 100) break;
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .padding = .{ .y = 3, .h = 3 } });
-        defer row.deinit();
-        const tag = std.fmt.allocPrint(ui.arena, "found {s}", .{x.name}) catch "";
-        if (look.link(@src(), x.name, .{ .font = look.mono(), .tag = tag })) watch(ui, x.name);
-        look.text(@src(), std.fmt.allocPrint(ui.arena, "{d} bit{s}", .{ x.bits, if (x.bits == 1) "" else "s" }) catch "", .{ .font = look.small(), .color = look.c.dim, .pad = .{ .x = 14 } });
-    }
 }
 
 // Advice

@@ -18,7 +18,8 @@
 //!   expect paused|running|failed|empty|open
 //!   expect widget NAME         it is there | expect gone NAME
 //!   expect page NAME | expect chosen NAME | expect project NAME | expect board NAME
-//!   expect theme light|dark | expect clock N | expect watched NAME | expect says TEXT
+//!   expect theme light|dark | expect clock N | expect watched NAME | expect unwatched NAME
+//!   expect colour COLOUR NAME | expect says TEXT
 //!   expect waves N             N clocks are on the window, and all their values are known
 //!                              to it.  Says how long that took.
 //!   expect speed N             million clocks per second, 3% more or less
@@ -233,7 +234,7 @@ const Test = struct {
     fn holds(t: *Test, name: []const u8, value: []const u8) !bool {
         const ui = t.ui;
         const eql = std.mem.eql;
-        const What = enum { paused, running, failed, empty, open, widget, gone, page, chosen, project, board, theme, clock, waves, watched, says, speed };
+        const What = enum { paused, running, failed, empty, open, widget, gone, page, chosen, project, board, theme, clock, waves, watched, unwatched, colour, says, speed };
         const what = std.meta.stringToEnum(What, name) orelse {
             const on = eql(u8, value, "on");
             const p = ui.player orelse return false;
@@ -258,6 +259,12 @@ const Test = struct {
             .waves => if (ui.trace) |*x| ui.waves.covered(x) and @round(ui.waves.clocks) == try std.fmt.parseFloat(f64, value) else false,
             .watched => for (if (ui.trace) |*x| x.names else &.{}) |x| {
                 if (eql(u8, x, value)) break true;
+            } else false,
+            .unwatched => for (ui.view.watched) |x| {
+                if (eql(u8, x.name, value)) break false;
+            } else true,
+            .colour => for (ui.view.watched) |x| {
+                if (std.mem.endsWith(u8, value, x.name) and std.mem.startsWith(u8, value, @tagName(x.colour)) and value.len == x.name.len + @tagName(x.colour).len + 1) break true;
             } else false,
             .says => std.mem.indexOf(u8, ui.note, value) != null or std.mem.indexOf(u8, ui.now.message, value) != null or std.mem.indexOf(u8, ui.dialog.problem, value) != null or std.mem.indexOf(u8, ui.line_problem, value) != null,
             .speed => @abs(ui.view.speed / 1e6 / try std.fmt.parseFloat(f64, value) - 1) < 0.03,

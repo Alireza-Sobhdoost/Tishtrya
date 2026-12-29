@@ -1,0 +1,78 @@
+# Signals of the parts inside a design: the tree, the search, and the colours.
+cli open folder --top Lamp
+expect project Lamp
+cli pause
+expect paused
+cli show waves
+expect page waves
+expect widget part c
+expect gone found c.number
+# What GHDL made has no name for a person
+expect gone found n2_o
+# The part opens and closes, and its signals come and go
+click part c
+expect widget found c.number
+shot tree.png
+click found c.number
+expect watched c.number
+# Those of the design itself are turquoise, and each part has a colour of its own.
+expect colour turquoise clk
+expect colour blue c.number
+click found c.number
+expect unwatched c.number
+click all c
+expect watched c.stop
+expect watched c.number
+click all c
+expect unwatched c.stop
+expect unwatched c.number
+click part c
+expect gone found c.number
+# The search finds also what is in closed parts
+click find
+type ^C\.n.*r$
+expect widget found c.number
+expect gone found number
+expect gone found c.stop
+key enter
+expect watched c.number
+shot search.png
+key escape
+expect gone found c.number
+type (c
+wait 100
+shot unfinished.png
+expect gone found c.number
+key escape
+# A click on the mark, then one on a colour
+drag signal c.number 0.02 0.02
+wait 100
+shot colours.png
+drag signal c.number 0.38 0.38
+expect colour red c.number
+shot red.png
+# The command line does the same
+cli watch c.stop --add --colour purple
+expect colour purple c.stop
+refused watch c.stop --add --colour gold
+expect colour purple c.stop
+cli signals ^c\. --regex
+refused signals (c --regex
+# Building it again keeps what was chosen
+cli watch clk --remove
+expect unwatched clk
+copy folder/rtl/parts/counter.vhd folder/rtl/parts/counter.vhd.old
+cli build
+expect project Lamp
+expect colour red c.number
+expect colour purple c.stop
+expect unwatched clk
+# Without the list there is more room
+click toggle signals
+expect gone find
+shot alone.png
+key Ctrl+f
+expect widget find
+key Ctrl+Shift+L
+expect theme light
+shot light.png

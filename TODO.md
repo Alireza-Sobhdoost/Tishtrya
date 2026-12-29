@@ -60,6 +60,8 @@ move them to **Done** with the date.
 
 ## Done
 
+- [x] 2026-12-29: Signals of every part for the waves, with colours, and a search with regular
+      expressions
 - [x] 2026-12-28: A 16-bit pipelined processor with a data cache runs the same as in GHDL, in
       every mode
 - [x] 2026-12-28: Files that the VHDL reads may lie in a folder above it, and a change is noticed

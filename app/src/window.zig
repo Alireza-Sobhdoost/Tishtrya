@@ -207,6 +207,8 @@ pub const Ui = struct {
     // Copied from the player, so that it never waits for drawing.
     player: ?*Player = null,
     view: View = .{},
+    /// `view.watched` lives here, longer than one frame.
+    watched_arena: std.heap.ArenaAllocator,
     pixels: []dvui.Color.PMA = &.{},
     texture: ?dvui.Texture = null,
     texture_version: u64 = 0,
@@ -236,11 +238,10 @@ pub const Ui = struct {
     dismissed: u64 = 0,
     /// A text field has the keyboard.
     typing: bool = false,
-    wants_find: bool = false,
-    find: [80]u8 = @splat(0),
-    /// The answer to what is in the field.
-    found: ?*tishtrya.host.Job = null,
-    found_for: [80]u8 = @splat(0),
+    /// The signals beside the waves.
+    browser: @import("signals.zig").Browser,
+    /// The colours to choose from are shown for this one, a number in the trace.
+    colouring: ?usize = null,
     /// Going to another clock.
     moving: ?*tishtrya.host.Job = null,
     /// The clock under the mouse, while it is held.
@@ -287,7 +288,7 @@ pub const Ui = struct {
     };
 
     pub fn init(io: std.Io, gpa: std.mem.Allocator, host: *Host) !Ui {
-        return .{ .io = io, .gpa = gpa, .host = host, .now_arena = .init(gpa), .lists = .{ .arena = .init(gpa) } };
+        return .{ .io = io, .gpa = gpa, .host = host, .now_arena = .init(gpa), .lists = .{ .arena = .init(gpa) }, .browser = .init(gpa), .watched_arena = .init(gpa) };
     }
 
     pub fn deinit(ui: *Ui) void {
@@ -295,7 +296,8 @@ pub const Ui = struct {
         ui.now_arena.deinit();
         ui.lists.arena.deinit();
         ui.dialog.close(ui);
-        if (ui.found) |j| if (j.done.load(.acquire)) ui.host.finish(j);
+        ui.browser.deinit();
+        ui.watched_arena.deinit();
         if (ui.survey) |j| if (j.done.load(.acquire)) ui.host.finish(j);
         dialogs.freeAll(ui.gpa, ui.survey_paths);
     }
@@ -322,7 +324,9 @@ pub const Ui = struct {
         ui.message_number = 0;
         ui.texture_version = 0;
         ui.dragged = null;
+        ui.colouring = null;
         ui.waves = .{};
+        ui.browser.forget();
     }
 
     /// Copies what the host and the player have now.
@@ -407,6 +411,11 @@ pub const Ui = struct {
         var to = v.*;
         to.message = try ui.arena.dupe(u8, v.message);
         to.trace = null;
+        ui.view.watched = &.{};
+        _ = ui.watched_arena.reset(.retain_capacity);
+        const watched = try ui.watched_arena.allocator().dupe(tishtrya.player.Watched, v.watched);
+        for (watched) |*x| x.name = try ui.watched_arena.allocator().dupe(u8, x.name);
+        to.watched = watched;
         inline for (.{ "picture", "leds", "digits", "controls", "inputs", "outputs" }) |name| @field(to, name) = @field(ui.view, name);
         if (ui.ready) {
             if (v.picture_version != ui.view.picture_version) @memcpy(to.picture, v.picture);
@@ -417,6 +426,7 @@ pub const Ui = struct {
             ui.trace_version = v.trace_version;
             if (ui.trace) |*t| t.arena.deinit();
             ui.trace = null;
+            ui.colouring = null;
             if (v.trace) |from| {
                 var t: tishtrya.player.Trace = .{ .arena = .init(gpa), .from = from.from };
                 errdefer t.arena.deinit();
@@ -430,6 +440,7 @@ pub const Ui = struct {
                     s.known = try a.dupe(bool, s.known);
                 }
                 t.names = names;
+                t.colours = try a.dupe(tishtrya.player.Colour, from.colours);
                 t.signals = signals;
                 ui.trace = t;
             }
@@ -759,7 +770,8 @@ pub const Ui = struct {
             },
             .find => {
                 h.later(.{ .do = "show", .page = "waves" });
-                ui.wants_find = true;
+                ui.browser.hidden = false;
+                ui.browser.wants_find = true;
             },
             .settings => ui.dialog.open(ui, .settings),
             .pause => p.?.send(.{ .pause = !ui.view.paused }),
@@ -977,6 +989,7 @@ fn speedText(arena: std.mem.Allocator, v: *const View, hz: u64) []const u8 {
 test {
     _ = parts;
     _ = files;
+    _ = @import("signals.zig");
 }
 
 test "arguments" {

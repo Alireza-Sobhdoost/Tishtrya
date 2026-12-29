@@ -22,7 +22,14 @@ pub const Colors = struct {
     bus: Color,
     button: Color,
     edge: Color,
+    /// In the order of `Colour`.
+    waves: [8]Color,
 };
+
+/// Gold is not one of them: it is what is chosen.
+pub fn wave(colour: @import("tishtrya").player.Colour) Color {
+    return c.waves[@intFromEnum(colour)];
+}
 
 const dark: Colors = colors: {
     @setEvalBranchQuota(10_000);
@@ -39,6 +46,7 @@ const dark: Colors = colors: {
         .bus = .fromHex("#8FB8FF"),
         .button = .fromHex("#272B34"),
         .edge = .fromHex("#5A6373"),
+        .waves = .{ .fromHex("#4FDDD6"), .fromHex("#8FB8FF"), .fromHex("#8CE07A"), .fromHex("#FF9F5A"), .fromHex("#FF7B72"), .fromHex("#FF9BD2"), .fromHex("#C4A1FF"), .fromHex("#C3CAD6") },
     };
 };
 const light: Colors = colors: {
@@ -56,6 +64,7 @@ const light: Colors = colors: {
         .bus = .fromHex("#1F3BDB"),
         .button = .fromHex("#E6E9EF"),
         .edge = .fromHex("#7C8696"),
+        .waves = .{ .fromHex("#0B716B"), .fromHex("#2A6CC0"), .fromHex("#2E7D1E"), .fromHex("#B04A08"), .fromHex("#C02626"), .fromHex("#B02A7C"), .fromHex("#6D3FC4"), .fromHex("#525B6A") },
     };
 };
 pub const lit: Color = .fromHex("#FF5A47");

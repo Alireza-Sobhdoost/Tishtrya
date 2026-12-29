@@ -250,6 +250,7 @@ test {
     _ = unread;
     _ = synthesis;
     _ = @import("player.zig");
+    _ = @import("regex.zig");
     _ = @import("predict.zig");
     _ = @import("pieces.zig");
     _ = @import("formulas.zig");
