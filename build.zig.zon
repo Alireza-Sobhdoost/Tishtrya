@@ -1,6 +1,6 @@
 .{
     .name = .tishtrya,
-    .version = "0.1.1",
+    .version = "0.1.2",
     // The one place with the version: programs, packages and tags take it from here.
     // Identifies the project. Never change it.
     .fingerprint = 0x82125237aa2416,
