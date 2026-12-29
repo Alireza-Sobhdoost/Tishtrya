@@ -978,13 +978,9 @@ fn Kernels(comptime Job: type) type {
                 try m.store(given_up, try m.look(stop));
                 try m.done(x);
             }
-            // It does not matter what comes out then.
-            try m.store(w.changed, zero);
-            try m.leaveWhen(l, try m.isSet(try m.load(given_up)));
 
             try m.store(w.level, try m.with(.BitwiseAnd, half, 1));
             try m.call(settle);
-            try m.leaveWhen(l, try m.isSet(try m.load(w.changed)));
             const x = try m.whenElse(low);
             {
                 const y = try m.when(counts);
@@ -1002,6 +998,10 @@ fn Kernels(comptime Job: type) type {
                 for (k.clock, try w.cells.add(&.{ try m.load(k.clock[0]), try m.load(k.clock[1]) }, &.{ one, zero })) |to, y| try m.store(to, y);
             }
             try m.done(x);
+            // Only here: if a whole group leaves in the middle, llvmpipe still runs the rest
+            // of the loop, for nobody, and reads from address 0.  It does not matter what
+            // comes out of a piece that leaves.
+            try m.leaveWhen(l, try m.isSet(try m.u(.BitwiseOr, try m.load(given_up), try m.load(w.changed))));
             try m.endLoop(l);
 
             try m.change(try k.at("failed", 2), 2, n, try m.load(w.changed));

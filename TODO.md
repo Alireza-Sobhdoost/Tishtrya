@@ -34,9 +34,6 @@ move them to **Done** with the date.
 
 - [ ] An automatic test that hits a ball in Butterfly-Escape
 - [ ] Compare with a real board (waits for hardware)
-- [ ] Once, on GitHub (2026-12-28), the test `load` crashed inside `libvulkan_lvp.so`, the graphics
-      driver that calculates on the processor, after a right result. 697 runs with the same driver
-      here were fine. If it comes again: get the core dump
 
 ## Releases
 
