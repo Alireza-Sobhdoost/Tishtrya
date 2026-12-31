@@ -56,7 +56,7 @@ pub const usage =
     \\  picture FILE.png | window FILE.png
     \\                                 the screen of the board, or the whole window
     \\  recording FILE.jsonl | advice | log
-    \\  show board|waves|advice|terminal [screen|buttons|switches|lights|digits|clock|design]
+    \\  show board|waves|memory|advice|terminal [screen|buttons|switches|lights|digits|clock|design]
     \\  theme light|dark | settings [--agent look|press] [--editor E] [--mode M] [--gpu G]
     \\  settings --updates on|off      if the window looks for a newer version once a day
     \\  settings --ghdl FOLDER         where GHDL is, if not on PATH; also --yosys, --zig.
@@ -376,7 +376,7 @@ pub fn translate(io: std.Io, arena: Allocator, words: []const []const u8, proble
             break :watch try w.json(.{ .do = "watch", .signals = if (w.free.len == 0) null else w.free, .add = add, .remove = remove, .colour = w.option("colour") orelse w.option("color") });
         },
         .picture, .window, .recording => try w.json(.{ .do = @tagName(verb), .file = try w.path(try w.word(0, "the file")) }),
-        .show => try w.json(.{ .do = "show", .page = try choice(host.Page, &w, try w.word(0, "board, waves, advice or terminal")), .part = if (w.free.len > 1) try choice(host.Chosen, &w, w.free[1]) else null }),
+        .show => try w.json(.{ .do = "show", .page = try choice(host.Page, &w, try w.word(0, "board, waves, memory, advice or terminal")), .part = if (w.free.len > 1) try choice(host.Chosen, &w, w.free[1]) else null }),
         .theme => try w.json(.{ .do = "settings", .light = std.mem.eql(u8, try w.word(0, "light or dark"), "light") }),
         .settings => settings: {
             const agent = w.option("agent");

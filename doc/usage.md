@@ -126,6 +126,7 @@ builds machine code for your design, which takes about 5 seconds for a game.
 | Press the reset button | `R` |
 | Open the VHDL in your editor, reload it | `Ctrl+E`, `Ctrl+R` |
 | Waves, advice, terminal | `Ctrl+2`, `Ctrl+3`, `Ctrl+4` |
+| Memory debugger | `Ctrl+5` |
 | All shortcuts | `F1` |
 
 - **After a change of the VHDL**, a message lists the changed files, those of the design
@@ -156,6 +157,28 @@ builds machine code for your design, which takes about 5 seconds for a game.
 - Every press shows 100 ms late, always the same. If your computer is too slow for the
   board, the window looks for a slower speed that it can hold.
 - `--board`, `--pins`, `--top`, `--clock` and `--mode` can be added to the command.
+
+### Inspecting memory
+
+Open **Memory** in the sidebar, press `Ctrl+5`, or run `tishtrya show memory`.
+Choose an inferred array. The grid shows one hexadecimal word per cell. Add the
+column offset to the row address to get the word’s address. Use **Previous** and
+**Next** to page through it, or enter a word address in decimal or `0x` hex.
+These are synthesized word addresses, not CPU byte addresses or necessarily the
+original VHDL array indices.
+
+The snapshot has its own simulator clock. During live play the simulator can be
+slightly ahead of the displayed board. Click **Pause to step**, then use **−1 clock**
+and **+1 clock** (or `←` and `→`) to inspect one simulator clock at a time.
+The view is read-only.
+
+This works for RAM and ROM that remain as memory cells after synthesis, including
+arrays that represent cache banks or model external SRAM/DRAM. It does not show
+physical chips, decode cache tags or ways automatically, or recover arrays that
+synthesis optimized away or turned into individual registers. Undefined
+initialization bits display as zero, matching the simulator’s stored values.
+
+Try the [memory debugger sample](../tests/memory-debug/README.md).
 
 ## 3. The command line
 
@@ -467,6 +490,8 @@ This reads commands, one JSON object per line, and answers each with one line:
 | `look` | | Lights, digits and pressed buttons |
 | `picture` | `file` | The last complete picture; without `file`, as base64 in `png` |
 | `waves` | `signals`, `before`, `after` | Their values around this clock: a list of `[clock, value]` for every change |
+| `memories` | | Inferred arrays, in index order: name, width, size, offset, and whether writable |
+| `memory` | `index`, `address`, `count` | Reads hex words at the current clock. Zero-based array index (default 0); absolute numeric word address (default array offset); 1–128 words (default 64) |
 | `back` | `clocks` | Some clocks back, while the last states are still in memory |
 | `signals` | `match`, `regex` | Names of signals inside the design that contain this text. With `"regex":true` it is a [regular expression](#find-signals-with-regular-expressions) |
 | `read` | `signals` | Their values. `null` if a value is not known, see below |

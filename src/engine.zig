@@ -67,7 +67,16 @@ pub const Step = struct {
 };
 pub const no_memory = std.math.maxInt(u32);
 
-pub const Memory = struct { base: u32, words: u32, width: u32, size: u32, offset: u32, readers: []u32 };
+pub const Memory = struct {
+    name: []const u8,
+    writable: bool,
+    base: u32,
+    words: u32,
+    width: u32,
+    size: u32,
+    offset: u32,
+    readers: []u32,
+};
 
 pub const Level = struct { from: Operand, active_high: bool };
 
@@ -898,6 +907,8 @@ const Builder = struct {
             const words = wordsFor(c.param("WIDTH"));
             m.* = @intCast(memories.items.len);
             try memories.append(arena, .{
+                .name = c.name,
+                .writable = c.param("WR_PORTS") != 0,
                 .base = b.word_count,
                 .words = words,
                 .width = c.param("WIDTH"),

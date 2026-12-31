@@ -30,6 +30,7 @@ const analysis = @import("analysis.zig");
 const board = @import("board.zig");
 const digits = @import("digits.zig");
 const history = @import("history.zig");
+const memory = @import("memory.zig");
 const run = @import("run.zig");
 const screen = @import("screen.zig");
 const serve = @import("serve.zig");
@@ -45,6 +46,7 @@ pub const Action = union(enum) {
     load,
     write_picture,
     write_recording,
+    memory_visible: bool,
     command: *Request,
     quit,
 };
@@ -122,6 +124,10 @@ const moments = 32;
 /// A design without a screen is shown this often, in nanoseconds.
 const between = 8_000_000;
 
+pub const MemoryInfo = memory.Info;
+pub const MemoryPage = memory.Page;
+pub const memory_page_words = memory.usual_count;
+
 /// What there is to see.  Belongs to whoever holds the lock.
 pub const View = struct {
     phase: enum { loading, ready, failed } = .loading,
@@ -151,6 +157,9 @@ pub const View = struct {
     trace: ?*const Trace = null,
     /// What the trace shows, also while the design runs and there is none.
     watched: []const Watched = &.{},
+    memories: []const MemoryInfo = &.{},
+    /// Storage belongs to the player. Copy the page before releasing the lock.
+    memory: ?MemoryPage = null,
 };
 
 const Sent = struct { action: Action, time: i96, request: ?*Request = null };
@@ -369,6 +378,11 @@ pub const Player = struct {
     /// Something changed what comes after now.
     stale: bool = true,
     refreshed: i96 = 0,
+    memory_range: memory.Request = .{},
+    memory_arena: ?std.heap.ArenaAllocator = null,
+    memory_visible: bool = false,
+    memory_dirty: bool = true,
+    memory_time: i96 = 0,
     /// Only for digits that share their wires.
     eyes: ?*digits.Eyes = null,
 
@@ -395,6 +409,7 @@ pub const Player = struct {
             t.join();
         }
         p.freeTrace();
+        if (p.memory_arena) |*arena| arena.deinit();
         for (p.watched.items) |x| p.gpa.free(x.name);
         p.watched.deinit(p.gpa);
         p.actions.deinit(p.gpa);
@@ -504,7 +519,8 @@ pub const Player = struct {
             while (true) {
                 const now = p.time();
                 p.lock.lockUncancelable(p.io);
-                while (p.paused and p.waiting == 0 and !p.stale and p.actions.items.len == 0) p.wake.waitUncancelable(p.io, &p.lock);
+                while (p.paused and p.waiting == 0 and !p.stale and !p.memoryPending() and p.actions.items.len == 0)
+                    p.wake.waitUncancelable(p.io, &p.lock);
                 const sent: ?Sent = if (p.actions.items.len != 0) p.actions.items[0] else null;
                 p.lock.unlock(p.io);
                 const x = sent orelse break;
@@ -526,8 +542,13 @@ pub const Player = struct {
                         p.paused = false;
                     },
                     .command => |q| jumped = try p.command(q),
+                    .memory_visible => |visible| {
+                        p.memory_visible = visible;
+                        p.memory_dirty = true;
+                    },
                     else => try p.act(a),
                 }
+                if (jumped or a == .set or was_paused != p.paused) p.memory_dirty = true;
                 if (a == .pause) p.to_next_picture = false;
                 if (jumped or (was_paused and !p.paused)) {
                     p.pace.restart(s.clock, p.time());
@@ -610,6 +631,7 @@ pub const Player = struct {
                 measured_clock = shown;
             }
             p.show(shown, if (p.paused) null else speed);
+            try p.refreshMemory(now);
             if (p.paused) {
                 if (p.waiting == 0) try p.standStill();
             } else if (now - p.refreshed > 100_000_000) p.refresh(now);
@@ -757,6 +779,32 @@ pub const Player = struct {
         p.view.position = if (!p.paused) null else if (s.monitor) |*m| m.position() else null;
     }
 
+    fn memoryPending(p: *const Player) bool {
+        return p.memory_visible and p.memory_dirty and p.view.memories.len != 0;
+    }
+
+    /// Samples only the requested range and only while the tab is visible. The
+    /// simulator runs ahead of the displayed board; the page carries its own clock.
+    fn refreshMemory(p: *Player, now: i96) !void {
+        if (!p.memory_visible or p.view.memories.len == 0) return;
+        const s = &p.session;
+        if (!p.memory_dirty) {
+            if (s.clock == p.view.memory.?.clock) return;
+            if (!p.paused and now - p.memory_time < 100_000_000) return;
+        }
+        var next: std.heap.ArenaAllocator = .init(p.gpa);
+        errdefer next.deinit();
+        const page = try memory.snapshot(next.allocator(), &s.r.engine, s.clock, p.memory_range);
+        p.lock.lockUncancelable(p.io);
+        p.view.memory = page;
+        p.lock.unlock(p.io);
+        if (p.memory_arena) |*arena| arena.deinit();
+        p.memory_arena = next;
+        p.memory_dirty = false;
+        p.memory_time = now;
+        p.notify(p);
+    }
+
     fn connect(p: *Player, design: []const u8) !void {
         const arena = p.arena.allocator();
         var controls: std.ArrayList(*const board.Part) = .empty;
@@ -771,6 +819,8 @@ pub const Player = struct {
         @memset(p.changed, 0);
         const view: View = .{
             .phase = .ready,
+            .paused = p.paused,
+            .memories = try memory.describe(arena, &p.session.r.engine),
             .picture = if (p.session.monitor != null) try arena.alloc(u8, screen.width * screen.height * 3) else &.{},
             .leds = try arena.alloc(bool, if (b) |x| x.leds.len else 0),
             .digits = try arena.alloc(u8, if (b) |x| x.digits.len else 0),
@@ -843,7 +893,7 @@ pub const Player = struct {
                     return p.say("Cannot write {s}: {s}", .{ path, @errorName(e) });
                 try p.say("Saved {s}. Play it with: tishtrya serve", .{path});
             },
-            .pause, .next_picture, .command, .quit => unreachable,
+            .pause, .next_picture, .memory_visible, .command, .quit => unreachable,
         }
     }
 
@@ -856,7 +906,7 @@ pub const Player = struct {
         @memset(p.changed, 0);
     }
 
-    const Own = enum { pause, go, next, state, reset, watch, span, recording, advice };
+    const Own = enum { pause, go, next, state, reset, watch, span, memory_view, recording, advice };
 
     /// Carries out one command and answers it.  Returns true if the design did not just
     /// run on, but is somewhere else now.
@@ -867,7 +917,21 @@ pub const Player = struct {
         // Before finish(), because then it may be gone.
         defer q.finish(p.io);
         const out = &q.answer.writer;
-        const Any = struct { do: []const u8 = "", id: ?std.json.Value = null, name: ?[]const u8 = null, signals: ?[]const []const u8 = null, add: bool = false, remove: bool = false, colour: ?[]const u8 = null, clocks: ?u32 = null, from: ?u64 = null, file: ?[]const u8 = null };
+        const Any = struct {
+            do: []const u8 = "",
+            id: ?std.json.Value = null,
+            name: ?[]const u8 = null,
+            signals: ?[]const []const u8 = null,
+            add: bool = false,
+            remove: bool = false,
+            colour: ?[]const u8 = null,
+            clocks: ?u32 = null,
+            from: ?u64 = null,
+            file: ?[]const u8 = null,
+            index: u32 = 0,
+            address: ?u32 = null,
+            count: u32 = memory.usual_count,
+        };
         const c = std.json.parseFromSliceLeaky(Any, arena, q.text, .{ .ignore_unknown_fields = true }) catch Any{};
         return p.carryOut(arena, q.text, c, out) catch |e| {
             // Half an answer may be there already.
@@ -907,6 +971,7 @@ pub const Player = struct {
             if (ok and m != .run) try p.recording.writer.print("{s}\n", .{std.mem.trim(u8, text, " \r\n")});
             switch (m) {
                 .run, .press => {
+                    p.memory_dirty = true;
                     if (m == .press) p.recorded = s.clock;
                     p.stale = true;
                     p.queued_picture = null;
@@ -918,6 +983,7 @@ pub const Player = struct {
                     return ok;
                 },
                 .set => {
+                    p.memory_dirty = true;
                     p.stale = true;
                     return false;
                 },
@@ -989,6 +1055,12 @@ pub const Player = struct {
                 p.stale = true;
                 p.last_from = c.from orelse s.clock -| p.span / 10 * 6;
                 p.last_clock = s.clock;
+            },
+            .memory_view => {
+                const request: memory.Request = .{ .index = c.index, .address = c.address, .count = c.count };
+                try s.checkMemory(arena, request);
+                p.memory_range = request;
+                p.memory_dirty = true;
             },
             .state, .recording, .advice => {},
         }

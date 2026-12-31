@@ -268,7 +268,7 @@ pub fn stroke(rs: dvui.RectScale, points: []const [2]f32, thickness: f32, color:
     dvui.Path.stroke(.{ .points = buffer[0..points.len] }, .{ .thickness = thickness * rs.s, .color = plain(color) });
 }
 
-pub const Icon = enum { board, waves, advice, terminal, plus, folder, chip };
+pub const Icon = enum { board, waves, memory, advice, terminal, plus, folder, chip };
 
 /// Line drawings on a field of 24 x 24.
 pub fn icon(rs: dvui.RectScale, which: Icon, color: Color) void {
@@ -280,6 +280,11 @@ pub fn icon(rs: dvui.RectScale, which: Icon, color: Color) void {
             stroke(rs, &.{ .{ 7.5, 20 }, .{ 16.5, 20 } }, t, color);
         },
         .waves => stroke(rs, &.{ .{ 2, 17 }, .{ 6, 17 }, .{ 6, 7 }, .{ 10, 7 }, .{ 10, 17 }, .{ 14, 17 }, .{ 14, 7 }, .{ 18, 7 }, .{ 18, 17 }, .{ 22, 17 } }, t, color),
+        .memory => {
+            stroke(rs, &.{ .{ 3, 5 }, .{ 21, 5 }, .{ 21, 19 }, .{ 3, 19 }, .{ 3, 4.2 } }, t, color);
+            stroke(rs, &.{ .{ 3, 12 }, .{ 21, 12 } }, t, color);
+            for ([_]f32{ 9, 15 }) |x| stroke(rs, &.{ .{ x, 5 }, .{ x, 19 } }, t, color);
+        },
         .advice => {
             var bulb: [21][2]f32 = undefined;
             for (&bulb, 0..) |*p, i| {

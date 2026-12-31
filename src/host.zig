@@ -38,7 +38,7 @@ pub const usage =
     \\
 ;
 
-pub const Page = enum { board, waves, advice, terminal };
+pub const Page = enum { board, waves, memory, advice, terminal };
 /// What a person can choose on the page of the board.
 pub const Chosen = enum { design, screen, clock, digits, lights, switches, buttons };
 
@@ -49,7 +49,7 @@ pub const Entry = struct { who: Who, text: []const u8, answer: []const u8 };
 const Own = enum { hello, status, entities, setup, open, new, build, close, projects, forget, boards, use_board, correct_board, import_board, new_board, remove_board, settings, tools, show, window, log, quit };
 
 /// What an agent may do as long as the person has not allowed more.
-const looking = [_][]const u8{ "hello", "status", "entities", "setup", "projects", "boards", "tools", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "advice" };
+const looking = [_][]const u8{ "hello", "status", "entities", "setup", "projects", "boards", "tools", "show", "window", "log", "info", "state", "look", "picture", "signals", "read", "waves", "memories", "memory", "advice" };
 
 const Fields = struct {
     do: []const u8 = "",
@@ -600,7 +600,11 @@ pub const Host = struct {
 
     fn show(h: *Host, f: *const Fields) void {
         h.lock.lockUncancelable(h.io);
-        if (f.page) |x| h.page = x;
+        if (f.page) |x| {
+            const visible = x == .memory;
+            if (visible != (h.page == .memory)) if (h.wanted) |p| p.send(.{ .memory_visible = visible });
+            h.page = x;
+        }
         if (f.part) |x| h.chosen = x;
         if (f.light) |x| h.settings.light = x;
         h.changed();
@@ -937,6 +941,7 @@ pub const Host = struct {
     fn put(h: *Host, p: ?*Player) void {
         h.lock.lockUncancelable(h.io);
         h.wanted = p;
+        if (h.page == .memory) if (p) |x| x.send(.{ .memory_visible = true });
         if (!h.windowed) h.player = p;
         h.lock.unlock(h.io);
         while (true) {

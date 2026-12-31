@@ -148,7 +148,7 @@ const tools = [_]Tool{
     .{
         .name = "commands",
         .title = "Commands of the command line",
-        .text = "Carry out several commands of the command line `tishtrya`, one after the other, without the word tishtrya. Stops at the first that fails. For tests with several steps, and for everything without a tool of its own. `picture` without a file gives the picture, so [\"press KEY2 --for 100ms\",\"run 5 pictures\",\"picture\",\"run 5 pictures\",\"picture\"] shows a movement. Also: go (run at real speed, for the person), pause, reset, back CLOCKS, remember, go-back, watch SIGNAL... (waves in the window), show board|waves|advice|terminal, boards, board add PINFILE --name N, board new NAME --buttons 4 --leds 8 --mhz 50, board use NAME, projects, close, log (what the person did). `help` lists all.",
+        .text = "Carry out several commands of the command line `tishtrya`, one after the other, without the word tishtrya. Stops at the first that fails. For tests with several steps, and for everything without a tool of its own. `picture` without a file gives the picture, so [\"press KEY2 --for 100ms\",\"run 5 pictures\",\"picture\",\"run 5 pictures\",\"picture\"] shows a movement. Also: go (run at real speed, for the person), pause, reset, back CLOCKS, remember, go-back, watch SIGNAL... (waves in the window), show board|waves|memory|advice|terminal, boards, board add PINFILE --name N, board new NAME --buttons 4 --leds 8 --mhz 50, board use NAME, projects, close, log (what the person did). `help` lists all.",
         .input =
         \\{"type":"object","properties":{"lines":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["lines"],"additionalProperties":false}
         ,
