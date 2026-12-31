@@ -44,6 +44,8 @@
   Laptop. [Not every design does](#limits).
 - **Nothing is hidden**: stop at any clock, go back in time, and see any signal of any entity
   as a wave. Find signals with regular expressions.
+- **Memory**: inspect synthesized RAM and ROM as a grid of hex words, jump to an address,
+  or rewind to check a write. Try the [memory debugger sample](tests/memory-debug/README.md).
 - **Advice**: latches, logic that feeds itself, signals that nobody reads and parts that
   never run, with file and line.
 - **One board for everybody**: the window, the command line and an AI agent use the same

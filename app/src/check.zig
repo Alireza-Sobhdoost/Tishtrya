@@ -22,6 +22,7 @@
 //!   expect colour COLOUR NAME | expect says TEXT
 //!   expect waves N             N clocks are on the window, and all their values are known
 //!                              to it.  Says how long that took.
+//!   expect memory NAME ADDRESS HEX | expect memory-clock N
 //!   expect speed N             million clocks per second, 3% more or less
 //!   expect gap MS              no picture came later than this after the one before,
 //!                              since the last `expect gap` or `forget gap`
@@ -234,7 +235,7 @@ const Test = struct {
     fn holds(t: *Test, name: []const u8, value: []const u8) !bool {
         const ui = t.ui;
         const eql = std.mem.eql;
-        const What = enum { paused, running, failed, empty, open, widget, gone, page, chosen, project, board, theme, clock, waves, watched, unwatched, colour, says, speed };
+        const What = enum { paused, running, failed, empty, open, widget, gone, page, chosen, project, board, theme, clock, waves, memory, @"memory-clock", watched, unwatched, colour, says, speed };
         const what = std.meta.stringToEnum(What, name) orelse {
             const on = eql(u8, value, "on");
             const p = ui.player orelse return false;
@@ -257,6 +258,16 @@ const Test = struct {
             .theme => ui.now.settings.light == eql(u8, value, "light"),
             .clock => ui.view.clock == try std.fmt.parseInt(u64, value, 10),
             .waves => if (ui.trace) |*x| ui.waves.covered(x) and @round(ui.waves.clocks) == try std.fmt.parseFloat(f64, value) else false,
+            .@"memory-clock" => if (ui.view.memory) |m| m.clock == try std.fmt.parseInt(u64, value, 10) else false,
+            .memory => found: {
+                const page = ui.view.memory orelse break :found false;
+                var args = std.mem.tokenizeScalar(u8, value, ' ');
+                const bank = args.next() orelse return error.BadMemoryCheck;
+                const address = try std.fmt.parseInt(u32, args.next() orelse return error.BadMemoryCheck, 0);
+                const expected = args.next() orelse return error.BadMemoryCheck;
+                if (!eql(u8, ui.view.memories[page.index].name, bank) or address < page.first or address - page.first >= page.values.len) break :found false;
+                break :found eql(u8, page.values[address - page.first], expected);
+            },
             .watched => for (if (ui.trace) |*x| x.names else &.{}) |x| {
                 if (eql(u8, x, value)) break true;
             } else false,
@@ -394,7 +405,7 @@ const Test = struct {
             mod |= if (std.mem.eql(u8, name[0..i], "Ctrl")) c.SDL_KMOD_LCTRL else c.SDL_KMOD_LSHIFT;
             name = name[i + 1 ..];
         }
-        const names = [_]struct { []const u8, c.SDL_Keycode }{ .{ "space", ' ' }, .{ "enter", c.SDLK_RETURN }, .{ "escape", c.SDLK_ESCAPE }, .{ "left", c.SDLK_LEFT }, .{ "right", c.SDLK_RIGHT }, .{ "F1", c.SDLK_F1 }, .{ "F5", c.SDLK_F5 }, .{ "F9", c.SDLK_F9 } };
+        const names = [_]struct { []const u8, c.SDL_Keycode }{ .{ "space", ' ' }, .{ "enter", c.SDLK_RETURN }, .{ "escape", c.SDLK_ESCAPE }, .{ "left", c.SDLK_LEFT }, .{ "right", c.SDLK_RIGHT }, .{ "down", c.SDLK_DOWN }, .{ "up", c.SDLK_UP }, .{ "F1", c.SDLK_F1 }, .{ "F5", c.SDLK_F5 }, .{ "F9", c.SDLK_F9 } };
         const code = for (names) |x| {
             if (std.mem.eql(u8, x[0], name)) break x[1];
         } else std.ascii.toLower(name[0]);

@@ -54,6 +54,7 @@ Tishtrya/
 │   ├── serve.zig         the serve command: a program or agent plays
 │   ├── doubt.zig         finds the values of those registers when somebody asks
 │   ├── player.zig        runs a design on its own thread, at a steady speed
+│   ├── memory.zig        pages of stored words for the memory debugger
 │   ├── history.zig       looks back: waves, and one clock back
 │   ├── regex.zig         regular expressions, to find signals
 │   ├── host.zig          the open project, for the window, the command line and agents
@@ -76,7 +77,8 @@ Tishtrya/
 │   │   ├── window.zig    the frame: menus, title, row of pages, keyboard
 │   │   ├── start.zig     the page without an open project
 │   │   ├── parts.zig     the page of the board
-│   │   ├── dock.zig      waves, advice and terminal
+│   │   ├── dock.zig      waves, memory, advice and terminal
+│   │   ├── memory.zig    hex grid, bank selection and word-address navigation
 │   │   ├── signals.zig   the parts and signals beside the waves
 │   │   ├── dialogs.zig   new project, boards, settings, shortcuts
 │   │   ├── newer.zig     looks for a newer version, beside the window
@@ -107,6 +109,8 @@ Tishtrya/
 │   ├── wide.vhd          a counter, a flag and a wide register that depend on each other
 │   ├── fleeting.vhd      a register whose old value never matters, and three that matter
 │   ├── buttons.jsonl     another one: buttons and jumps while many pieces run
+│   ├── memory-debug/    documented fixture for the Memory tab test
+│   │   └── rtl/memory_debug.vhd   two initialized RAMs with a shared write button
 │   └── expected/         the report expected for each design
 ├── doc/
 │   ├── usage.md          how to use Tishtrya
@@ -209,7 +213,8 @@ Tishtrya/
 | `src/run.zig` | Zig | `tishtrya run`: sets inputs, writes the outputs to a trace, measures speed |
 | `src/serve.zig` | Zig | `tishtrya serve`: carries out commands from a program, one JSON line each. Uses `run.zig` for the clock |
 | `src/doubt.zig` | Zig | Used by `serve.zig`: finds the right value of such a register when somebody reads it, or says that it is not known |
-| `src/player.zig` | Zig | Runs a design for the window and `tishtrya host`: own thread, a queue of pictures, one constant speed, a fixed delay for every press, pause, recording. Uses `serve.zig` |
+| `src/player.zig` | Zig | Runs a design for the window and `tishtrya host`: own thread, a queue of pictures, one constant speed, a fixed delay for every press, pause, recording, and memory snapshots. Uses `serve.zig` |
+| `src/memory.zig` | Zig | Lists inferred arrays and formats a bounded page of the engine’s stored words as hex, shared by the window player and JSON `serve` |
 | `src/history.zig` | Zig | Keeps some complete states and every change of an input. Shows waves by running that part again in a copy. Used by `serve.zig` and `player.zig` |
 | `src/regex.zig` | Zig | Regular expressions, because Zig has none. Follows all ways to read a name at once, so no expression takes forever. Used by `serve.zig` and the window |
 | `src/host.zig` | Zig | Opens and builds projects, runs the player, and answers commands from the window and from a socket. See [below](#one-board-for-everybody) |
@@ -471,6 +476,24 @@ One look can run a million clocks again, so nobody should have to wait for it tw
   mouse (`Place` in `app/src/dock.zig`) then only draw another part of them, and go from pixel
   to pixel where many changes are in one. Only outside of these clocks the window asks for more.
 
+### How the Memory tab works
+
+```
+VHDL array → GHDL/Yosys $mem_v2 → Engine.memories + Engine.values
+                                                │
+                                    src/memory.zig (address range → hex)
+                                        ┌───────┴─────────┐
+                                   player.View        serve JSON
+                                        │
+                               app/src/memory.zig
+```
+
+The player samples only the selected range while the tab is visible. The snapshot
+uses the simulator's actual clock, which can run ahead of the displayed board. The
+app copies the page under the player lock and draws it after releasing that lock.
+The hex grid does not touch the design's read ports. Pausing, stepping, and restoring
+or rewinding state show the stored words at the new clock.
+
 ### How the window works
 
 `app/` is a package of its own, so that the `tishtrya` program can be built without
@@ -500,7 +523,8 @@ the design never waits for the drawing.
 | `src/window.zig` | Zig | The frame around the pages: menus, title, row of pages, status line, trouble, and the keyboard. One table names every menu item with its key |
 | `src/start.zig` | Zig | Without an open project: three doors, of which the one under the mouse or the keyboard grows, and the last projects |
 | `src/parts.zig` | Zig | The page of the board: screen, digits, lights, switches, buttons, and what the chosen one is connected to |
-| `src/dock.zig` | Zig | Below the board: waves with their colours, advice, terminal |
+| `src/dock.zig` | Zig | Below the board: waves with their colours, Memory, advice, terminal |
+| `src/memory.zig` | Zig | The Memory tab: bank picker, address jumps, paged hex grid and snapshot clock |
 | `src/signals.zig` | Zig | Beside the waves: makes a tree of parts from the names of the signals (`u_cpu.u_alu.sum`), and searches in it. The chosen signals and their colours are kept by `player.zig`, so that the command line changes the same ones |
 | `src/newer.zig` | Zig | Looks for a newer version and installs it in its own thread, with `src/update.zig` of Tishtrya, so that the window goes on. Also the look once a day |
 | `src/dialogs.zig` | Zig | New project, the page before a design opens (its top entity, and its board as a table), list of boards, a board from a pin file or from scratch, settings, shortcuts, a newer version, about |
@@ -520,6 +544,7 @@ the design never waits for the drawing.
 | `tools.txt` | Menus, waves from close to wide, advice, terminal and themes, in a large and in a small window |
 | in `run.sh` | The real speed on a slower board, no board, and a broken file |
 | `waves.txt` | Walks through the waves while the engine makes new ones |
+| `memory.txt` | Pages and jumps to an address, then checks the memory snapshot before a write, after it, and after rewinding |
 | `signals.txt` | The parts and their signals, the search, colours, the same from the command line, and that all of it stays after building again. Uses `tests/folder/` |
 | `update.txt` | The note about a newer version, looking for one, an installation that fails, and the setting |
 | `quit.txt` | `tishtrya quit` ends the window |

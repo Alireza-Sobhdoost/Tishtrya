@@ -10,8 +10,9 @@
 #      changes the same board,
 #   6. walks through the waves while the engine makes new ones,
 #   7. chooses signals of the parts of a design, finds them and gives them colours,
-#   8. looks for a newer version, which a file has instead of GitHub,
-#   9. is ended by the command line.
+#   8. reads, pages, writes and rewinds the sample's memory,
+#   9. looks for a newer version, which a file has instead of GitHub,
+#  10. is ended by the command line.
 # The first one also on the GPU, if there is an NVIDIA GPU and nvcc (or NVCC=...).
 # Everything Tishtrya keeps goes to a temporary folder, not to the person's own.
 #
@@ -81,7 +82,7 @@ done
 sed 's/50000000/5000000/' "$board" > slow.zon
 ! cmp -s "$board" slow.zon
 printf 'wait 1500\nexpect speed 5\nshot window.png\n' > slow.txt
-printf 'key 2\nwait 600\nkey space\nexpect paused\nshot window.png\n' > none.txt
+printf 'key 2\nwait 600\nkey space\nexpect paused\nshot window.png\nkey Ctrl+5\nexpect widget no memories\n' > none.txt
 pids=()
 # The real speed can only be right on a computer that is fast enough.
 if [ -n "${SKIP_SPEED:-}" ]; then
@@ -107,6 +108,8 @@ cp boards/digits.vhd boards/good.vhd
 sed 's/time <= time + 1;/time <= time + ;/' boards/good.vhd > boards/broken.vhd
 SIZE="1280 820" window boards "$root/app/tests/boards.txt" & pids+=($!)
 window waves "$root/app/tests/waves.txt" "$work/vga.json" --board "$board" --pins "$pins" --mode compiled & pids+=($!)
+cp -r "$root/tests/memory-debug" "$work/memory-design"
+window memory "$root/app/tests/memory.txt" "$work/memory-design" --mode changed & pids+=($!)
 window quit "$root/app/tests/quit.txt" "$work/vga.json" --board "$board" --pins "$pins" & pids+=($!)
 echo '{"tag_name":"v9.9.9","html_url":"https://example.org/new","assets":[]}' > release.json
 TISHTRYA_UPDATES="file://$work/release.json" window update "$root/app/tests/update.txt" & pids+=($!)

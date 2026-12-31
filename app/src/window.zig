@@ -18,6 +18,7 @@ const start = @import("start.zig");
 const parts = @import("parts.zig");
 const dock = @import("dock.zig");
 const dialogs = @import("dialogs.zig");
+const memory = @import("memory.zig");
 const files = @import("files.zig");
 const trouble = @import("trouble.zig");
 const Host = tishtrya.host.Host;
@@ -153,7 +154,7 @@ pub fn parse(io: std.Io, arena: std.mem.Allocator, args: []const [:0]const u8) !
 }
 
 /// Everything a menu or a shortcut can do.
-pub const Do = enum { new, open, open_files, top, pins, boards, save_picture, save_recording, close, quit, editor, build, copy_picture, find, settings, pause, next, before, after, remember, back, reset, board, waves, advice, terminal, theme, larger, smaller, agent, connect, keys, update, about };
+pub const Do = enum { new, open, open_files, top, pins, boards, save_picture, save_recording, close, quit, editor, build, copy_picture, find, settings, pause, next, before, after, remember, back, reset, board, waves, memory, advice, terminal, theme, larger, smaller, agent, connect, keys, update, about };
 
 pub const Item = struct {
     menu: enum { File, Edit, Run, View, Agent, Help },
@@ -193,6 +194,7 @@ pub const items = [_]Item{
     .{ .menu = .Run, .name = "Reset the board", .do = .reset, .keys = "R", .key = .r, .begins = true },
     .{ .menu = .View, .name = "Board", .do = .board, .keys = "Ctrl+1", .key = .one, .ctrl = true },
     .{ .menu = .View, .name = "Waves", .do = .waves, .keys = "Ctrl+2", .key = .two, .ctrl = true },
+    .{ .menu = .View, .name = "Memory", .do = .memory, .keys = "Ctrl+5", .key = .five, .ctrl = true },
     .{ .menu = .View, .name = "Advice", .do = .advice, .keys = "Ctrl+3", .key = .three, .ctrl = true },
     .{ .menu = .View, .name = "Terminal", .do = .terminal, .keys = "Ctrl+4", .key = .four, .ctrl = true },
     .{ .menu = .View, .name = "Light theme", .do = .theme, .keys = "Ctrl+Shift+L", .key = .l, .ctrl = true, .shift = true, .open = false, .begins = true },
@@ -262,6 +264,7 @@ pub const Ui = struct {
     moving: ?*tishtrya.host.Job = null,
     /// The clock under the mouse, while it is held.
     dragged: ?u64 = null,
+    memory_browser: memory.Browser = .{},
     line: [400]u8 = @splat(0),
     line_problem: []const u8 = "",
     said: usize = 0,
@@ -342,6 +345,7 @@ pub const Ui = struct {
         ui.dragged = null;
         ui.colouring = null;
         ui.waves = .{};
+        ui.memory_browser = .{};
         ui.browser.forget();
     }
 
@@ -427,6 +431,9 @@ pub const Ui = struct {
         var to = v.*;
         to.message = try ui.arena.dupe(u8, v.message);
         to.trace = null;
+        to.memories = &.{};
+        to.memory = null;
+        if (ui.now.page == .memory) try memory.copy(ui.arena, v, &to);
         ui.view.watched = &.{};
         _ = ui.watched_arena.reset(.retain_capacity);
         const watched = try ui.watched_arena.allocator().dupe(tishtrya.player.Watched, v.watched);
@@ -611,7 +618,7 @@ pub const Ui = struct {
         const w = look.em(76);
         var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .vertical, .background = true, .color_fill = look.plain(c.panel), .min_size_content = .{ .w = w, .h = 0 }, .max_size_content = .width(w), .padding = .{ .y = 10 } });
         defer column.deinit();
-        const pages = [_]struct { tishtrya.host.Page, look.Icon, []const u8 }{ .{ .board, .board, "Board" }, .{ .waves, .waves, "Waves" }, .{ .advice, .advice, "Advice" }, .{ .terminal, .terminal, "Terminal" } };
+        const pages = [_]struct { tishtrya.host.Page, look.Icon, []const u8 }{ .{ .board, .board, "Board" }, .{ .waves, .waves, "Waves" }, .{ .memory, .memory, "Memory" }, .{ .advice, .advice, "Advice" }, .{ .terminal, .terminal, "Terminal" } };
         for (pages, 0..) |x, i| {
             const on = ui.now.page == x[0];
             var b: dvui.ButtonWidget = undefined;
@@ -848,7 +855,7 @@ pub const Ui = struct {
             .remember => p.?.send(.save),
             .back => p.?.send(.load),
             .reset => h.later(.{ .do = "reset" }),
-            .board, .waves, .advice, .terminal => h.later(.{ .do = "show", .page = @tagName(what) }),
+            .board, .waves, .memory, .advice, .terminal => h.later(.{ .do = "show", .page = @tagName(what) }),
             .theme => h.later(.{ .do = "settings", .light = !ui.now.settings.light }),
             .larger => h.later(.{ .do = "settings", .sizes = @min(2, ui.now.settings.sizes * 1.1) }),
             .smaller => h.later(.{ .do = "settings", .sizes = @max(0.7, ui.now.settings.sizes / 1.1) }),

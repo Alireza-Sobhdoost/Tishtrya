@@ -1,6 +1,6 @@
 // Copyright 2026 Alireza Sobhdoost
 // SPDX-License-Identifier: Apache-2.0
-//! The pages below the board: waves, advice and the terminal.
+//! The pages below the board: waves, memory, advice and the terminal.
 const std = @import("std");
 const dvui = @import("dvui");
 const tishtrya = @import("tishtrya");
@@ -12,13 +12,19 @@ const words = tishtrya.words;
 const Signal = tishtrya.history.Signal;
 
 pub fn show(ui: *Ui, room: f32) !void {
-    const share: f32 = if (ui.now.page == .terminal) 0.3 else 0.42;
-    const h = std.math.clamp(room * share, 150, 460);
+    const share: f32 = switch (ui.now.page) {
+        .terminal => 0.3,
+        .memory => 0.56,
+        else => 0.42,
+    };
+    const max_height: f32 = if (ui.now.page == .memory) 620 else 460;
+    const h = std.math.clamp(room * share, 150, max_height);
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .height(h), .max_size_content = .height(h), .background = true, .color_fill = look.plain(look.c.input.lerp(look.c.ground, 0.4)), .padding = .{ .x = 16, .y = 8, .w = 16, .h = 8 } });
     defer box.deinit();
     switch (ui.now.page) {
         .board => {},
         .waves => waves(ui),
+        .memory => try @import("memory.zig").show(ui),
         .advice => advice(ui),
         .terminal => terminal(ui),
     }

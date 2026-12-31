@@ -13,6 +13,7 @@ const nl = @import("netlist.zig");
 const analysis = @import("analysis.zig");
 const digits = @import("digits.zig");
 const engine = @import("engine.zig");
+const memory = @import("memory.zig");
 const board = @import("board.zig");
 const png = @import("png.zig");
 const screen = @import("screen.zig");
@@ -50,6 +51,9 @@ pub const usage =
     \\  {"do":"waves","signals":["a","b"],"before":N,"after":N}
     \\                                         their values around this clock: a list of
     \\                                         [clock, value] for every change.  null is unknown
+    \\  {"do":"memories"}                      inferred memory arrays, in index order
+    \\  {"do":"memory","index":I,"address":A,"count":N}
+    \\                                         hex words at the current clock (up to 128)
     \\  {"do":"back","clocks":N}               some clocks back.  Not very far: only while
     \\                                         the last states are still in memory
     \\  {"do":"save","name":"x"}               remember everything
@@ -81,6 +85,8 @@ const Command = union(enum) {
     signals: struct { match: []const u8 = "", regex: bool = false },
     read: struct { signals: []const []const u8 },
     waves: struct { signals: []const []const u8, before: u32 = 0, after: u32 = 100 },
+    memories: struct {},
+    memory: memory.Request,
     back: struct { clocks: u64 = 1 },
     save: struct { name: []const u8 },
     load: struct { name: []const u8 },
@@ -193,11 +199,24 @@ pub const Session = struct {
                 try out.endObject();
             },
             .waves => |c| try s.writeWaves(scratch, c, out),
+            .memories => try field(out, "memories", try memory.describe(scratch, &s.r.engine)),
+            .memory => |c| {
+                try s.checkMemory(scratch, c);
+                try field(out, "memory", try memory.snapshot(scratch, &s.r.engine, s.clock, c));
+            },
             .back => |c| try s.back(scratch, c.clocks),
             .save => |c| try s.save(c.name),
             .load => |c| try s.load(scratch, c.name),
             .quit => {},
         }
+    }
+
+    pub fn checkMemory(s: *Session, scratch: Allocator, c: memory.Request) !void {
+        _ = memory.range(&s.r.engine, c) catch |e| return switch (e) {
+            error.NoSuchMemory => s.fail(scratch, "there is no memory with index {d}; list them with memories", .{c.index}),
+            error.AddressOutOfRange => s.fail(scratch, "address is outside memory {s}", .{s.r.engine.memories[c.index].name}),
+            error.InvalidCount => s.fail(scratch, "request 1 to {d} memory words", .{memory.max_count}),
+        };
     }
 
     pub fn writeInfo(s: *Session, out: *Json) !void {
