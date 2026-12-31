@@ -168,8 +168,9 @@ These are synthesized word addresses, not CPU byte addresses or necessarily the
 original VHDL array indices.
 
 The snapshot has its own simulator clock. During live play the simulator can be
-slightly ahead of the displayed board. Pause to inspect an exact moment, and use
-stepping or rewind to see the contents at another clock. The view is read-only.
+slightly ahead of the displayed board. Click **Pause to step**, then use **−1 clock**
+and **+1 clock** (or `←` and `→`) to inspect one simulator clock at a time.
+The view is read-only.
 
 This works for RAM and ROM that remain as memory cells after synthesis, including
 arrays that represent cache banks or model external SRAM/DRAM. It does not show

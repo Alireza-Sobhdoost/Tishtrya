@@ -850,8 +850,10 @@ pub const Ui = struct {
             .settings => ui.dialog.open(ui, .settings),
             .pause => p.?.send(.{ .pause = !ui.view.paused }),
             .next => if (ui.view.picture.len != 0) p.?.send(.next_picture),
-            .before => ui.move(ui.view.clock -| 1),
-            .after => ui.move(ui.view.clock + 1),
+            .before, .after => {
+                const forward = what == .after;
+                if (ui.now.page == .memory) ui.stepMemory(forward) else ui.move(if (forward) ui.view.clock + 1 else ui.view.clock -| 1);
+            },
             .remember => p.?.send(.save),
             .back => p.?.send(.load),
             .reset => h.later(.{ .do = "reset" }),
@@ -873,13 +875,28 @@ pub const Ui = struct {
         }
     }
 
-    /// Lets the design go to another clock, if it does not already go somewhere.
-    pub fn move(ui: *Ui, clock: u64) void {
+    fn readyToMove(ui: *Ui) bool {
         if (ui.moving) |j| {
-            if (!j.done.load(.acquire)) return;
+            if (!j.done.load(.acquire)) return false;
             ui.host.finish(j);
             ui.moving = null;
         }
+        return true;
+    }
+
+    /// The memory snapshot uses the simulator's clock, which can run ahead of
+    /// the board shown in the window. Request a relative step at the simulator.
+    pub fn stepMemory(ui: *Ui, forward: bool) void {
+        if (!ui.readyToMove()) return;
+        if (!ui.view.paused) return ui.player.?.send(.{ .pause = true });
+        if (!forward and (if (ui.view.memory) |m| m.clock else ui.view.clock) == 0) return;
+        const command: []const u8 = if (forward) "run" else "back";
+        ui.moving = ui.host.begun(.{ .do = command, .clocks = 1 });
+    }
+
+    /// Lets the design go to another clock, if it does not already go somewhere.
+    pub fn move(ui: *Ui, clock: u64) void {
+        if (!ui.readyToMove()) return;
         const now = ui.view.clock;
         if (!ui.view.paused) return ui.player.?.send(.{ .pause = true });
         if (clock == now) return;

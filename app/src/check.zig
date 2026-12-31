@@ -260,12 +260,18 @@ const Test = struct {
             .waves => if (ui.trace) |*x| ui.waves.covered(x) and @round(ui.waves.clocks) == try std.fmt.parseFloat(f64, value) else false,
             .@"memory-clock" => if (ui.view.memory) |m| m.clock == try std.fmt.parseInt(u64, value, 10) else false,
             .memory => found: {
-                const page = ui.view.memory orelse break :found false;
+                // The copy drawn by the window belongs to the frame's arena,
+                // which has already been released here.
+                if (ui.now.page != .memory) break :found false;
+                const p = ui.player orelse break :found false;
+                p.lock.lockUncancelable(p.io);
+                defer p.lock.unlock(p.io);
+                const page = p.view.memory orelse break :found false;
                 var args = std.mem.tokenizeScalar(u8, value, ' ');
                 const bank = args.next() orelse return error.BadMemoryCheck;
                 const address = try std.fmt.parseInt(u32, args.next() orelse return error.BadMemoryCheck, 0);
                 const expected = args.next() orelse return error.BadMemoryCheck;
-                if (!eql(u8, ui.view.memories[page.index].name, bank) or address < page.first or address - page.first >= page.values.len) break :found false;
+                if (!eql(u8, p.view.memories[page.index].name, bank) or address < page.first or address - page.first >= page.values.len) break :found false;
                 break :found eql(u8, page.values[address - page.first], expected);
             },
             .watched => for (if (ui.trace) |*x| x.names else &.{}) |x| {

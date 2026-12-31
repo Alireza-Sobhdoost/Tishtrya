@@ -65,11 +65,24 @@ pub fn show(ui: *Ui) !void {
         return;
     };
     const info = v.memories[page.index];
+    clockControls(ui, page.clock);
     try bank(ui, page, info);
     navigation(ui, page, info);
     if (ui.memory_browser.problem.len != 0) look.text(@src(), ui.memory_browser.problem, .{ .font = look.small(), .color = look.c.chosen, .tag = "memory problem" });
     look.line(@src(), 0);
     try grid(ui, page, info);
+}
+
+fn clockControls(ui: *Ui, clock: u64) void {
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .h = 5 } });
+    defer row.deinit();
+    if (!ui.view.paused) {
+        if (look.button(@src(), "Pause to step", .{ .small = true, .tag = "memory pause" })) ui.act(.pause);
+        return;
+    }
+    if (look.button(@src(), "−1 clock", .{ .small = true, .off = clock == 0, .tag = "memory clock back" })) ui.stepMemory(false);
+    _ = dvui.spacer(@src(), .{ .min_size_content = .width(6) });
+    if (look.button(@src(), "+1 clock", .{ .small = true, .tag = "memory clock next" })) ui.stepMemory(true);
 }
 
 fn bank(ui: *Ui, page: player.MemoryPage, info: player.MemoryInfo) !void {

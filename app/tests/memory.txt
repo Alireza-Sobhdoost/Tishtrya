@@ -23,6 +23,15 @@ expect memory data_ram 0xA5 A5A5
 cli back 4
 expect memory-clock 1
 expect memory data_ram 0xA5 F00D
+click memory clock next
+expect memory-clock 2
+expect memory data_ram 0xA5 F00D
+key right
+expect memory-clock 3
+expect memory data_ram 0xA5 A5A5
+click memory clock back
+expect memory-clock 2
+expect memory data_ram 0xA5 F00D
 shot window.png
 click memory list
 key down
@@ -32,5 +41,5 @@ expect memory tag_ram 0x05 000
 cli go
 expect running
 expect memory tag_ram 0x05 1A5
-cli pause
+click memory pause
 expect paused

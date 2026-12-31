@@ -524,7 +524,7 @@ the design never waits for the drawing.
 | `src/start.zig` | Zig | Without an open project: three doors, of which the one under the mouse or the keyboard grows, and the last projects |
 | `src/parts.zig` | Zig | The page of the board: screen, digits, lights, switches, buttons, and what the chosen one is connected to |
 | `src/dock.zig` | Zig | Below the board: waves with their colours, Memory, advice, terminal |
-| `src/memory.zig` | Zig | The Memory tab: bank picker, address jumps, paged hex grid and snapshot clock |
+| `src/memory.zig` | Zig | The Memory tab: bank picker, address jumps, paged hex grid and single-clock controls for the snapshot |
 | `src/signals.zig` | Zig | Beside the waves: makes a tree of parts from the names of the signals (`u_cpu.u_alu.sum`), and searches in it. The chosen signals and their colours are kept by `player.zig`, so that the command line changes the same ones |
 | `src/newer.zig` | Zig | Looks for a newer version and installs it in its own thread, with `src/update.zig` of Tishtrya, so that the window goes on. Also the look once a day |
 | `src/dialogs.zig` | Zig | New project, the page before a design opens (its top entity, and its board as a table), list of boards, a board from a pin file or from scratch, settings, shortcuts, a newer version, about |
@@ -544,7 +544,7 @@ the design never waits for the drawing.
 | `tools.txt` | Menus, waves from close to wide, advice, terminal and themes, in a large and in a small window |
 | in `run.sh` | The real speed on a slower board, no board, and a broken file |
 | `waves.txt` | Walks through the waves while the engine makes new ones |
-| `memory.txt` | Pages and jumps to an address, then checks the memory snapshot before a write, after it, and after rewinding |
+| `memory.txt` | Pages and jumps to an address, then checks the memory snapshot before a write, after it, and after stepping or rewinding |
 | `signals.txt` | The parts and their signals, the search, colours, the same from the command line, and that all of it stays after building again. Uses `tests/folder/` |
 | `update.txt` | The note about a newer version, looking for one, an installation that fails, and the setting |
 | `quit.txt` | `tishtrya quit` ends the window |
